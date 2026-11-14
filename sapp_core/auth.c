@@ -55,13 +55,14 @@ esp_err_t sapp_auth_set(const char *password)
 }
 
 /*
- * password            show it - only on a USB console (physical access)
+ * password            show it - only on USB-Serial-JTAG (someone at the Tab5's USB-C port
+ *                     with the console; a TinyUSB CDC port belongs to the target computer)
  * password NEW        set it (6-64 characters)
  */
 static void cmd_password(int argc, char **argv)
 {
     console_tp_t *tp = console_current();
-    bool local = tp && !strncmp(tp->name, "usb", 3);
+    bool local = tp && tp == console_usj();
     if (argc > 1) {
         esp_err_t e = sapp_auth_set(argv[1]);
         if (e == ESP_OK) {
@@ -72,7 +73,7 @@ static void cmd_password(int argc, char **argv)
         return;
     }
     if (!local) {
-        console_err("the password is shown only on a USB console");
+        console_err("the password is shown only on the USB-Serial-JTAG console");
         return;
     }
     char pw[65];
