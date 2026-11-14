@@ -34,6 +34,11 @@ typedef struct {
     int fd;
     SemaphoreHandle_t wlock;    /* one writer at a time into `out` */
     StreamBufferHandle_t out;
+    /* Static buffers for `out`, ours to free. Not xStreamBufferCreateWithCaps(): in ESP-IDF
+     * v5.4.1 its delete deletes the stream buffer as a queue (vSemaphoreDelete), which can
+     * free the struct a second time - a heap double free when a connection closed. */
+    StaticStreamBuffer_t *out_struct;
+    uint8_t *out_store;
     volatile bool dead;         /* the peer is gone: drop output at once */
     int fails;
 } client_t;
@@ -61,6 +66,25 @@ static void client_write(console_tp_t *tp, const char *data, size_t len)
         len -= n;
     }
     xSemaphoreGive(c->wlock);
+}
+
+static bool client_alloc_out(client_t *c)
+{
+    c->out_struct = heap_caps_calloc(1, sizeof(StaticStreamBuffer_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    c->out_store = heap_caps_malloc(OUT_BUF + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (c->out_struct && c->out_store) {
+        c->out = xStreamBufferCreateStatic(OUT_BUF, 1, c->out_store, c->out_struct);
+    }
+    return c->out != NULL;
+}
+
+static void client_free_out(client_t *c)
+{
+    if (c->out) {
+        vStreamBufferDelete(c->out);
+    }
+    heap_caps_free(c->out_struct);
+    heap_caps_free(c->out_store);
 }
 
 static void client_task(void *arg)
@@ -100,7 +124,7 @@ static void client_task(void *arg)
     console_tp_remove(&c->tp);
     close(c->fd);
     vSemaphoreDelete(c->wlock);
-    vStreamBufferDeleteWithCaps(c->out);
+    client_free_out(c);
     free(c);
     s_clients--;
     vTaskDelete(NULL);
@@ -174,12 +198,12 @@ static void server_task(void *arg)
         }
         c->fd = fd;
         c->wlock = xSemaphoreCreateMutex();
-        c->out = xStreamBufferCreateWithCaps(OUT_BUF, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!c->wlock || !c->out) {
+        if (!c->wlock || !client_alloc_out(c)) {
             close(fd);
             if (c->wlock) {
                 vSemaphoreDelete(c->wlock);
             }
+            client_free_out(c);
             free(c);
             continue;
         }
@@ -191,7 +215,7 @@ static void server_task(void *arg)
             s_clients--;
             close(fd);
             vSemaphoreDelete(c->wlock);
-            vStreamBufferDeleteWithCaps(c->out);
+            client_free_out(c);
             free(c);
         }
     }

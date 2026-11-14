@@ -46,7 +46,7 @@ uint32_t sn_ring_tail_lines(const sn_ring_t *r, uint32_t lines, char *out, uint3
 
 /* ----------------------------------------------------------- crash block */
 
-#define SN_CL_MAGIC     0x474F4C43u         /* "CLOG" little-endian */
+#define SN_CL_MAGIC     0x32474C43u         /* "CLG2" little-endian: the block with an owner */
 #define SN_CL_DATA      2048u               /* ring bytes in a block */
 #define SN_CL_PHASE_LEN 32
 
@@ -57,6 +57,7 @@ typedef struct {
     uint32_t total;
     uint32_t sum;           /* sum of data[] */
     uint32_t reason;        /* esp_reset_reason_t when kept; 0 while live */
+    uint32_t owner;         /* who wrote it: sn_cl_owner() of the image's project name */
     char phase[SN_CL_PHASE_LEN];
     uint32_t check;         /* FNV-1a of every header field above */
 } sn_cl_hdr_t;
@@ -90,8 +91,14 @@ typedef enum {
  * watchdog) and `live` is valid it is copied to `kept` with `reason`. Otherwise a
  * valid `kept` stays. Anything invalid is invalidated. `live` is reset to an empty
  * block (phase "boot") in every case.
+ *
+ * Only blocks of `owner` count. A firmware the launcher starts may keep the same blocks
+ * in the same RTC memory (sentinel-apps does): its crash is not the launcher's.
  */
-sn_cl_boot_t sn_cl_boot(sn_cl_block_t *live, sn_cl_block_t *kept, bool crashed, uint32_t reason);
+sn_cl_boot_t sn_cl_boot(sn_cl_block_t *live, sn_cl_block_t *kept, bool crashed, uint32_t reason, uint32_t owner);
+
+/* An owner tag for sn_cl_boot(): FNV-1a of the image's project name. */
+uint32_t sn_cl_owner(const char *project);
 
 #ifdef __cplusplus
 }
