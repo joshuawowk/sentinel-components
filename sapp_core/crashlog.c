@@ -29,6 +29,7 @@
 #include "esp_task_wdt.h"
 #include "nvs.h"
 #include "riscv/rvruntime-frames.h"
+#include "sapp.h"
 #include "sapp_console.h"
 #include "sapp_log.h"
 #include "sentinel_log.h"
@@ -170,6 +171,8 @@ void __wrap_esp_panic_handler(panic_info_t *info)
         b[o++] = '\n';
         sn_cl_append(&s_live, b, (uint32_t)o);
     }
+    /* No USB DMA may run on into the restart (and USB-C should be the console again). */
+    sapp_usb_hw_reset();
     __real_esp_panic_handler(info);
 }
 

@@ -48,6 +48,9 @@ void sapp_restart(void) __attribute__((noreturn));
 void sapp_usb_c_to_console(void);
 void sapp_usb_c_to_otg(void);
 bool sapp_usb_c_is_otg(void);
+/* Reset both USB controllers (if clocked) and give USB-C back to the console. Register
+ * writes only; safe in a panic handler. Runs at start-up before app_main. */
+void sapp_usb_hw_reset(void);
 
 /* esp_reset_reason() of this boot, as text. */
 const char *sapp_reset_reason_str(void);
