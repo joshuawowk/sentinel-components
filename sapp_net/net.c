@@ -288,6 +288,21 @@ static void bringup_task(void *arg)
     /* Modem power save holds received packets until the next beacon: tens to hundreds of
      * milliseconds on every key press and mouse move. Off unless setting wifi_ps is 1. */
     esp_wifi_set_ps(cfg_get_int("wifi_ps", 0) ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+    /* wifi_proto: "bgn" leaves out 802.11ax (HE); default bgnax. wifi_txpower: dBm. */
+    char proto[8] = "bgnax";
+    cfg_get_str("wifi_proto", proto, sizeof(proto));
+    uint8_t pbits = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+    if (!strcmp(proto, "bgnax") || !proto[0]) {
+        pbits |= WIFI_PROTOCOL_11AX;
+    }
+    esp_wifi_set_protocol(WIFI_IF_STA, pbits);
+    int txp = cfg_get_int("wifi_txpower", 0);
+    if (txp > 0) {
+        esp_wifi_set_max_tx_power((int8_t)(txp * 4));
+    }
+    int8_t now_txp = 0;
+    esp_wifi_get_max_tx_power(&now_txp);
+    ESP_LOGI(TAG, "Wi-Fi protocols %s, max TX power %d.%02d dBm", proto, now_txp / 4, (now_txp % 4) * 25);
     xEventGroupWaitBits(s_ev, BIT_STARTED, pdFALSE, pdFALSE, pdMS_TO_TICKS(5000));
     s_state = NET_IDLE;
     /* Here, not in the IP event handler: that runs on the small event-loop task. mDNS
