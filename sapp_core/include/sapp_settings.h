@@ -26,6 +26,12 @@ bool cfg_is_secret(const char *key);
 typedef void (*cfg_iter_fn_t)(const char *key, const char *val, void *arg);
 void cfg_foreach(cfg_iter_fn_t fn, void *arg);
 
+/*
+ * Import settings from <mount>/sentinel/<app id>.ini (see sdcfg.c), then rename it to
+ * .ini.done with secrets blanked. Returns the number of settings imported.
+ */
+int sapp_sdcfg_import(const char *mount);
+
 #ifdef __cplusplus
 }
 #endif

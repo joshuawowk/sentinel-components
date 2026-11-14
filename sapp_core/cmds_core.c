@@ -34,6 +34,9 @@ static void cmd_info(int argc, char **argv)
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
     console_line("heap_psram %u min %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
+    char crash[48];
+    crashlog_summary(crash, sizeof(crash));
+    console_line("last_crash %s", crash);
     console_line("uptime_ms %lld", (long long)(esp_timer_get_time() / 1000));
     console_ok("info");
 }
@@ -55,33 +58,6 @@ static void cmd_restart(int argc, char **argv)
     console_ok("restart");
     vTaskDelay(pdMS_TO_TICKS(100));
     sapp_restart();
-}
-
-/* log [N]: the newest N lines of the log (default 40) */
-static void cmd_log(int argc, char **argv)
-{
-    int n = argc > 1 ? atoi(argv[1]) : 40;
-    size_t cap = 24 * 1024 + 1;
-    char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!buf) {
-        console_err("no memory");
-        return;
-    }
-    logring_tail(buf, cap, n);
-    char *p = buf;
-    while (*p) {
-        char *nl = strchr(p, '\n');
-        if (nl) {
-            *nl = 0;
-        }
-        console_line("%s", p);
-        if (!nl) {
-            break;
-        }
-        p = nl + 1;
-    }
-    free(buf);
-    console_ok("log");
 }
 
 /* logs on|off: stream the log to this connection as it is written */
@@ -159,12 +135,16 @@ static void cmd_tasks(int argc, char **argv)
     console_ok("tasks %u", (unsigned)n);
 }
 
+void sapp_auth_register_cmds(void);
+void crashlog_register_cmds(void);
+
 void cmds_core_register(void)
 {
+    sapp_auth_register_cmds();
+    crashlog_register_cmds();
     console_register("info", "info: app, chip, memory, uptime", cmd_info);
     console_register("launcher", "launcher: return to Sentinel's launcher", cmd_launcher);
     console_register("restart", "restart: restart this app", cmd_restart);
-    console_register("log", "log [N]: newest N log lines", cmd_log);
     console_register("logs", "logs on|off: stream the log to this connection", cmd_logs);
     console_register("cfg", "cfg [KEY [VALUE]] | cfg -d KEY: settings", cmd_cfg);
     console_register("tasks", "tasks: stack headroom per task", cmd_tasks);
