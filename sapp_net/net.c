@@ -285,6 +285,9 @@ static void bringup_task(void *arg)
         ESP_LOGE(TAG, "wifi start: %s", esp_err_to_name(e));
         vTaskDelete(NULL);
     }
+    /* Modem power save holds received packets until the next beacon: tens to hundreds of
+     * milliseconds on every key press and mouse move. Off unless setting wifi_ps is 1. */
+    esp_wifi_set_ps(cfg_get_int("wifi_ps", 0) ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
     xEventGroupWaitBits(s_ev, BIT_STARTED, pdFALSE, pdFALSE, pdMS_TO_TICKS(5000));
     s_state = NET_IDLE;
     /* Here, not in the IP event handler: that runs on the small event-loop task. mDNS

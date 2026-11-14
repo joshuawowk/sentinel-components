@@ -24,13 +24,13 @@ static sapp_exit_fn_t s_exit_fns[MAX_EXIT_FNS];
 static int s_nexit;
 
 /*
- * Runs before app_main (and before most of ESP-IDF's own start-up users of the heap are
- * done): if the last session left the USB OTG FS controller clocked - a TinyUSB device
- * when the app crashed - reset it and stop its clock, so nothing it still has queued can
- * run into this session. Its reset lives in LP_AON_CLKRST, which a software reset leaves
- * alone. Then give USB-C back to the console.
+ * Both USB controllers to their reset state with their clocks off, and USB-C back to the
+ * console. A session that crashed or restarted may have left one running - a TinyUSB
+ * device on OTG FS, a USB host on the HS controller with its DMA - and their resets live in
+ * LP_AON_CLKRST, which a software reset leaves alone. Register writes only: also called
+ * from the panic handler (crashlog.c).
  */
-__attribute__((constructor(101))) static void sapp_early_usb_reset(void)
+void sapp_usb_hw_reset(void)
 {
     if (HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg11_sys_clk_en) {
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg11 = 1;
@@ -38,11 +38,25 @@ __attribute__((constructor(101))) static void sapp_early_usb_reset(void)
         HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg11_sys_clk_en = 0;
         LP_AON_CLKRST.hp_usb_clkrst_ctrl0.usb_otg11_48m_clk_en = 0;
     }
+    if (HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en) {
+        LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20 = 1;
+        LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20_phy = 1;
+        LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20_phy = 0;
+        LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20 = 0;
+        HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en = 0;
+        LP_AON_CLKRST.hp_usb_clkrst_ctrl1.usb_otg20_phyref_clk_en = 0;
+    }
     if (LP_SYS.usb_ctrl.sw_hw_usb_phy_sel || LP_SYS.usb_ctrl.sw_usb_phy_sel) {
         LP_SYS.usb_ctrl.sw_usb_phy_sel = 0;
         LP_SYS.usb_ctrl.sw_hw_usb_phy_sel = 0;
         USB_SERIAL_JTAG.conf0.usb_pad_enable = 1;
     }
+}
+
+/* Before app_main: nothing a previous session left running may run into this one. */
+__attribute__((constructor(101))) static void sapp_early_usb_reset(void)
+{
+    sapp_usb_hw_reset();
 }
 
 const sapp_info_t *sapp_info(void)
