@@ -1,0 +1,158 @@
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "esp_partition.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "nvs_flash.h"
+#include "soc/lp_system_struct.h"
+#include "soc/usb_serial_jtag_struct.h"
+#include "sapp.h"
+#include "sapp_console.h"
+#include "sapp_log.h"
+#include "sapp_settings.h"
+
+static const char *TAG = "sapp";
+
+static const sapp_info_t *s_info;
+
+#define MAX_EXIT_FNS 8
+static sapp_exit_fn_t s_exit_fns[MAX_EXIT_FNS];
+static int s_nexit;
+
+const sapp_info_t *sapp_info(void)
+{
+    return s_info;
+}
+
+void sapp_on_exit(sapp_exit_fn_t fn)
+{
+    if (s_nexit < MAX_EXIT_FNS) {
+        s_exit_fns[s_nexit++] = fn;
+    }
+}
+
+/*
+ * Both bits 0 (the power-on value): USB-Serial-JTAG on PHY 0 (USB-C), OTG FS on PHY 1.
+ * sw_hw_usb_phy_sel = 1 hands the choice to sw_usb_phy_sel; sw_usb_phy_sel = 1 swaps them.
+ * ESP-IDF v5.4.1's usb_*_ll_phy_select() fall through their `case 0`, so write the bits.
+ */
+void sapp_usb_c_to_console(void)
+{
+    LP_SYS.usb_ctrl.sw_usb_phy_sel = 0;
+    LP_SYS.usb_ctrl.sw_hw_usb_phy_sel = 0;
+    USB_SERIAL_JTAG.conf0.usb_pad_enable = 1;
+}
+
+void sapp_usb_c_to_otg(void)
+{
+    /* USB-Serial-JTAG ends up on PHY 1, whose pads double as I2S pins on the Tab5: keep
+     * its pull-ups and drivers off them. */
+    USB_SERIAL_JTAG.conf0.usb_pad_enable = 0;
+    LP_SYS.usb_ctrl.sw_hw_usb_phy_sel = 1;
+    LP_SYS.usb_ctrl.sw_usb_phy_sel = 1;
+}
+
+bool sapp_usb_c_is_otg(void)
+{
+    return LP_SYS.usb_ctrl.sw_hw_usb_phy_sel && LP_SYS.usb_ctrl.sw_usb_phy_sel;
+}
+
+bool sapp_under_sentinel(void)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *fac = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL);
+    return run && run->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 && !fac;
+}
+
+static void run_exit_fns(void)
+{
+    for (int i = s_nexit - 1; i >= 0; i--) {
+        s_exit_fns[i]();
+    }
+    s_nexit = 0;
+    sapp_usb_c_to_console();
+}
+
+void sapp_restart(void)
+{
+    ESP_LOGW(TAG, "restarting");
+    run_exit_fns();
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_restart();
+}
+
+void sapp_return_to_launcher(void)
+{
+    ESP_LOGW(TAG, "returning to the launcher");
+    run_exit_fns();
+    /* A blank otadata makes Sentinel's bootloader start its launcher. */
+    const esp_partition_t *otadata =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, NULL);
+    if (otadata) {
+        esp_partition_erase_range(otadata, 0, otadata->size);
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_restart();
+}
+
+/* Any esp_restart() not made through the functions above. A panic skips shutdown handlers;
+ * then the next boot fixes the mapping in sapp_init(), and Sentinel's launcher does the same
+ * when it starts. */
+static void on_shutdown(void)
+{
+    sapp_usb_c_to_console();
+}
+
+const char *sapp_reset_reason_str(void)
+{
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "power-on";
+    case ESP_RST_EXT: return "external";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "interrupt watchdog";
+    case ESP_RST_TASK_WDT: return "task watchdog";
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep sleep";
+    case ESP_RST_BROWNOUT: return "brown-out";
+    case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_USB: return "usb";
+    case ESP_RST_JTAG: return "jtag";
+    case ESP_RST_EFUSE: return "efuse";
+    case ESP_RST_PWR_GLITCH: return "power glitch";
+    case ESP_RST_CPU_LOCKUP: return "cpu lockup";
+    default: return "unknown";
+    }
+}
+
+void cmds_core_register(void);
+
+esp_err_t sapp_init(const sapp_info_t *info)
+{
+    s_info = info;
+    if (LP_SYS.usb_ctrl.sw_hw_usb_phy_sel || LP_SYS.usb_ctrl.sw_usb_phy_sel) {
+        sapp_usb_c_to_console();
+    }
+    logring_init();
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS unreadable (%s); erasing it", esp_err_to_name(err));
+        nvs_flash_erase();
+        err = nvs_flash_init();
+    }
+    if (err == ESP_OK) {
+        err = cfg_init();
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "settings unavailable: %s", esp_err_to_name(err));
+    }
+    esp_register_shutdown_handler(on_shutdown);
+    cmds_core_register();
+    console_start();
+    const esp_app_desc_t *d = esp_app_get_description();
+    ESP_LOGI(TAG, "%s %s (%s) starting: reset %s, %s", info->name, d->version, d->project_name,
+             sapp_reset_reason_str(), sapp_under_sentinel() ? "under Sentinel" : "standalone");
+    return err;
+}

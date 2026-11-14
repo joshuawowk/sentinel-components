@@ -1,0 +1,179 @@
+/* microSD on SDMMC slot 0. Mount point /sdcard. */
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "driver/gpio.h"
+#include "driver/sdmmc_host.h"
+#include "driver/sdspi_host.h"
+#include "driver/spi_common.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_vfs_fat.h"
+#include "sd_pwr_ctrl_by_on_chip_ldo.h"
+#include "sdmmc_cmd.h"
+#include "board.h"
+
+static const char *TAG = "sd";
+
+#define PIN_CLK 43
+#define PIN_CMD 44
+#define PIN_D0  39
+#define PIN_D1  40
+#define PIN_D2  41
+#define PIN_D3  42
+
+static sdmmc_card_t *s_card;
+static bool s_spi;
+static sd_pwr_ctrl_handle_t s_pwr;
+
+bool board_sd_mounted(void) { return s_card != NULL; }
+
+void *board_io_buffer(size_t size)
+{
+    return heap_caps_aligned_alloc(64, size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+}
+
+uint64_t board_sd_size_bytes(void)
+{
+    return s_card ? (uint64_t)s_card->csd.capacity * s_card->csd.sector_size : 0;
+}
+
+static esp_err_t mount_spi(const esp_vfs_fat_sdmmc_mount_config_t *mc)
+{
+    /* A failed SD-mode attempt leaves the pins on the SDMMC function. */
+    const int pins[] = {PIN_CLK, PIN_CMD, PIN_D0, PIN_D1, PIN_D2, PIN_D3};
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
+        gpio_reset_pin(pins[i]);
+    }
+    sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+    host.slot = SPI3_HOST;
+    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+    host.pwr_ctrl_handle = s_pwr;
+    spi_bus_config_t bus = {
+        .mosi_io_num = PIN_CMD,
+        .miso_io_num = PIN_D0,
+        .sclk_io_num = PIN_CLK,
+        .quadwp_io_num = -1,
+        .quadhd_io_num = -1,
+        .max_transfer_sz = 4096,
+    };
+    esp_err_t err = spi_bus_initialize(SPI3_HOST, &bus, SDSPI_DEFAULT_DMA);
+    if (err != ESP_OK) {
+        return err;
+    }
+    sdspi_device_config_t dev = SDSPI_DEVICE_CONFIG_DEFAULT();
+    dev.gpio_cs = PIN_D3;
+    dev.host_id = SPI3_HOST;
+    err = esp_vfs_fat_sdspi_mount(BOARD_SD_MOUNT, &host, &dev, mc, &s_card);
+    if (err != ESP_OK) {
+        s_card = NULL;
+        spi_bus_free(SPI3_HOST);
+        return err;
+    }
+    s_spi = true;
+    return ESP_OK;
+}
+
+/* Mount and unmount come from the UI, the console and the start-up code. */
+static SemaphoreHandle_t s_sd_lock;
+static StaticSemaphore_t s_sd_lock_buf;
+
+static void sd_lock(void)
+{
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    portENTER_CRITICAL(&mux);
+    if (!s_sd_lock) {
+        s_sd_lock = xSemaphoreCreateMutexStatic(&s_sd_lock_buf);
+    }
+    portEXIT_CRITICAL(&mux);
+    xSemaphoreTake(s_sd_lock, portMAX_DELAY);
+}
+
+static esp_err_t mount_locked(void);
+
+esp_err_t board_sd_mount(void)
+{
+    sd_lock();
+    esp_err_t err = mount_locked();
+    xSemaphoreGive(s_sd_lock);
+    return err;
+}
+
+static esp_err_t mount_locked(void)
+{
+    if (s_card) {
+        return ESP_OK;
+    }
+    if (!s_pwr) {
+        /* LDO channel 4 feeds the SD I/O pads (not the card itself). */
+        sd_pwr_ctrl_ldo_config_t ldo = {.ldo_chan_id = 4};
+        esp_err_t err = sd_pwr_ctrl_new_on_chip_ldo(&ldo, &s_pwr);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    /* Never reformat someone's card behind their back. */
+    esp_vfs_fat_sdmmc_mount_config_t mc = {
+        .format_if_mount_failed = false,
+        .max_files = 6,
+        .allocation_unit_size = 16 * 1024,
+    };
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.slot = SDMMC_HOST_SLOT_0;
+    host.pwr_ctrl_handle = s_pwr;
+    /* The SDMMC host is shared with the ESP32-C6 link on slot 1: a failed mount
+     * must release only this slot, not tear the whole host down. */
+    host.flags |= SDMMC_HOST_FLAG_DEINIT_ARG;
+    host.deinit_p = sdmmc_host_deinit_slot;
+
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.clk = PIN_CLK;
+    slot.cmd = PIN_CMD;
+    slot.d0 = PIN_D0;
+    slot.d1 = PIN_D1;
+    slot.d2 = PIN_D2;
+    slot.d3 = PIN_D3;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+
+    static const struct {
+        int khz, width;
+    } tries[] = {{SDMMC_FREQ_HIGHSPEED, 4}, {SDMMC_FREQ_DEFAULT, 4}, {SDMMC_FREQ_DEFAULT, 1}};
+    esp_err_t err = ESP_FAIL;
+    for (size_t i = 0; i < sizeof(tries) / sizeof(tries[0]); i++) {
+        host.max_freq_khz = tries[i].khz;
+        slot.width = (uint8_t)tries[i].width;
+        err = esp_vfs_fat_sdmmc_mount(BOARD_SD_MOUNT, &host, &slot, &mc, &s_card);
+        if (err == ESP_OK) {
+            s_spi = false;
+            ESP_LOGI(TAG, "mounted, %d kHz %d-bit", tries[i].khz, tries[i].width);
+            return ESP_OK;
+        }
+        s_card = NULL;
+        if (err == ESP_FAIL || err == ESP_ERR_TIMEOUT) {
+            break;      /* bad filesystem, or no answer at all: slower clocks will not help */
+        }
+    }
+    if (err == ESP_ERR_TIMEOUT) {
+        /* A card another firmware left in SPI mode ignores SD-mode init until it
+         * is power cycled, and there is no switch on its supply. Talk SPI to it. */
+        err = mount_spi(&mc);
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG, "mounted in SPI mode");
+        }
+    }
+    return err;
+}
+
+void board_sd_unmount(void)
+{
+    sd_lock();
+    if (s_card) {
+        esp_vfs_fat_sdcard_unmount(BOARD_SD_MOUNT, s_card);
+        s_card = NULL;
+        if (s_spi) {
+            spi_bus_free(SPI3_HOST);
+            s_spi = false;
+        }
+    }
+    xSemaphoreGive(s_sd_lock);
+}
