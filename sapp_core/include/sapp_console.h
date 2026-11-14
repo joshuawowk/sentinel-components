@@ -33,6 +33,7 @@ typedef struct console_tp {
     void *ctx;
     bool logs;          /* also receives the log as it is written */
     bool authed;        /* may run commands (network transports start unauthenticated) */
+    uint32_t lines;     /* command lines received so far */
     /* private */
     char line[512];
     size_t len;

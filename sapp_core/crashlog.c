@@ -10,7 +10,9 @@
  *   - At start a block left by a crash is kept (console "crashlog").
  *
  * Sentinel's launch marker lives in LP_STORE registers, not in RTC RAM, so this block
- * cannot disturb it; the launcher's own crash block validates itself by checksum.
+ * cannot disturb it. The launcher keeps its own crash block in the same format at
+ * possibly the same addresses; the owner tag (a hash of the project name) keeps each side
+ * from taking the other's crash for its own (sentinel-bootloader PR #40).
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -18,12 +20,14 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_app_desc.h"
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_private/panic_internal.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
+#include "nvs.h"
 #include "riscv/rvruntime-frames.h"
 #include "sapp_console.h"
 #include "sapp_log.h"
@@ -32,15 +36,17 @@
 static const char *TAG = "crashlog";
 
 #define RING_BYTES (24 * 1024)
-#define LOG_LINE_MAX 384
+/* On the stack of whatever task logs, some of which are small (the event loop task):
+ * keep it modest, and do not format a second time for the console. */
+#define LOG_LINE_MAX 256
 
 static RTC_NOINIT_ATTR sn_cl_block_t s_live;
 static RTC_NOINIT_ATTR sn_cl_block_t s_kept;
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static sn_ring_t s_ring;
-static vprintf_like_t s_prev;
-static __thread int s_depth;    /* a transport that logs while writing must not recurse */
+static __thread int s_depth;
+static bool s_crashed_now;      /* this start follows a crash */    /* a transport that logs while writing must not recurse */
 
 /* Drop colour codes and control characters so a stored line is plain text. */
 static uint32_t clean(char *s, uint32_t n)
@@ -68,11 +74,14 @@ static uint32_t clean(char *s, uint32_t n)
 static int log_hook(const char *fmt, va_list ap)
 {
     char buf[LOG_LINE_MAX];
-    va_list copy;
-    va_copy(copy, ap);
-    int n = vsnprintf(buf, sizeof(buf), fmt, copy);
-    va_end(copy);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
     if (n > 0) {
+        /* The console gets the same text (cut at LOG_LINE_MAX), colour codes included. */
+        size_t out = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+        fwrite(buf, 1, out, stdout);
+        if ((size_t)n >= sizeof(buf)) {
+            fputc('\n', stdout);
+        }
         uint32_t len = (uint32_t)n < sizeof(buf) ? (uint32_t)n : (uint32_t)sizeof(buf) - 1;
         len = clean(buf, len);
         if ((uint32_t)n >= sizeof(buf) && len && buf[len - 1] != '\n') {
@@ -88,7 +97,7 @@ static int log_hook(const char *fmt, va_list ap)
             s_depth--;
         }
     }
-    return s_prev ? s_prev(fmt, ap) : vprintf(fmt, ap);
+    return n;
 }
 
 /* ------------------------------------------------------------- panic */
@@ -111,7 +120,9 @@ void __wrap_esp_panic_handler(panic_info_t *info)
 {
     char b[200];
     size_t o = 0, cap = sizeof(b) - 2;
-    const char *parts[] = {"PANIC ", info->reason ? info->reason : "?", " / ",
+    TaskHandle_t cur = xTaskGetCurrentTaskHandleForCore(info->core);
+    const char *task = cur ? pcTaskGetName(cur) : "?";
+    const char *parts[] = {"PANIC in ", task ? task : "?", ": ", info->reason ? info->reason : "?", " / ",
                            info->description ? info->description : "", NULL};
     for (int i = 0; parts[i]; i++) {
         for (const char *p = parts[i]; *p && o < cap; p++) {
@@ -127,6 +138,30 @@ void __wrap_esp_panic_handler(panic_info_t *info)
     }
     b[o++] = '\n';
     sn_cl_append(&s_live, b, (uint32_t)o);
+    /*
+     * No frame pointers on RISC-V, so no real backtrace here: list the words on the stack
+     * that look like code addresses (flash text or IRAM). Most are return addresses of the
+     * callers; tools/addr2line them against the ELF.
+     */
+    const uint32_t *sp = f ? (const uint32_t *)f->sp : NULL;
+    if (sp && (uint32_t)sp >= 0x4FF00000u && (uint32_t)sp < 0x4FFC0000u - 1024) {
+        o = 0;
+        const char *lbl = "stack code:";
+        for (const char *p = lbl; *p; p++) {
+            b[o++] = *p;
+        }
+        int found = 0;
+        for (int i = 0; i < 256 && found < 18; i++) {
+            uint32_t w = sp[i];
+            if ((w >= 0x40000000u && w < 0x44000000u) || (w >= 0x4FF00000u && w < 0x4FFC0000u && (w & 1) == 0 &&
+                                                           w < 0x4FF40000u)) {
+                append_hex(b, &o, cap, " ", w);
+                found++;
+            }
+        }
+        b[o++] = '\n';
+        sn_cl_append(&s_live, b, (uint32_t)o);
+    }
     if (g_panic_abort && g_panic_abort_details) {
         o = 0;
         for (const char *p = g_panic_abort_details; *p && o < cap; p++) {
@@ -158,12 +193,15 @@ void logring_init(void)
     }
     esp_reset_reason_t why = esp_reset_reason();
     bool crashed = why == ESP_RST_PANIC || why == ESP_RST_INT_WDT || why == ESP_RST_TASK_WDT || why == ESP_RST_WDT;
-    sn_cl_boot_t what = sn_cl_boot(&s_live, &s_kept, crashed, (uint32_t)why);
+    s_crashed_now = crashed;
+    /* Owner tag: the launcher and other firmware may leave blocks at the same addresses. */
+    sn_cl_boot_t what = sn_cl_boot(&s_live, &s_kept, crashed, (uint32_t)why,
+                                   sn_cl_owner(esp_app_get_description()->project_name));
     uint8_t *mem = heap_caps_calloc(1, RING_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (mem) {
         sn_ring_init(&s_ring, mem, RING_BYTES);
     }
-    s_prev = esp_log_set_vprintf(log_hook);
+    esp_log_set_vprintf(log_hook);
     ESP_LOGI(TAG, "crash record: %s", what == SN_CL_NEW ? "new" : what == SN_CL_OLD ? "kept from an earlier crash" : "none");
 }
 
@@ -191,13 +229,48 @@ size_t logring_tail(char *out, size_t cap, int max_lines)
     return n;
 }
 
+/*
+ * The RTC block does not outlive Sentinel's launcher (it uses the same memory), and after
+ * three crashes in a row the launcher is what runs next. So the first start after a crash -
+ * still this app - copies the record into NVS, where it stays until "crashlog clear".
+ */
+static sn_cl_block_t *s_nvs_copy;       /* loaded from NVS when RTC has nothing */
+
+void crashlog_persist(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("sapp_crash", NVS_READWRITE, &h) != ESP_OK) {
+        return;
+    }
+    if (s_crashed_now && sn_cl_valid(&s_kept)) {
+        nvs_set_blob(h, "rec", &s_kept, sizeof(s_kept));
+        nvs_commit(h);
+    } else if (!sn_cl_valid(&s_kept)) {
+        size_t n = sizeof(sn_cl_block_t);
+        sn_cl_block_t *b = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (b && nvs_get_blob(h, "rec", b, &n) == ESP_OK && n == sizeof(*b) && sn_cl_valid(b)) {
+            s_nvs_copy = b;
+        } else {
+            heap_caps_free(b);
+        }
+    }
+    nvs_close(h);
+}
+
+static const sn_cl_block_t *kept_record(void)
+{
+    return sn_cl_valid(&s_kept) ? &s_kept : s_nvs_copy;
+}
+
 bool crashlog_summary(char *out, size_t len)
 {
-    if (!sn_cl_valid(&s_kept)) {
+    const sn_cl_block_t *k = kept_record();
+    if (!k) {
         snprintf(out, len, "none");
         return false;
     }
-    snprintf(out, len, "%s, %u bytes kept", reason_name(s_kept.h.reason), (unsigned)s_kept.h.length);
+    snprintf(out, len, "%s, %u bytes kept%s", reason_name(k->h.reason), (unsigned)k->h.length,
+             k == s_nvs_copy ? " (from flash)" : "");
     return true;
 }
 
@@ -223,16 +296,26 @@ static void cmd_crashlog(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "clear")) {
         sn_cl_invalidate(&s_kept);
+        heap_caps_free(s_nvs_copy);
+        s_nvs_copy = NULL;
+        nvs_handle_t h;
+        if (nvs_open("sapp_crash", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_erase_key(h, "rec");
+            nvs_commit(h);
+            nvs_close(h);
+        }
         console_ok("cleared");
         return;
     }
-    if (!sn_cl_valid(&s_kept)) {
+    const sn_cl_block_t *k = kept_record();
+    if (!k) {
         console_ok("no crash kept");
         return;
     }
     static char text[SN_CL_DATA + 1];
-    sn_cl_text(&s_kept, text, sizeof(text));
-    console_line("crash reason %s bytes %u", reason_name(s_kept.h.reason), (unsigned)s_kept.h.length);
+    sn_cl_text(k, text, sizeof(text));
+    console_line("crash reason %s bytes %u%s", reason_name(k->h.reason), (unsigned)k->h.length,
+                 k == s_nvs_copy ? " (from flash)" : "");
     print_lines(text);
     console_ok("crashlog");
 }

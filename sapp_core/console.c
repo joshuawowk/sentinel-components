@@ -189,6 +189,7 @@ void console_tp_input(console_tp_t *tp, const char *data, size_t len)
             if (!p) {
                 p = malloc(sizeof(*p));
             }
+            tp->lines++;
             if (p) {
                 p->tp = tp;
                 memcpy(p->line, tp->line, tp->len);
@@ -354,5 +355,5 @@ void console_start(void)
     console_tp_add(&s_usj);
 
     xTaskCreate(console_task, "console", 8192, NULL, 3, NULL);
-    xTaskCreate(usj_task, "con-usj", 3072, NULL, 3, NULL);
+    xTaskCreate(usj_task, "con-usj", 4096, NULL, 3, NULL);
 }

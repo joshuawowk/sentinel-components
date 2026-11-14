@@ -125,11 +125,6 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_self_leave = false;
         s_state = NET_CONNECTED;
         xEventGroupSetBits(s_ev, BIT_GOT_IP);
-        static bool mdns_up;
-        if (!mdns_up) {
-            mdns_up = true;
-            net_mdns_start();
-        }
         static bool sntp;
         if (!sntp) {
             esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
@@ -292,6 +287,9 @@ static void bringup_task(void *arg)
     }
     xEventGroupWaitBits(s_ev, BIT_STARTED, pdFALSE, pdFALSE, pdMS_TO_TICKS(5000));
     s_state = NET_IDLE;
+    /* Here, not in the IP event handler: that runs on the small event-loop task. mDNS
+     * follows the interface's IP events itself. */
+    net_mdns_start();
 
     char ssid[33], pass[65];
     if (cfg_get_int("wifi_auto", 1) && cfg_get_str("wifi_ssid", ssid, sizeof(ssid)) && ssid[0]) {

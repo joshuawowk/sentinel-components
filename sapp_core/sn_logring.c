@@ -117,7 +117,7 @@ uint32_t sn_ring_tail_lines(const sn_ring_t *r, uint32_t lines, char *out, uint3
 
 /* ----------------------------------------------------------- crash block */
 
-_Static_assert(offsetof(sn_cl_hdr_t, check) == 56, "sn_cl_hdr_t must have no padding before check");
+_Static_assert(offsetof(sn_cl_hdr_t, check) == 60, "sn_cl_hdr_t must have no padding before check");
 
 static uint32_t hdr_check(const sn_cl_hdr_t *h)
 {
@@ -206,20 +206,31 @@ uint32_t sn_cl_text(const sn_cl_block_t *b, char *out, uint32_t outcap)
     return sn_ring_tail_lines(&r, UINT32_MAX, out, outcap);
 }
 
-sn_cl_boot_t sn_cl_boot(sn_cl_block_t *live, sn_cl_block_t *kept, bool crashed, uint32_t reason)
+uint32_t sn_cl_owner(const char *project)
+{
+    uint32_t x = 2166136261u;
+    for (const char *p = project ? project : ""; *p; p++) {
+        x = (x ^ (uint8_t)*p) * 16777619u;
+    }
+    return x;
+}
+
+sn_cl_boot_t sn_cl_boot(sn_cl_block_t *live, sn_cl_block_t *kept, bool crashed, uint32_t reason, uint32_t owner)
 {
     sn_cl_boot_t r;
-    if (crashed && sn_cl_valid(live)) {
+    if (crashed && sn_cl_valid(live) && live->h.owner == owner) {
         memcpy(kept, live, sizeof(*kept));
         kept->h.reason = reason;
         seal(kept);
         r = SN_CL_NEW;
-    } else if (sn_cl_valid(kept)) {
+    } else if (sn_cl_valid(kept) && kept->h.owner == owner) {
         r = SN_CL_OLD;
     } else {
         sn_cl_invalidate(kept);
         r = SN_CL_NONE;
     }
     sn_cl_init(live, "boot");
+    live->h.owner = owner;
+    seal(live);
     return r;
 }
