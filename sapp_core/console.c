@@ -277,6 +277,7 @@ static void dispatch(console_tp_t *tp, char *line)
     }
     for (int i = 0; i < s_ncmds; i++) {
         if (!strcmp(s_cmds[i].name, argv[0])) {
+            tp->commands++;
             s_cmds[i].fn(argc, argv);
             return;
         }
