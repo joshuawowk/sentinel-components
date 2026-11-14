@@ -1,0 +1,210 @@
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/stream_buffer.h"
+#include "freertos/task.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "lwip/sockets.h"
+#include "sapp_auth.h"
+#include "sapp_console.h"
+#include "sapp_net.h"
+#include "sapp_settings.h"
+
+/*
+ * The console over TCP. Each connection is a console transport that starts
+ * unauthenticated: until "auth <password>" succeeds only that command runs. Plain TCP on
+ * the local network, like the web interface's HTTP; see docs/kvm/security.md.
+ */
+static const char *TAG = "netcon";
+
+#define MAX_CLIENTS 3
+
+/*
+ * Output is queued and sent by the connection's own task: write() is called from the
+ * console task for replies and from any task that logs, and lwIP's own thread must never
+ * end up blocked in send() on itself.
+ */
+#define OUT_BUF 8192
+
+typedef struct {
+    console_tp_t tp;
+    int fd;
+    SemaphoreHandle_t wlock;    /* one writer at a time into `out` */
+    StreamBufferHandle_t out;
+    volatile bool dead;         /* the peer is gone: drop output at once */
+    int fails;
+} client_t;
+
+static volatile int s_clients;
+
+static void client_write(console_tp_t *tp, const char *data, size_t len)
+{
+    client_t *c = tp->ctx;
+    if (c->dead) {
+        return;
+    }
+    /* A reply may wait for room (a screenshot is far larger than the buffer); a log line
+     * from some other task is dropped rather than wait. */
+    TickType_t wait = console_current() == tp ? pdMS_TO_TICKS(3000) : 0;
+    if (xSemaphoreTake(c->wlock, wait) != pdTRUE) {
+        return;
+    }
+    while (len) {
+        size_t n = xStreamBufferSend(c->out, data, len, wait);
+        if (n == 0) {
+            break;
+        }
+        data += n;
+        len -= n;
+    }
+    xSemaphoreGive(c->wlock);
+}
+
+static void client_task(void *arg)
+{
+    client_t *c = arg;
+    console_tp_add(&c->tp);
+    client_write(&c->tp, "@ sentinel console; send: auth <password>\n", 42);
+    char buf[512];
+    bool alive = true;
+    while (alive) {
+        /* Send what is queued, then wait briefly for input. */
+        size_t n;
+        while (alive && (n = xStreamBufferReceive(c->out, buf, sizeof(buf), 0)) > 0) {
+            for (size_t o = 0; o < n;) {
+                int w = send(c->fd, buf + o, n - o, 0);
+                if (w <= 0) {
+                    alive = false;
+                    break;
+                }
+                o += (size_t)w;
+            }
+        }
+        fd_set rf;
+        FD_ZERO(&rf);
+        FD_SET(c->fd, &rf);
+        struct timeval tv = {.tv_sec = 0, .tv_usec = 20000};
+        if (alive && select(c->fd + 1, &rf, NULL, NULL, &tv) > 0) {
+            int r = recv(c->fd, buf, sizeof(buf), 0);
+            if (r <= 0) {
+                alive = false;
+            } else {
+                console_tp_input(&c->tp, buf, (size_t)r);
+            }
+        }
+    }
+    c->dead = true;             /* a command still running for us finishes quickly */
+    console_tp_remove(&c->tp);
+    close(c->fd);
+    vSemaphoreDelete(c->wlock);
+    vStreamBufferDeleteWithCaps(c->out);
+    free(c);
+    s_clients--;
+    vTaskDelete(NULL);
+}
+
+/* auth <password> */
+static void cmd_auth(int argc, char **argv)
+{
+    console_tp_t *tp = console_current();
+    if (!tp) {
+        return;
+    }
+    if (tp->authed) {
+        console_ok("auth");
+        return;
+    }
+    client_t *c = tp->ctx;
+    if (argc < 2 || !sapp_auth_check(argv[1])) {
+        /* Slow down guessing; a few wrong tries end the connection. */
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        console_err("wrong password");
+        if (c && ++c->fails >= 3) {
+            shutdown(c->fd, SHUT_RDWR);
+        }
+        return;
+    }
+    tp->authed = true;
+    console_ok("auth");
+}
+
+static void server_task(void *arg)
+{
+    int port = (int)(intptr_t)arg;
+    int ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (ls < 0) {
+        ESP_LOGE(TAG, "socket: %d", errno);
+        vTaskDelete(NULL);
+    }
+    int one = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_ANY)};
+    if (bind(ls, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(ls, 2) < 0) {
+        ESP_LOGE(TAG, "bind/listen on %d: %d", port, errno);
+        close(ls);
+        vTaskDelete(NULL);
+    }
+    ESP_LOGI(TAG, "console on TCP port %d", port);
+    while (1) {
+        int fd = accept(ls, NULL, NULL);
+        if (fd < 0) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        if (s_clients >= MAX_CLIENTS) {
+            send(fd, "@err too many connections\n", 26, 0);
+            close(fd);
+            continue;
+        }
+        struct timeval tv = {.tv_sec = 2};
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        int ka = 1, idle = 30, intvl = 5, cnt = 3;
+        setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &ka, sizeof(ka));
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+        setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+        client_t *c = calloc(1, sizeof(*c));
+        if (!c) {
+            close(fd);
+            continue;
+        }
+        c->fd = fd;
+        c->wlock = xSemaphoreCreateMutex();
+        c->out = xStreamBufferCreateWithCaps(OUT_BUF, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!c->wlock || !c->out) {
+            close(fd);
+            if (c->wlock) {
+                vSemaphoreDelete(c->wlock);
+            }
+            free(c);
+            continue;
+        }
+        c->tp.name = "net";
+        c->tp.write = client_write;
+        c->tp.ctx = c;
+        s_clients++;
+        if (xTaskCreate(client_task, "netcon", 4096, c, 3, NULL) != pdPASS) {
+            s_clients--;
+            close(fd);
+            vSemaphoreDelete(c->wlock);
+            vStreamBufferDeleteWithCaps(c->out);
+            free(c);
+        }
+    }
+}
+
+void netcon_start(void)
+{
+    static bool started;
+    int port = cfg_get_int("con_port", 2323);
+    if (started || port <= 0) {
+        return;
+    }
+    started = true;
+    console_register("auth", "auth <password>: unlock a network console", cmd_auth);
+    xTaskCreate(server_task, "netcon-srv", 3072, (void *)(intptr_t)port, 3, NULL);
+}
