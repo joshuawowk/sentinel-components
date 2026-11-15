@@ -11,6 +11,7 @@
 typedef struct {
     char ssid[33];
     int8_t rssi;
+    uint8_t channel;
     bool secure;
     bool known;
 } net_ap_t;
@@ -25,13 +26,30 @@ typedef enum {
 
 /* Start bringing the radio up in the background; reconnects to the saved network. */
 void net_start(void);
+
+/*
+ * Wired Ethernet (a USB adapter, see sapp_net_eth.h) and Wi-Fi. Setting "net":
+ *   auto  (default) Ethernet when an adapter has an address, Wi-Fi otherwise: while
+ *         Ethernet is up, Wi-Fi leaves its network, and it rejoins when Ethernet goes away
+ *   wifi  Wi-Fi only; USB Ethernet adapters are ignored
+ *   eth   Ethernet only; the ESP32-C6 is not started
+ */
+typedef enum { NET_IF_NONE = 0, NET_IF_WIFI, NET_IF_ETH } net_if_t;
+const char *net_mode(void);         /* "auto", "wifi" or "eth" */
+net_if_t net_active(void);          /* the interface the app is reachable on */
+/* A network is set up: a saved Wi-Fi network, or net = eth. */
+bool net_configured(void);
+/* Wi-Fi left its network because Ethernet is up (net = auto). */
+bool net_wifi_parked(void);
 /* Disconnect and stop Wi-Fi before the launcher restarts into a firmware. */
 void net_stop_for_launch(void);
 net_state_t net_state(void);
 /* The link to the co-processor broke; only a restart brings Wi-Fi back. */
 bool net_failed(void);
 const char *net_ssid(void);             /* network being joined / joined */
+/* The address of the active interface (Ethernet or Wi-Fi), "" when there is none. */
 void net_ip(char out[16]);
+void net_wifi_ip(char out[16]);         /* Wi-Fi's own address */
 int net_rssi(void);
 /* Reconnect attempts used since the last join, and swallowed switch-network disconnects (for `wifi`). */
 int net_retries(void);

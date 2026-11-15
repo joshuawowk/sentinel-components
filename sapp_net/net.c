@@ -15,7 +15,9 @@
 #include "mdns.h"
 #include "sapp.h"
 #include "sapp_net.h"
+#include "sapp_net_eth.h"
 #include "sapp_settings.h"
+#include "net_priv.h"
 
 static const char *TAG = "net";
 
@@ -37,9 +39,35 @@ static int s_stale_leaves;      /* disconnect events from switching networks tha
 /* join() disconnected an active association; the ASSOC_LEAVE event that follows is ours */
 static volatile bool s_self_leave;
 
+typedef enum { MODE_AUTO, MODE_WIFI, MODE_ETH } net_mode_t;
+static net_mode_t s_mode;
+static volatile bool s_parked;  /* Wi-Fi left its network because Ethernet is up */
+static volatile bool s_park_rejoin;     /* ... and joins again when Ethernet goes away */
+
 net_state_t net_state(void) { return s_state; }
 const char *net_ssid(void) { return s_ssid; }
-void net_ip(char out[16]) { strlcpy(out, s_ip, 16); }
+void net_wifi_ip(char out[16]) { strlcpy(out, s_ip, 16); }
+const char *net_mode(void) { return s_mode == MODE_WIFI ? "wifi" : s_mode == MODE_ETH ? "eth" : "auto"; }
+bool net_wifi_parked(void) { return s_parked; }
+bool net_configured(void) { return s_mode == MODE_ETH || net_has_saved(); }
+
+net_if_t net_active(void)
+{
+    if (s_mode != MODE_WIFI && net_eth_state() == NET_ETH_UP) {
+        return NET_IF_ETH;
+    }
+    return s_state == NET_CONNECTED && s_ip[0] ? NET_IF_WIFI : NET_IF_NONE;
+}
+
+void net_ip(char out[16])
+{
+    net_if_t a = net_active();
+    if (a == NET_IF_ETH) {
+        net_eth_ip(out);
+    } else {
+        strlcpy(out, a == NET_IF_WIFI ? s_ip : "", 16);
+    }
+}
 void net_c6_version(char *out, size_t len) { strlcpy(out, s_c6, len); }
 
 /* What the host side of esp_hosted was built to talk to: its own version macros, not a copy. */
@@ -74,6 +102,8 @@ static void on_time_synced(struct timeval *tv)
 {
     board_rtc_set(tv->tv_sec);      /* keep the battery-backed clock right */
 }
+
+static void sntp_once(void);
 
 static void on_link_failure(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -125,13 +155,67 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_self_leave = false;
         s_state = NET_CONNECTED;
         xEventGroupSetBits(s_ev, BIT_GOT_IP);
-        static bool sntp;
-        if (!sntp) {
-            esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-            cfg.sync_cb = on_time_synced;
-            esp_netif_sntp_init(&cfg);
-            sntp = true;
+        sntp_once();
+    }
+}
+
+static void sntp_once(void)
+{
+    static bool sntp;
+    if (!sntp) {
+        esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
+        cfg.sync_cb = on_time_synced;
+        esp_netif_sntp_init(&cfg);
+        sntp = true;
+    }
+}
+
+/* ------------------------------------------------------------ Ethernet beside Wi-Fi */
+
+ESP_EVENT_DEFINE_BASE(SN_NET_EVENT);
+enum { SN_NET_RETRY = 1, SN_NET_ETH };
+
+bool net_post_eth(bool up)
+{
+    /* A short wait only: this may run on the event task itself, which cannot drain its own
+     * queue meanwhile. */
+    return esp_event_post(SN_NET_EVENT, SN_NET_ETH, &up, sizeof(up), pdMS_TO_TICKS(50)) == ESP_OK;
+}
+
+static void rejoin_saved(void);
+
+/* On the event task. net = auto: Wi-Fi leaves its network while Ethernet has an address and
+ * comes back when Ethernet loses its link or adapter. */
+static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    bool up = *(const bool *)data;
+    if (up) {
+        sntp_once();
+        if (s_mode == MODE_AUTO && !s_parked) {
+            /* Parked also when Wi-Fi has not joined yet: bringup_task checks before joining
+             * (and then marks it for rejoining). Rejoin later only if Wi-Fi was in use or
+             * wanted: not after the user left it off. */
+            s_parked = true;
+            s_park_rejoin = false;
+            if (!s_dead && s_state != NET_OFF && (s_want || s_state == NET_CONNECTED || s_state == NET_CONNECTING)) {
+                ESP_LOGI(TAG, "Ethernet is up: Wi-Fi leaves \"%s\"", s_ssid);
+                s_park_rejoin = true;
+                s_want = false;
+                s_ip[0] = 0;
+                esp_wifi_disconnect();
+                s_state = NET_IDLE;
+            }
         }
+    } else if (s_parked) {
+        s_parked = false;
+        if (s_park_rejoin && s_state != NET_OFF && !s_dead) {
+            ESP_LOGI(TAG, "Ethernet is down: back to Wi-Fi");
+            rejoin_saved();
+        }
+        s_park_rejoin = false;
     }
 }
 
@@ -152,13 +236,19 @@ const char *net_hostname(void)
 /* name.local, and the app's web interface as an _http._tcp service. */
 void net_mdns_start(void)
 {
+    static bool started;
+    if (started) {
+        return;
+    }
     if (mdns_init() != ESP_OK) {
         ESP_LOGW(TAG, "mDNS unavailable");
         return;
     }
+    started = true;
     mdns_hostname_set(net_hostname());
     mdns_instance_name_set(sapp_info()->name);
     ESP_LOGI(TAG, "mDNS: %s.local", net_hostname());
+    net_eth_mdns_ready();       /* Ethernet may have had its address before mDNS was up */
 }
 
 /*
@@ -169,8 +259,6 @@ void net_mdns_start(void)
  * on the event task, in line with the Wi-Fi events that change the same state.
  */
 #define RETRY_PERIOD_S 30
-ESP_EVENT_DEFINE_BASE(SN_NET_EVENT);
-enum { SN_NET_RETRY = 1 };
 static esp_timer_handle_t s_retry_timer;
 
 static void on_retry_timer(void *arg)
@@ -242,6 +330,7 @@ static void bringup_task(void *arg)
     if (rc != ESP_OK || s_dead) {
         ESP_LOGE(TAG, "co-processor link failed (%d)", rc);
         s_dead = true;
+        net_mdns_start();       /* still wanted for Ethernet */
         vTaskDelete(NULL);
     }
     esp_hosted_coprocessor_fwver_t fw = {0};
@@ -288,6 +377,11 @@ static void bringup_task(void *arg)
     /* Modem power save holds received packets until the next beacon: tens to hundreds of
      * milliseconds on every key press and mouse move. Off unless setting wifi_ps is 1. */
     esp_wifi_set_ps(cfg_get_int("wifi_ps", 0) ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+    /* wifi_ant: "ext" routes the C6 to the Tab5's external antenna jack (RF switch on the IO
+     * expander); default "int", the built-in antenna. */
+    char ant[4];
+    cfg_get_str("wifi_ant", ant, sizeof(ant));      /* "" when unset */
+    board_set_ext_antenna(!strcmp(ant, "ext"));
     /* wifi_proto: "bgn" leaves out 802.11ax (HE); default bgnax. wifi_txpower: dBm. */
     char proto[8] = "bgnax";
     cfg_get_str("wifi_proto", proto, sizeof(proto));
@@ -311,8 +405,14 @@ static void bringup_task(void *arg)
 
     char ssid[33], pass[65];
     if (cfg_get_int("wifi_auto", 1) && cfg_get_str("wifi_ssid", ssid, sizeof(ssid)) && ssid[0]) {
-        cfg_get_str("wifi_pass", pass, sizeof(pass));
-        join(ssid, pass);
+        strlcpy(s_ssid, ssid, sizeof(s_ssid));
+        if (s_parked) {
+            ESP_LOGI(TAG, "Ethernet is up: not joining \"%s\" for now", ssid);
+            s_park_rejoin = true;       /* it would have joined: do so when Ethernet goes */
+        } else {
+            cfg_get_str("wifi_pass", pass, sizeof(pass));
+            join(ssid, pass);
+        }
     }
     vTaskDelete(NULL);
 }
@@ -377,10 +477,19 @@ void net_start(void)
         return;
     }
     s_ev = xEventGroupCreate();
+    char mode[8];
+    cfg_get_str("net", mode, sizeof(mode));
+    s_mode = !strcmp(mode, "wifi") ? MODE_WIFI : !strcmp(mode, "eth") ? MODE_ETH : MODE_AUTO;
     /* lwIP and the default event loop now, not when the C6 answers: servers (the network
      * console, the web interface) open their sockets right after this returns. */
     esp_netif_init();
     esp_event_loop_create_default();
+    esp_event_handler_instance_register(SN_NET_EVENT, SN_NET_ETH, on_eth, NULL, NULL);
+    if (s_mode == MODE_ETH) {
+        ESP_LOGI(TAG, "net is eth: the ESP32-C6 stays off");
+        net_mdns_start();
+        return;
+    }
     xTaskCreate(bringup_task, "net", 6144, NULL, 4, NULL);
 }
 
@@ -404,6 +513,11 @@ void net_forget(void)
 
 esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms)
 {
+    /* Right after start the C6 is still coming up (about 4 s): wait for it rather than
+     * refuse a "wifi connect" that arrives early. */
+    for (int i = 0; i < 100 && s_state == NET_OFF && !s_dead && s_mode != MODE_ETH && s_ev; i++) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     if (s_state == NET_OFF || s_dead) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -477,6 +591,7 @@ int net_scan(net_ap_t *out, int max)
             }
             strlcpy(out[count].ssid, (char *)recs[i].ssid, sizeof(out[count].ssid));
             out[count].rssi = recs[i].rssi;
+            out[count].channel = recs[i].primary;
             out[count].secure = recs[i].authmode != WIFI_AUTH_OPEN;
             out[count].known = !strcmp(saved, out[count].ssid);
             count++;
