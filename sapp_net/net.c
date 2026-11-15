@@ -290,8 +290,8 @@ static void bringup_task(void *arg)
     esp_wifi_set_ps(cfg_get_int("wifi_ps", 0) ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
     /* wifi_ant: "ext" routes the C6 to the Tab5's external antenna jack (RF switch on the IO
      * expander); default "int", the built-in antenna. */
-    char ant[4] = "int";
-    cfg_get_str("wifi_ant", ant, sizeof(ant));
+    char ant[4];
+    cfg_get_str("wifi_ant", ant, sizeof(ant));      /* "" when unset */
     board_set_ext_antenna(!strcmp(ant, "ext"));
     /* wifi_proto: "bgn" leaves out 802.11ax (HE); default bgnax. wifi_txpower: dBm. */
     char proto[8] = "bgnax";
@@ -482,6 +482,7 @@ int net_scan(net_ap_t *out, int max)
             }
             strlcpy(out[count].ssid, (char *)recs[i].ssid, sizeof(out[count].ssid));
             out[count].rssi = recs[i].rssi;
+            out[count].channel = recs[i].primary;
             out[count].secure = recs[i].authmode != WIFI_AUTH_OPEN;
             out[count].known = !strcmp(saved, out[count].ssid);
             count++;

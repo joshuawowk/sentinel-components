@@ -11,6 +11,7 @@
 typedef struct {
     char ssid[33];
     int8_t rssi;
+    uint8_t channel;
     bool secure;
     bool known;
 } net_ap_t;

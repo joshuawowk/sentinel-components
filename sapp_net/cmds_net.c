@@ -5,6 +5,11 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
+#include "lwip/tcpip.h"
+#include "lwip/tcp.h"
+#include "lwip/api.h"
+#include "lwip/priv/sockets_priv.h"
+#include "freertos/semphr.h"
 #include "sapp_console.h"
 #include "sapp_net.h"
 #include "esp_wifi.h"
@@ -19,8 +24,8 @@ static void cmd_wifi(int argc, char **argv)
         static net_ap_t aps[24];
         int n = net_scan(aps, 24);
         for (int i = 0; i < n; i++) {
-            console_line("ap %4d %s%s \"%s\"", aps[i].rssi, aps[i].secure ? "secure" : "open", aps[i].known ? " known" : "",
-                         aps[i].ssid);
+            console_line("ap %4d ch %2d %s%s \"%s\"", aps[i].rssi, aps[i].channel, aps[i].secure ? "secure" : "open",
+                         aps[i].known ? " known" : "", aps[i].ssid);
         }
         console_ok("%d networks", n);
         return;
@@ -37,8 +42,10 @@ static void cmd_wifi(int argc, char **argv)
             }
             cfg_set_str("wifi_ant", ext ? "ext" : "int");
         }
-        char ant[4] = "int";
-        cfg_get_str("wifi_ant", ant, sizeof(ant));
+        char ant[4];
+        if (!cfg_get_str("wifi_ant", ant, sizeof(ant)) || !ant[0]) {
+            strcpy(ant, "int");
+        }
         console_ok("wifi ant %s rssi %d", ant, net_rssi());
         return;
     }
@@ -66,20 +73,59 @@ static void cmd_wifi(int argc, char **argv)
                net_rssi(), c6[0] ? c6 : "-", net_hostname());
 }
 
+/* Cap one connection's send buffer below TCP_SND_BUF (a test aid; lwIP has no SO_SNDBUF).
+ * pcb->snd_buf counts free space and ACKs only return what was used, so lowering it on a
+ * fresh connection caps the data it can have queued and in flight for good. Runs in the
+ * tcpip thread, which owns the pcb. */
+typedef struct {
+    int fd, want, result;
+    SemaphoreHandle_t done;
+} sndcap_t;
+
+static void sndcap_cb(void *arg)
+{
+    sndcap_t *c = arg;
+    struct lwip_sock *s = lwip_socket_dbg_get_socket(c->fd);
+    c->result = -1;
+    if (s && s->conn && s->conn->pcb.tcp) {
+        struct tcp_pcb *p = s->conn->pcb.tcp;
+        if (p->snd_buf == TCP_SND_BUF && c->want > 0 && c->want < TCP_SND_BUF) {
+            p->snd_buf = (tcpwnd_size_t)c->want;
+        }
+        c->result = (int)p->snd_buf;
+    }
+    xSemaphoreGive(c->done);
+}
+
+static int cap_sndbuf(int fd, int want)
+{
+    sndcap_t c = {.fd = fd, .want = want, .result = -1, .done = xSemaphoreCreateBinary()};
+    if (c.done && tcpip_callback(sndcap_cb, &c) == ERR_OK) {
+        xSemaphoreTake(c.done, portMAX_DELAY);
+    }
+    if (c.done) {
+        vSemaphoreDelete(c.done);
+    }
+    return c.result;
+}
+
 /*
- * tcpblast HOST PORT [SECONDS] [CHUNK] [psram|internal]
+ * tcpblast HOST PORT [SECONDS] [CHUNK] [psram|internal] [SNDBUF]
  * Send as fast as possible to HOST:PORT (e.g. `nc -l PORT >/dev/null` on a PC) and report
- * the rate: a measure of what the Wi-Fi link through the C6 can carry for video.
+ * the rate: a measure of what the Wi-Fi link through the C6 can carry for video. SNDBUF
+ * (bytes, below the build's TCP_SND_BUF) caps the connection's send buffer, to try smaller
+ * buffers without a rebuild.
  */
 static void cmd_tcpblast(int argc, char **argv)
 {
     if (argc < 3) {
-        console_err("usage: tcpblast HOST PORT [SECONDS] [CHUNK] [psram|internal]");
+        console_err("usage: tcpblast HOST PORT [SECONDS] [CHUNK] [psram|internal] [SNDBUF]");
         return;
     }
     int secs = argc > 3 ? atoi(argv[3]) : 5, chunk = argc > 4 ? atoi(argv[4]) : 16384;
     bool internal = argc > 5 && !strcmp(argv[5], "internal");
-    if (chunk < 512 || chunk > 65536 || secs < 1 || secs > 60) {
+    int sndbuf = argc > 6 ? atoi(argv[6]) : 0;
+    if (chunk < 512 || chunk > 65536 || secs < 1 || secs > 60 || sndbuf < 0) {
         console_err("bad arguments");
         return;
     }
@@ -96,6 +142,7 @@ static void cmd_tcpblast(int argc, char **argv)
         return;
     }
     memset(buf, 0x5A, (size_t)chunk);
+    int snd = cap_sndbuf(fd, sndbuf);
     int64_t t0 = esp_timer_get_time(), end = t0 + (int64_t)secs * 1000000;
     uint64_t total = 0;
     while (esp_timer_get_time() < end) {
@@ -108,8 +155,9 @@ static void cmd_tcpblast(int argc, char **argv)
     int64_t us = esp_timer_get_time() - t0;
     close(fd);
     heap_caps_free(buf);
-    console_ok("tcpblast %llu bytes in %lld ms = %.2f Mbit/s (chunk %d, %s)", (unsigned long long)total,
-               (long long)(us / 1000), us ? (double)total * 8 / (double)us : 0.0, chunk, internal ? "internal" : "psram");
+    console_ok("tcpblast %llu bytes in %lld ms = %.2f Mbit/s (chunk %d, %s, sndbuf %d)", (unsigned long long)total,
+               (long long)(us / 1000), us ? (double)total * 8 / (double)us : 0.0, chunk, internal ? "internal" : "psram",
+               snd);
 }
 
 /*
@@ -119,7 +167,8 @@ static void cmd_tcpblast(int argc, char **argv)
  * sequence number and the 64-bit send time in microseconds (both big-endian), so a receiver
  * (tools/udp_sink.py) can count loss, loss bursts and reordering. Unlike TCP, nothing is
  * resent and nothing waits for the receiver: it measures what the radio link carries at a
- * given rate. Failed sends (the stack or the C6 had no room) are counted by errno.
+ * given rate. Sends the stack refuses (no room on the way to the C6) are counted by errno
+ * and get no sequence number, so the receiver's loss is loss after the datagram left lwIP.
  */
 static void cmd_udpblast(int argc, char **argv)
 {
@@ -162,7 +211,9 @@ static void cmd_udpblast(int argc, char **argv)
                 continue;           /* the last fraction of a tick: spin */
             }
         }
-        uint32_t seq = sent + e_nomem + e_again + e_other;
+        /* Only datagrams the stack took get a sequence number: one it refused (counted below)
+         * never left the Tab5 and must not look like loss on the link to the receiver. */
+        uint32_t seq = sent;
         buf[0] = seq >> 24;
         buf[1] = seq >> 16;
         buf[2] = seq >> 8;
@@ -241,7 +292,7 @@ static void cmd_tcpsink(int argc, char **argv)
 void net_register_cmds(void)
 {
     console_register("tcpsink", "tcpsink PORT [SECONDS]: receive throughput test", cmd_tcpsink);
-    console_register("tcpblast", "tcpblast HOST PORT [SECONDS] [CHUNK] [psram|internal]: send throughput test",
+    console_register("tcpblast", "tcpblast HOST PORT [SECONDS] [CHUNK] [psram|internal] [SNDBUF]: send throughput test",
                      cmd_tcpblast);
     console_register("udpblast", "udpblast HOST PORT [SECONDS] [KBPS] [SIZE]: paced UDP send test (tools/udp_sink.py)",
                      cmd_udpblast);
