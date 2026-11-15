@@ -288,6 +288,11 @@ static void bringup_task(void *arg)
     /* Modem power save holds received packets until the next beacon: tens to hundreds of
      * milliseconds on every key press and mouse move. Off unless setting wifi_ps is 1. */
     esp_wifi_set_ps(cfg_get_int("wifi_ps", 0) ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+    /* wifi_ant: "ext" routes the C6 to the Tab5's external antenna jack (RF switch on the IO
+     * expander); default "int", the built-in antenna. */
+    char ant[4] = "int";
+    cfg_get_str("wifi_ant", ant, sizeof(ant));
+    board_set_ext_antenna(!strcmp(ant, "ext"));
     /* wifi_proto: "bgn" leaves out 802.11ax (HE); default bgnax. wifi_txpower: dBm. */
     char proto[8] = "bgnax";
     cfg_get_str("wifi_proto", proto, sizeof(proto));
