@@ -42,6 +42,7 @@ static volatile bool s_self_leave;
 typedef enum { MODE_AUTO, MODE_WIFI, MODE_ETH } net_mode_t;
 static net_mode_t s_mode;
 static volatile bool s_parked;  /* Wi-Fi left its network because Ethernet is up */
+static volatile bool s_park_rejoin;     /* ... and joins again when Ethernet goes away */
 
 net_state_t net_state(void) { return s_state; }
 const char *net_ssid(void) { return s_ssid; }
@@ -174,9 +175,11 @@ static void sntp_once(void)
 ESP_EVENT_DEFINE_BASE(SN_NET_EVENT);
 enum { SN_NET_RETRY = 1, SN_NET_ETH };
 
-void net_post_eth(bool up)
+bool net_post_eth(bool up)
 {
-    esp_event_post(SN_NET_EVENT, SN_NET_ETH, &up, sizeof(up), 0);
+    /* A short wait only: this may run on the event task itself, which cannot drain its own
+     * queue meanwhile. */
+    return esp_event_post(SN_NET_EVENT, SN_NET_ETH, &up, sizeof(up), pdMS_TO_TICKS(50)) == ESP_OK;
 }
 
 static void rejoin_saved(void);
@@ -192,10 +195,14 @@ static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (up) {
         sntp_once();
         if (s_mode == MODE_AUTO && !s_parked) {
-            /* Parked also when Wi-Fi has not joined yet: bringup_task checks before joining. */
+            /* Parked also when Wi-Fi has not joined yet: bringup_task checks before joining
+             * (and then marks it for rejoining). Rejoin later only if Wi-Fi was in use or
+             * wanted: not after the user left it off. */
             s_parked = true;
+            s_park_rejoin = false;
             if (!s_dead && s_state != NET_OFF && (s_want || s_state == NET_CONNECTED || s_state == NET_CONNECTING)) {
                 ESP_LOGI(TAG, "Ethernet is up: Wi-Fi leaves \"%s\"", s_ssid);
+                s_park_rejoin = true;
                 s_want = false;
                 s_ip[0] = 0;
                 esp_wifi_disconnect();
@@ -204,10 +211,11 @@ static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
     } else if (s_parked) {
         s_parked = false;
-        if (s_state != NET_OFF && !s_dead) {
+        if (s_park_rejoin && s_state != NET_OFF && !s_dead) {
             ESP_LOGI(TAG, "Ethernet is down: back to Wi-Fi");
             rejoin_saved();
         }
+        s_park_rejoin = false;
     }
 }
 
@@ -400,6 +408,7 @@ static void bringup_task(void *arg)
         strlcpy(s_ssid, ssid, sizeof(s_ssid));
         if (s_parked) {
             ESP_LOGI(TAG, "Ethernet is up: not joining \"%s\" for now", ssid);
+            s_park_rejoin = true;       /* it would have joined: do so when Ethernet goes */
         } else {
             cfg_get_str("wifi_pass", pass, sizeof(pass));
             join(ssid, pass);
