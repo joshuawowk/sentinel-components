@@ -191,15 +191,16 @@ static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
     bool up = *(const bool *)data;
     if (up) {
         sntp_once();
-        if (s_mode == MODE_AUTO && !s_parked && !s_dead && s_state != NET_OFF && (s_want || s_state == NET_CONNECTED)) {
-            ESP_LOGI(TAG, "Ethernet is up: Wi-Fi leaves \"%s\"", s_ssid);
+        if (s_mode == MODE_AUTO && !s_parked) {
+            /* Parked also when Wi-Fi has not joined yet: bringup_task checks before joining. */
             s_parked = true;
-            s_want = false;
-            s_ip[0] = 0;
-            esp_wifi_disconnect();
-            s_state = NET_IDLE;
-        } else if (s_mode == MODE_AUTO && s_state == NET_OFF) {
-            s_parked = true;        /* the C6 is still starting: bringup_task will not join */
+            if (!s_dead && s_state != NET_OFF && (s_want || s_state == NET_CONNECTED || s_state == NET_CONNECTING)) {
+                ESP_LOGI(TAG, "Ethernet is up: Wi-Fi leaves \"%s\"", s_ssid);
+                s_want = false;
+                s_ip[0] = 0;
+                esp_wifi_disconnect();
+                s_state = NET_IDLE;
+            }
         }
     } else if (s_parked) {
         s_parked = false;
@@ -227,13 +228,19 @@ const char *net_hostname(void)
 /* name.local, and the app's web interface as an _http._tcp service. */
 void net_mdns_start(void)
 {
+    static bool started;
+    if (started) {
+        return;
+    }
     if (mdns_init() != ESP_OK) {
         ESP_LOGW(TAG, "mDNS unavailable");
         return;
     }
+    started = true;
     mdns_hostname_set(net_hostname());
     mdns_instance_name_set(sapp_info()->name);
     ESP_LOGI(TAG, "mDNS: %s.local", net_hostname());
+    net_eth_mdns_ready();       /* Ethernet may have had its address before mDNS was up */
 }
 
 /*
@@ -315,6 +322,7 @@ static void bringup_task(void *arg)
     if (rc != ESP_OK || s_dead) {
         ESP_LOGE(TAG, "co-processor link failed (%d)", rc);
         s_dead = true;
+        net_mdns_start();       /* still wanted for Ethernet */
         vTaskDelete(NULL);
     }
     esp_hosted_coprocessor_fwver_t fw = {0};

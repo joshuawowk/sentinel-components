@@ -4,16 +4,26 @@
  * Tasks and contexts:
  *   eth-cli   pumps usb_host_client_handle_events(); every transfer callback runs here
  *   eth       the worker: probes new devices, learns configurations, brings an adapter up
- *             and down, follows the link. Everything that blocks (control transfers,
- *             reading configuration descriptors) happens here, never in eth-cli, which must
- *             keep running for those to complete.
- *   tcpip     calls eth_transmit() for every outgoing frame
+ *             and down, recovers halted endpoints, follows the link. Everything that blocks
+ *             (control transfers, reading configuration descriptors) happens here, never in
+ *             eth-cli, which must keep running for those to complete.
+ *   tcpip     calls eth_transmit() for every outgoing frame; it never waits
  * One adapter is used at a time; others are left alone.
+ *
+ * Callbacks hand work to the worker through flags (new device addresses, "our device is
+ * gone", the latest link state, "an endpoint halted") and a task notification: nothing is
+ * queued, so nothing can be dropped while the worker is busy.
  *
  * Teardown order (device gone or bring-up failed): under s_lock mark the adapter down so
  * transmit submits nothing more, halt and flush its endpoints so every transfer in flight
  * completes (NO_DEVICE or CANCELED), wait for the in-flight count to reach zero, then release
- * the interfaces, free the transfers and close the device.
+ * the interfaces, free the transfers and close the device. If transfers never complete, the
+ * driver stops for good (until restart) rather than free memory the host still owns.
+ *
+ * An endpoint error (transaction error, overflow, STALL) leaves IDF's pipe halted, and it
+ * refuses new transfers until cleared: the worker halts and flushes all endpoints, clears
+ * them on both sides (usb_host_endpoint_clear, CLEAR_FEATURE(ENDPOINT_HALT)) and restarts the
+ * transfers. Too many recoveries in a short time take the adapter down.
  */
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -42,11 +52,14 @@ static const char *TAG = "eth";
 #define RX_ECM_N        4
 #define RX_NCM_N        3
 #define NCM_IN_SIZE     4096        /* NTB we ask for; small keeps internal DMA RAM low */
-#define TX_N            6
-#define TX_SIZE         2048        /* one frame (ECM) or one frame in an NTB (NCM) */
+#define NCM_IN_MAX      16384       /* largest NTB we accept if the adapter insists */
+#define TX_N            10
+#define TX_SIZE         1664        /* one frame (ECM) or one frame in an NTB16 (NCM) */
 #define CTRL_SIZE       (8 + 256)
+#define CTRL_WAIT_MS    3000        /* IDF 5.4 does not time control transfers out itself */
 #define LINK_ASSUME_MS  2500        /* no link notification by then: assume the link is up */
 #define MAX_LEARNED     8
+#define RECOVER_LIMIT   10          /* endpoint recoveries per minute before giving up */
 
 /* CDC class requests */
 #define REQ_SET_ETH_PACKET_FILTER   0x43
@@ -56,17 +69,10 @@ static const char *TAG = "eth";
 #define FILTER_ALL_MULTICAST        0x02
 #define FILTER_DIRECTED             0x04
 #define FILTER_BROADCAST            0x08
+#define NCM_CAP_NTB_INPUT_SIZE_8    0x20    /* SetNtbInputSize takes 8 bytes */
 /* CDC notifications */
 #define NOTIF_NETWORK_CONNECTION    0x00
 #define NOTIF_SPEED_CHANGE          0x2A
-
-typedef enum { EV_NEW_DEV, EV_DEV_GONE, EV_LINK } ev_type_t;
-typedef struct {
-    ev_type_t type;
-    uint8_t addr;
-    int link;
-    usb_device_handle_t dev;
-} ev_t;
 
 typedef struct {
     uint16_t vid, pid;
@@ -74,18 +80,26 @@ typedef struct {
 } learned_t;
 
 static usb_host_client_handle_t s_client;
-static QueueHandle_t s_q;
-static SemaphoreHandle_t s_lock;        /* s_up and submitting OUT transfers */
+static TaskHandle_t s_worker;
+static SemaphoreHandle_t s_lock;        /* s_up / s_paused and submitting OUT transfers */
 static SemaphoreHandle_t s_ctrl_done;
 static QueueHandle_t s_tx_free;
+
+/* callback -> worker */
+static portMUX_TYPE s_ev_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_new_mask[4];          /* USB addresses 0..127 that arrived */
+static volatile bool s_gone;            /* the adapter in use went away */
+static volatile int s_link_ev = -1;     /* latest link notification: 0, 1, or -1 none */
+static volatile bool s_need_recover;    /* an endpoint halted */
 
 static learned_t s_learned[MAX_LEARNED];
 static int s_nlearned;
 static portMUX_TYPE s_learn_mux = portMUX_INITIALIZER_UNLOCKED;
 static bool s_cycled;                   /* re-enumerated USB-A once this boot already */
+static bool s_broken;                   /* transfers or EP0 got stuck: stop until restart */
 
 /* the adapter in use */
-static usb_device_handle_t s_dev;
+static usb_device_handle_t volatile s_dev;
 static ethp_func_t s_f;
 static ethp_ntb_params_t s_ntb;
 static bool s_claimed_ctrl, s_claimed_data;
@@ -94,27 +108,51 @@ static int s_nrx;
 static usb_transfer_t *s_tx[TX_N];
 static usb_transfer_t *s_notif, *s_ctrl;
 static atomic_int s_inflight;
-static volatile bool s_up;
+static volatile bool s_up;              /* running: transfers may be submitted */
+static volatile bool s_paused;          /* endpoints being recovered: submit nothing */
 static volatile bool s_link;
 static bool s_link_known;
 static int64_t s_link_deadline;
 static uint16_t s_seq;
-static int s_rx_errs;
+static int64_t s_recover_window;
+static int s_recover_count;
 
 static esp_netif_t *s_netif;
 static esp_netif_driver_base_t s_base;
 static bool s_netif_started, s_mdns_registered;
+static bool s_told_up;                  /* net.c was told Ethernet is up */
+static portMUX_TYPE s_tell_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint8_t s_mac[6];
 static volatile net_eth_state_t s_state;
 static char s_ip[16];
 static char s_name[64];
 static volatile int s_mbps;
-static volatile uint32_t s_rx_frames, s_tx_frames, s_tx_drops, s_rx_bad;
+static volatile uint32_t s_rx_frames, s_tx_frames, s_tx_drops, s_rx_bad, s_recoveries;
 
 net_eth_state_t net_eth_state(void) { return s_state; }
 const char *net_eth_name(void) { return s_name; }
 int net_eth_mbps(void) { return s_mbps; }
 void net_eth_ip(char out[16]) { strlcpy(out, s_state == NET_ETH_UP ? s_ip : "", 16); }
+
+static void wake(void)
+{
+    if (s_worker) {
+        xTaskNotifyGive(s_worker);
+    }
+}
+
+/* Tell net.c (once per change) whether Ethernet is usable. */
+static void tell(bool up)
+{
+    bool changed;
+    portENTER_CRITICAL(&s_tell_mux);
+    changed = s_told_up != up;
+    s_told_up = up;
+    portEXIT_CRITICAL(&s_tell_mux);
+    if (changed) {
+        net_post_eth(up);
+    }
+}
 
 /* ------------------------------------------------------------ remembered configurations */
 
@@ -125,7 +163,8 @@ static void learned_load(void)
     if (!cfg_get_str("eth_cfgs", buf, sizeof(buf))) {
         return;
     }
-    for (char *tok = strtok(buf, " "); tok && s_nlearned < MAX_LEARNED; tok = strtok(NULL, " ")) {
+    char *save = NULL;
+    for (char *tok = strtok_r(buf, " ", &save); tok && s_nlearned < MAX_LEARNED; tok = strtok_r(NULL, " ", &save)) {
         unsigned v, p, c;
         if (sscanf(tok, "%x:%x:%u", &v, &p, &c) == 3 && c > 0 && c < 256) {
             s_learned[s_nlearned++] = (learned_t){.vid = (uint16_t)v, .pid = (uint16_t)p, .cfg = (uint8_t)c};
@@ -148,17 +187,21 @@ static int learned_find(uint16_t vid, uint16_t pid)
 
 static void learned_add(uint16_t vid, uint16_t pid, uint8_t cfg)
 {
+    learned_t copy[MAX_LEARNED];
+    int n;
     portENTER_CRITICAL(&s_learn_mux);
     if (s_nlearned == MAX_LEARNED) {
         memmove(&s_learned[0], &s_learned[1], sizeof(s_learned[0]) * (MAX_LEARNED - 1));
         s_nlearned--;
     }
     s_learned[s_nlearned++] = (learned_t){.vid = vid, .pid = pid, .cfg = cfg};
+    n = s_nlearned;
+    memcpy(copy, s_learned, sizeof(copy));
     portEXIT_CRITICAL(&s_learn_mux);
     char buf[MAX_LEARNED * 16] = "";
-    for (int i = 0; i < s_nlearned; i++) {
+    for (int i = 0; i < n; i++) {
         char one[16];
-        snprintf(one, sizeof(one), "%s%04x:%04x:%u", i ? " " : "", s_learned[i].vid, s_learned[i].pid, s_learned[i].cfg);
+        snprintf(one, sizeof(one), "%s%04x:%04x:%u", i ? " " : "", copy[i].vid, copy[i].pid, copy[i].cfg);
         strlcat(buf, one, sizeof(buf));
     }
     cfg_set_str("eth_cfgs", buf);
@@ -200,37 +243,50 @@ static esp_err_t post_attach(esp_netif_t *netif, void *args)
     return esp_netif_set_driver_config(netif, &ifc);
 }
 
+static void mdns_action(mdns_event_actions_t a)
+{
+    if (!s_mdns_registered && mdns_register_netif(s_netif) == ESP_OK) {
+        s_mdns_registered = true;
+    }
+    if (s_mdns_registered) {
+        mdns_netif_action(s_netif, a);
+    }
+}
+
+void net_eth_mdns_ready(void)
+{
+    if (s_netif && s_state == NET_ETH_UP) {
+        mdns_action(MDNS_EVENT_ENABLE_IP4 | MDNS_EVENT_ANNOUNCE_IP4);
+    }
+}
+
 static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
     (void)base;
+    const ip_event_got_ip_t *e = data;
+    if (!e || e->esp_netif != s_netif) {
+        return;
+    }
     if (id == IP_EVENT_ETH_GOT_IP) {
-        const ip_event_got_ip_t *e = data;
-        if (e->esp_netif != s_netif) {
-            return;
+        if (!s_up || !s_link) {
+            return;             /* stale: the link or the adapter went away meanwhile */
         }
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
         s_state = NET_ETH_UP;
         ESP_LOGI(TAG, "address %s", s_ip);
-        if (!s_mdns_registered && mdns_register_netif(s_netif) == ESP_OK) {
-            s_mdns_registered = true;
-        }
-        if (s_mdns_registered) {
-            mdns_netif_action(s_netif, MDNS_EVENT_ENABLE_IP4 | MDNS_EVENT_ANNOUNCE_IP4);
-        }
-        net_post_eth(true);
+        mdns_action(MDNS_EVENT_ENABLE_IP4 | MDNS_EVENT_ANNOUNCE_IP4);
+        tell(true);
     } else if (id == IP_EVENT_ETH_LOST_IP) {
-        const ip_event_got_ip_t *e = data;
-        if (e && e->esp_netif != s_netif) {
-            return;
-        }
+        ESP_LOGI(TAG, "address lost");
         s_ip[0] = 0;
         if (s_state == NET_ETH_UP) {
-            s_state = s_link ? NET_ETH_DHCP : NET_ETH_NO_LINK;
+            s_state = s_link ? NET_ETH_DHCP : (s_up ? NET_ETH_NO_LINK : NET_ETH_NONE);
         }
         if (s_mdns_registered) {
             mdns_netif_action(s_netif, MDNS_EVENT_DISABLE_IP4);
         }
+        tell(false);
     }
 }
 
@@ -253,6 +309,7 @@ static esp_err_t netif_ensure(void)
     if (e != ESP_OK) {
         return e;
     }
+    esp_netif_set_hostname(s_netif, net_hostname());
     esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP, on_ip, NULL);
     return ESP_OK;
@@ -270,16 +327,13 @@ static void link_set(bool up)
         esp_netif_action_connected(s_netif, NULL, 0, NULL);
     } else {
         ESP_LOGI(TAG, "link down");
-        bool had_ip = s_state == NET_ETH_UP;
         s_ip[0] = 0;
         s_state = s_up ? NET_ETH_NO_LINK : NET_ETH_NONE;
         esp_netif_action_disconnected(s_netif, NULL, 0, NULL);
         if (s_mdns_registered) {
             mdns_netif_action(s_netif, MDNS_EVENT_DISABLE_IP4);
         }
-        if (had_ip) {
-            net_post_eth(false);    /* now, not after esp_netif's two-minute lost-IP timer */
-        }
+        tell(false);            /* now, not after esp_netif's two-minute lost-IP timer */
     }
 }
 
@@ -303,58 +357,63 @@ static void deliver(const uint8_t *frame, size_t len, void *ctx)
     esp_netif_receive(s_netif, p, len, NULL);       /* takes the buffer, also on error */
 }
 
-/* Resubmit an IN transfer after it completed, or retire it. */
-static void in_done(usb_transfer_t *t, bool ok)
+static bool is_ep_error(usb_transfer_status_t st)
 {
-    bool again = s_up && (ok || (t->status != USB_TRANSFER_STATUS_NO_DEVICE && t->status != USB_TRANSFER_STATUS_CANCELED &&
-                                 t->status != USB_TRANSFER_STATUS_STALL && ++s_rx_errs < 50));
-    if (ok) {
-        s_rx_errs = 0;
-    }
-    if (again && usb_host_transfer_submit(t) == ESP_OK) {
+    return st != USB_TRANSFER_STATUS_COMPLETED && st != USB_TRANSFER_STATUS_NO_DEVICE &&
+           st != USB_TRANSFER_STATUS_CANCELED;
+}
+
+/* Resubmit an IN transfer after it completed, or retire it. An endpoint error halts the pipe
+ * (IDF refuses new transfers on it), so the worker has to recover it. */
+static void in_done(usb_transfer_t *t)
+{
+    if (t->status == USB_TRANSFER_STATUS_COMPLETED && s_up && !s_paused && usb_host_transfer_submit(t) == ESP_OK) {
         return;
     }
-    if (s_up && t->status == USB_TRANSFER_STATUS_STALL) {
-        ESP_LOGW(TAG, "endpoint 0x%02x stalled", t->bEndpointAddress);
+    if (s_up && is_ep_error(t->status)) {
+        s_need_recover = true;
+        wake();
     }
     atomic_fetch_sub(&s_inflight, 1);
 }
 
 static void rx_cb(usb_transfer_t *t)
 {
-    bool ok = t->status == USB_TRANSFER_STATUS_COMPLETED;
-    if (ok && s_up) {
+    if (t->status == USB_TRANSFER_STATUS_COMPLETED && s_up) {
         if (s_f.proto == ETHP_ECM) {
             deliver(t->data_buffer, (size_t)t->actual_num_bytes, NULL);
         } else if (t->actual_num_bytes > 0 && ethp_ncm_parse(t->data_buffer, (size_t)t->actual_num_bytes, deliver, NULL) < 0) {
             s_rx_bad++;
         }
     }
-    in_done(t, ok);
+    in_done(t);
 }
 
 static void notif_cb(usb_transfer_t *t)
 {
-    bool ok = t->status == USB_TRANSFER_STATUS_COMPLETED;
     const uint8_t *d = t->data_buffer;
-    if (ok && t->actual_num_bytes >= 8 && d[0] == 0xA1) {
+    if (t->status == USB_TRANSFER_STATUS_COMPLETED && t->actual_num_bytes >= 8 && d[0] == 0xA1) {
         if (d[1] == NOTIF_NETWORK_CONNECTION) {
-            ev_t ev = {.type = EV_LINK, .link = (d[2] | d[3] << 8) != 0};
-            xQueueSend(s_q, &ev, 0);
+            s_link_ev = (d[2] | d[3] << 8) != 0;
+            wake();
         } else if (d[1] == NOTIF_SPEED_CHANGE && t->actual_num_bytes >= 16) {
             uint32_t down = (uint32_t)d[8] | (uint32_t)d[9] << 8 | (uint32_t)d[10] << 16 | (uint32_t)d[11] << 24;
             s_mbps = (int)(down / 1000000u);
         }
     }
-    in_done(t, ok);
+    in_done(t);
 }
 
 static void tx_cb(usb_transfer_t *t)
 {
     if (t->status != USB_TRANSFER_STATUS_COMPLETED) {
         s_tx_drops++;
+        if (s_up && is_ep_error(t->status)) {
+            s_need_recover = true;
+            wake();
+        }
     }
-    xQueueSend(s_tx_free, &t, 0);
+    xQueueSend(s_tx_free, &t, 0);           /* back in the pool before it stops counting */
     atomic_fetch_sub(&s_inflight, 1);
 }
 
@@ -363,9 +422,11 @@ static esp_err_t eth_transmit(void *h, void *buffer, size_t len)
     (void)h;
     usb_transfer_t *t = NULL;
     esp_err_t ret = ESP_FAIL;
+    /* Never wait here: this is lwIP's thread. With every transfer busy the frame is dropped
+     * (TCP resends); s_tx_drops counts it. */
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (!s_up || !s_link || xQueueReceive(s_tx_free, &t, pdMS_TO_TICKS(2)) != pdTRUE) {
-        goto out;           /* no adapter, no link, or every transfer busy: drop (TCP resends) */
+    if (!s_up || s_paused || !s_link || xQueueReceive(s_tx_free, &t, 0) != pdTRUE) {
+        goto out;
     }
     size_t n = 0;
     if (s_f.proto == ETHP_ECM) {
@@ -426,16 +487,17 @@ static esp_err_t ctrl(usb_device_handle_t dev, uint8_t type, uint8_t req, uint16
     s_ctrl->bEndpointAddress = 0;
     s_ctrl->callback = ctrl_cb;
     s_ctrl->context = NULL;
-    s_ctrl->timeout_ms = 1000;
+    s_ctrl->timeout_ms = 0;
     xSemaphoreTake(s_ctrl_done, 0);
     if (usb_host_transfer_submit_control(s_client, s_ctrl) != ESP_OK) {
         return ESP_FAIL;
     }
-    if (xSemaphoreTake(s_ctrl_done, pdMS_TO_TICKS(3000)) != pdTRUE) {
-        /* The host library times control transfers out itself, so this means it is wedged;
-         * the transfer cannot be reused, so neither can the device. */
-        ESP_LOGE(TAG, "control transfer never completed");
+    if (xSemaphoreTake(s_ctrl_done, pdMS_TO_TICKS(CTRL_WAIT_MS)) != pdTRUE) {
+        /* The device keeps NAKing: the host still owns the transfer, so it can be neither
+         * freed nor reused, and the device cannot be closed. Stop for good. */
+        ESP_LOGE(TAG, "control request 0x%02x never completed: USB Ethernet is off until restart", req);
         s_ctrl = NULL;
+        s_broken = true;
         return ESP_ERR_TIMEOUT;
     }
     if (s_ctrl->status != USB_TRANSFER_STATUS_COMPLETED) {
@@ -461,7 +523,7 @@ static void free_transfers(void)
     }
     s_nrx = 0;
     usb_transfer_t *t;
-    while (s_tx_free && xQueueReceive(s_tx_free, &t, 0) == pdTRUE) {
+    while (xQueueReceive(s_tx_free, &t, 0) == pdTRUE) {
     }
     for (int i = 0; i < TX_N; i++) {
         if (s_tx[i]) {
@@ -479,6 +541,37 @@ static void free_transfers(void)
     }
 }
 
+/* Halt and flush the adapter's endpoints and wait until nothing is in flight. False if
+ * transfers are still out after two seconds. */
+static bool quiesce(void)
+{
+    const uint8_t eps[3] = {s_f.in_ep, s_f.out_ep, s_f.notify_ep};
+    for (int i = 0; i < 3; i++) {
+        if (eps[i] && (i < 2 ? s_claimed_data : s_claimed_ctrl)) {
+            usb_host_endpoint_halt(s_dev, eps[i]);
+            usb_host_endpoint_flush(s_dev, eps[i]);
+        }
+    }
+    for (int i = 0; i < 200 && atomic_load(&s_inflight) > 0; i++) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    return atomic_load(&s_inflight) == 0;
+}
+
+static void clear_eps(bool device_side)
+{
+    const uint8_t eps[3] = {s_f.in_ep, s_f.out_ep, s_f.notify_ep};
+    for (int i = 0; i < 3; i++) {
+        if (eps[i] && (i < 2 ? s_claimed_data : s_claimed_ctrl)) {
+            usb_host_endpoint_clear(s_dev, eps[i]);
+            if (device_side) {
+                /* CLEAR_FEATURE(ENDPOINT_HALT): resets a stalled endpoint and its data toggle */
+                ctrl(s_dev, 0x02, USB_B_REQUEST_CLEAR_FEATURE, 0, eps[i], NULL, 0, NULL);
+            }
+        }
+    }
+}
+
 static void teardown(void)
 {
     if (!s_dev) {
@@ -490,34 +583,22 @@ static void teardown(void)
     if (s_link) {
         link_set(false);
     }
+    tell(false);
     s_state = NET_ETH_NONE;
     s_link_known = false;
-    /* Complete everything in flight. A gone device completes its transfers by itself; a
-     * present one (bring-up failed half way) needs its endpoints halted and flushed. */
-    const uint8_t eps[3] = {s_f.in_ep, s_f.out_ep, s_f.notify_ep};
-    for (int i = 0; i < 3; i++) {
-        if (eps[i] && (i < 2 ? s_claimed_data : s_claimed_ctrl)) {
-            usb_host_endpoint_halt(s_dev, eps[i]);
-            usb_host_endpoint_flush(s_dev, eps[i]);
-        }
+    s_paused = false;
+    s_need_recover = false;
+    s_link_ev = -1;
+    if (!quiesce()) {
+        /* Should not happen. Freeing a transfer the host still owns would corrupt memory, and
+         * releasing or closing would fail with transfers out: keep everything and stop. */
+        ESP_LOGE(TAG, "%d transfers did not complete: USB Ethernet is off until restart", atomic_load(&s_inflight));
+        s_broken = true;
+        s_dev = NULL;
+        s_name[0] = 0;
+        return;
     }
-    for (int i = 0; i < 200 && atomic_load(&s_inflight) > 0; i++) {
-        vTaskDelay(pdMS_TO_TICKS(10));
-    }
-    if (atomic_load(&s_inflight) > 0) {
-        /* Should not happen. Freeing a transfer the host still owns would corrupt memory:
-         * leak it instead, and do not reuse this device. */
-        ESP_LOGE(TAG, "%d transfers did not complete; leaking them", atomic_load(&s_inflight));
-        s_nrx = 0;
-        memset(s_tx, 0, sizeof(s_tx));
-        s_notif = NULL;
-        atomic_store(&s_inflight, 0);
-    }
-    for (int i = 0; i < 3; i++) {
-        if (eps[i] && (i < 2 ? s_claimed_data : s_claimed_ctrl)) {
-            usb_host_endpoint_clear(s_dev, eps[i]);
-        }
-    }
+    clear_eps(false);
     if (s_claimed_data) {
         usb_host_interface_release(s_client, s_dev, s_f.data_if);
     }
@@ -526,11 +607,68 @@ static void teardown(void)
     }
     s_claimed_data = s_claimed_ctrl = false;
     free_transfers();
-    usb_host_device_close(s_client, s_dev);
+    esp_err_t e = usb_host_device_close(s_client, s_dev);
+    if (e != ESP_OK) {
+        ESP_LOGW(TAG, "closing the adapter: %s", esp_err_to_name(e));
+    }
     s_dev = NULL;
+    s_gone = false;
     s_name[0] = 0;
     s_mbps = 0;
     ESP_LOGI(TAG, "adapter released");
+}
+
+static void submit_in(void)
+{
+    for (int i = 0; i < s_nrx; i++) {
+        atomic_fetch_add(&s_inflight, 1);
+        if (usb_host_transfer_submit(s_rx[i]) != ESP_OK) {
+            atomic_fetch_sub(&s_inflight, 1);
+        }
+    }
+    if (s_notif) {
+        atomic_fetch_add(&s_inflight, 1);
+        if (usb_host_transfer_submit(s_notif) != ESP_OK) {
+            atomic_fetch_sub(&s_inflight, 1);
+        }
+    }
+}
+
+/* An endpoint halted: restart all of them. */
+static void recover(void)
+{
+    s_need_recover = false;
+    if (!s_up || !s_dev) {
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    if (now - s_recover_window > 60 * 1000000LL) {
+        s_recover_window = now;
+        s_recover_count = 0;
+    }
+    if (++s_recover_count > RECOVER_LIMIT) {
+        ESP_LOGE(TAG, "the adapter keeps failing transfers: taking it down (replug to try again)");
+        teardown();
+        return;
+    }
+    s_recoveries++;
+    ESP_LOGW(TAG, "endpoint error: restarting the adapter's transfers");
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_paused = true;
+    xSemaphoreGive(s_lock);
+    if (!quiesce()) {
+        teardown();
+        return;
+    }
+    clear_eps(true);
+    if (s_broken) {
+        teardown();
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_paused = false;
+    xSemaphoreGive(s_lock);
+    submit_in();
 }
 
 static esp_err_t alloc_in(usb_transfer_t **t, size_t size, uint8_t ep, usb_transfer_cb_t cb)
@@ -568,7 +706,7 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
     atomic_store(&s_inflight, 0);
     s_seq = 0;
     s_mbps = 0;
-    s_rx_errs = 0;
+    s_recover_count = 0;
     char prod[40];
     product_name(dev, prod, sizeof(prod));
     snprintf(s_name, sizeof(s_name), "%04x:%04x %s %s", dd->idVendor, dd->idProduct, s_f.proto == ETHP_ECM ? "ECM" : "NCM",
@@ -599,6 +737,9 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
             own_mac = ethp_parse_mac(sd, got, s_mac);
         }
     }
+    if (s_broken) {
+        goto fail;
+    }
     if (!own_mac) {
         esp_read_mac(s_mac, ESP_MAC_ETH);
         ESP_LOGW(TAG, "no MAC address from the adapter: using " MACSTR " and a promiscuous filter", MAC2STR(s_mac));
@@ -613,12 +754,18 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
             ESP_LOGE(TAG, "NCM: no usable NTB parameters");
             goto fail;
         }
+        if (s_ntb.in_max < 2048 || (s_ntb.out_max && s_ntb.out_max < 1514 + 64)) {
+            ESP_LOGE(TAG, "NCM: unusable block sizes (in %u, out %u)", (unsigned)s_ntb.in_max, (unsigned)s_ntb.out_max);
+            goto fail;
+        }
         in_size = s_ntb.in_max;
         if (in_size > NCM_IN_SIZE) {
-            uint8_t sz[4] = {NCM_IN_SIZE & 0xFF, NCM_IN_SIZE >> 8, 0, 0};
-            if (ctrl(dev, 0x21, REQ_SET_NTB_INPUT_SIZE, 0, s_f.ctrl_if, sz, 4, NULL) == ESP_OK) {
+            /* dwNtbInMaxSize, and wNtbInMaxDatagrams (0: no limit) for adapters that take 8 bytes */
+            uint8_t sz[8] = {NCM_IN_SIZE & 0xFF, NCM_IN_SIZE >> 8, 0, 0, 0, 0, 0, 0};
+            uint16_t n = (s_f.ncm_caps & NCM_CAP_NTB_INPUT_SIZE_8) ? 8 : 4;
+            if (ctrl(dev, 0x21, REQ_SET_NTB_INPUT_SIZE, 0, s_f.ctrl_if, sz, n, NULL) == ESP_OK) {
                 in_size = NCM_IN_SIZE;
-            } else if (in_size > 16384) {
+            } else if (s_broken || in_size > NCM_IN_MAX) {
                 ESP_LOGE(TAG, "NCM: the adapter wants %u-byte blocks", (unsigned)in_size);
                 goto fail;
             }
@@ -629,6 +776,9 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
     }
     uint16_t filter = FILTER_DIRECTED | FILTER_BROADCAST | FILTER_ALL_MULTICAST | (own_mac ? 0 : FILTER_PROMISCUOUS);
     if (ctrl(dev, 0x21, REQ_SET_ETH_PACKET_FILTER, filter, s_f.ctrl_if, NULL, 0, NULL) != ESP_OK) {
+        if (s_broken) {
+            goto fail;
+        }
         ESP_LOGW(TAG, "the adapter refused the packet filter (carrying on)");
     }
     /* Selecting the data interface's alternate setting starts the function; NCM parameters
@@ -656,8 +806,8 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
         xQueueSend(s_tx_free, &s_tx[i], 0);
     }
     if (s_f.notify_ep) {
-        size_t n = s_f.notify_mps < 16 ? 16 : s_f.notify_mps;
-        n = (n + s_f.notify_mps - 1) / s_f.notify_mps * s_f.notify_mps;
+        /* at least the 16 bytes of a speed notification, in whole packets */
+        size_t n = (16 + s_f.notify_mps - 1) / s_f.notify_mps * s_f.notify_mps;
         if (alloc_in(&s_notif, n, s_f.notify_ep, notif_cb) != ESP_OK) {
             goto fail;
         }
@@ -673,22 +823,12 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_up = true;
+    s_paused = false;
     xSemaphoreGive(s_lock);
     s_state = NET_ETH_NO_LINK;
     s_link_known = false;
     s_link_deadline = esp_timer_get_time() + (int64_t)LINK_ASSUME_MS * 1000;
-    for (int i = 0; i < s_nrx; i++) {
-        atomic_fetch_add(&s_inflight, 1);
-        if (usb_host_transfer_submit(s_rx[i]) != ESP_OK) {
-            atomic_fetch_sub(&s_inflight, 1);
-        }
-    }
-    if (s_notif) {
-        atomic_fetch_add(&s_inflight, 1);
-        if (usb_host_transfer_submit(s_notif) != ESP_OK) {
-            atomic_fetch_sub(&s_inflight, 1);
-        }
-    }
+    submit_in();
     ESP_LOGI(TAG, "adapter up, MAC " MACSTR, MAC2STR(s_mac));
     return true;
 
@@ -698,10 +838,28 @@ fail:
     return false;
 }
 
+/* Power USB-A's root port off and on again so every device re-enumerates. Power-on is refused
+ * until the port has recovered, which waits for every client to close its devices (the
+ * capture driver too): keep trying. */
+static void reenumerate(void)
+{
+    if (usb_host_lib_set_root_port_power(false) != ESP_OK) {
+        ESP_LOGE(TAG, "could not power USB-A's port off");
+        return;
+    }
+    for (int i = 0; i < 100; i++) {
+        vTaskDelay(pdMS_TO_TICKS(i ? 100 : 500));
+        if (usb_host_lib_set_root_port_power(true) == ESP_OK) {
+            return;
+        }
+    }
+    ESP_LOGE(TAG, "USB-A's port did not power on again: restart the KVM");
+}
+
 static void probe(uint8_t addr)
 {
     usb_device_handle_t dev;
-    if (s_dev || usb_host_device_open(s_client, addr, &dev) != ESP_OK) {
+    if (s_dev || s_broken || usb_host_device_open(s_client, addr, &dev) != ESP_OK) {
         return;             /* one adapter at a time */
     }
     const usb_device_desc_t *dd;
@@ -747,24 +905,21 @@ static void probe(uint8_t addr)
              found);
     s_cycled = true;
     vTaskDelay(pdMS_TO_TICKS(200));
-    if (usb_host_lib_set_root_port_power(false) == ESP_OK) {
-        vTaskDelay(pdMS_TO_TICKS(500));
-        usb_host_lib_set_root_port_power(true);
-    }
+    reenumerate();
 }
 
 static void client_cb(const usb_host_client_event_msg_t *msg, void *arg)
 {
     (void)arg;
-    ev_t ev = {0};
     if (msg->event == USB_HOST_CLIENT_EVENT_NEW_DEV) {
-        ev.type = EV_NEW_DEV;
-        ev.addr = msg->new_dev.address;
-    } else {
-        ev.type = EV_DEV_GONE;
-        ev.dev = msg->dev_gone.dev_hdl;
+        uint8_t a = msg->new_dev.address & 0x7F;
+        portENTER_CRITICAL(&s_ev_mux);
+        s_new_mask[a >> 5] |= 1u << (a & 31);
+        portEXIT_CRITICAL(&s_ev_mux);
+    } else if (msg->dev_gone.dev_hdl == s_dev) {
+        s_gone = true;      /* only devices this client opened report here: ours, or a probe */
     }
-    xQueueSend(s_q, &ev, 0);
+    wake();
 }
 
 static void client_task(void *arg)
@@ -779,18 +934,33 @@ static void worker_task(void *arg)
 {
     (void)arg;
     while (1) {
-        ev_t ev;
-        if (xQueueReceive(s_q, &ev, pdMS_TO_TICKS(500)) == pdTRUE) {
-            if (ev.type == EV_NEW_DEV) {
-                probe(ev.addr);
-            } else if (ev.type == EV_DEV_GONE) {
-                if (s_dev && ev.dev == s_dev) {
-                    ESP_LOGI(TAG, "adapter unplugged");
-                    teardown();
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+        if (s_gone && s_dev) {
+            ESP_LOGI(TAG, "adapter unplugged");
+            teardown();
+        }
+        s_gone = false;
+        for (int w = 0; w < 4; w++) {
+            uint32_t m;
+            portENTER_CRITICAL(&s_ev_mux);
+            m = s_new_mask[w];
+            s_new_mask[w] = 0;
+            portEXIT_CRITICAL(&s_ev_mux);
+            for (int b = 0; m; b++, m >>= 1) {
+                if (m & 1) {
+                    probe((uint8_t)(w * 32 + b));
                 }
-            } else if (ev.type == EV_LINK && s_up) {
+            }
+        }
+        if (s_need_recover) {
+            recover();
+        }
+        int l = s_link_ev;
+        if (l >= 0) {
+            s_link_ev = -1;
+            if (s_up) {
                 s_link_known = true;
-                link_set(ev.link != 0);
+                link_set(l != 0);
             }
         }
         if (s_up && !s_link_known && esp_timer_get_time() > s_link_deadline) {
@@ -806,11 +976,13 @@ esp_err_t net_eth_start(void)
         ESP_LOGI(TAG, "net is wifi: USB Ethernet adapters are ignored");
         return ESP_OK;
     }
-    s_q = xQueueCreate(8, sizeof(ev_t));
     s_lock = xSemaphoreCreateMutex();
     s_ctrl_done = xSemaphoreCreateBinary();
     s_tx_free = xQueueCreate(TX_N, sizeof(usb_transfer_t *));
-    if (!s_q || !s_lock || !s_ctrl_done || !s_tx_free) {
+    if (!s_lock || !s_ctrl_done || !s_tx_free) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (xTaskCreate(worker_task, "eth", 4096, NULL, 5, &s_worker) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
     usb_host_client_config_t cfg = {
@@ -824,16 +996,18 @@ esp_err_t net_eth_start(void)
         return e;
     }
     xTaskCreate(client_task, "eth-cli", 4096, NULL, 6, NULL);
-    xTaskCreate(worker_task, "eth", 4096, NULL, 5, NULL);
     /* A client hears only of devices that arrive after it registered: look at the ones
-     * already there (USB-A is powered before the network starts). */
-    uint8_t addrs[8];
+     * already there (USB-A is powered before the network starts). Duplicates with arrival
+     * events fold together in the address mask. */
+    uint8_t addrs[16];
     int n = 0;
     if (usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) == ESP_OK) {
+        portENTER_CRITICAL(&s_ev_mux);
         for (int i = 0; i < n; i++) {
-            ev_t ev = {.type = EV_NEW_DEV, .addr = addrs[i]};
-            xQueueSend(s_q, &ev, 0);
+            s_new_mask[(addrs[i] & 0x7F) >> 5] |= 1u << (addrs[i] & 31);
         }
+        portEXIT_CRITICAL(&s_ev_mux);
+        wake();
     }
     return ESP_OK;
 }
@@ -857,10 +1031,11 @@ static void cmd_eth(int argc, char **argv)
     if (!cfg_get_str("eth_cfgs", learned, sizeof(learned)) || !learned[0]) {
         strcpy(learned, "-");
     }
-    console_line("learned %s", learned);
-    console_ok("eth %s ip %s mbps %d mac " MACSTR " adapter \"%s\" rx %lu tx %lu tx_drop %lu rx_bad %lu", names[s_state],
-               s_state == NET_ETH_UP ? s_ip : "-", s_mbps, MAC2STR(s_mac), s_name, (unsigned long)s_rx_frames,
-               (unsigned long)s_tx_frames, (unsigned long)s_tx_drops, (unsigned long)s_rx_bad);
+    console_line("learned %s%s", learned, s_broken ? "  (stopped after a stuck transfer: restart)" : "");
+    console_ok("eth %s ip %s mbps %d mac " MACSTR " adapter \"%s\" rx %lu tx %lu tx_drop %lu rx_bad %lu recover %lu",
+               names[s_state], s_state == NET_ETH_UP ? s_ip : "-", s_mbps, MAC2STR(s_mac), s_name,
+               (unsigned long)s_rx_frames, (unsigned long)s_tx_frames, (unsigned long)s_tx_drops,
+               (unsigned long)s_rx_bad, (unsigned long)s_recoveries);
 }
 
 void net_eth_register_cmds(void)

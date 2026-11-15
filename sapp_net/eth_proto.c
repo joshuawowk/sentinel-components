@@ -83,7 +83,7 @@ bool ethp_find_function(const uint8_t *cfg, size_t len, ethp_func_t *out)
                 out->ncm_caps = d[5];
             }
         } else if (in_ctrl && d[1] == DT_ENDPOINT && d[0] >= 7) {
-            if ((d[2] & 0x80) && (d[3] & 0x03) == 0x03 && !out->notify_ep) {
+            if ((d[2] & 0x80) && (d[3] & 0x03) == 0x03 && !out->notify_ep && (le16(d + 4) & 0x7FF)) {
                 out->notify_ep = d[2];
                 out->notify_mps = le16(d + 4) & 0x7FF;
             }
