@@ -504,6 +504,11 @@ void net_forget(void)
 
 esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms)
 {
+    /* Right after start the C6 is still coming up (about 4 s): wait for it rather than
+     * refuse a "wifi connect" that arrives early. */
+    for (int i = 0; i < 100 && s_state == NET_OFF && !s_dead && s_mode != MODE_ETH && s_ev; i++) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
     if (s_state == NET_OFF || s_dead) {
         return ESP_ERR_INVALID_STATE;
     }
