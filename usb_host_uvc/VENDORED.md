@@ -33,7 +33,7 @@ whenever a header's timestamp held 0xFF the JPEG decoders stopped at a bogus mar
 
 Upstream: [espressif/esp-usb#651](https://github.com/espressif/esp-usb/issues/651) reports the same
 bug (a UGREEN card with 16384-byte payloads); our comment there adds the MS2130 and the edge cases
-above that came up in review (a ZLP after a payload that counted out, resynchronising on a short
+that came up in review (a ZLP after a payload that counted out, resynchronising on a short
 transfer). Espressif acknowledged it on 2026-11-16.
 
 To drop the copy when upstream fixes this: delete this directory, add
