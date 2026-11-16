@@ -67,61 +67,26 @@ static void bulk_add_frame_data(uvc_stream_t *uvc_stream, const uint8_t *data, s
 }
 
 /**
- * @brief Callback function for handling Bulk USB transfers from a UVC camera.
+ * @brief Run one piece of Bulk data through the SoF/Data/EoF state machine.
  *
- * This function processes Bulk transfer packets, managing frame data according to a state machine. The characteristics
- * and requirements of Bulk transfers are as follows:
+ * Originally the body of bulk_transfer_callback(), where a piece was always a whole USB transfer
+ * and a payload ended with a short transfer. Sentinel KVM patch: a piece can also be part of a
+ * transfer (bulk_counted() cuts transfers where a payload ends), and `payload_end` says whether
+ * the piece ends a payload, so that the next piece is read as a payload header.
  *
- * - **CRC Included**: Ensures no errors in frame data.
- * - **ACK Mechanism**: Missed packets are retransmitted, ensuring reliable data delivery.
- * - **Packet Headers**: Not all packets contain headers; the end of a transfer is indicated by a short packet
- *   (less than the maximum packet size), and the next packet usually contains a header.
- *
- * To process these packets, a state machine is implemented to track the next expected Bulk packet type:
- * - Start of Frame (SoF), usually followed by data packets in the same transfer
- * - Data packets (no header)
- * - End of Frame (EoF)
- *
- * The function handles USB transfer statuses, manages frame buffers, and invokes user-defined callbacks for
- * completed frames.
- *
- * @param[in] transfer Pointer to the completed USB transfer structure.
+ * @param[in] uvc_stream  Stream
+ * @param[in] payload     Data of this piece
+ * @param[in] payload_len Its length
+ * @param[in] payload_end True if the piece ends a payload (a short transfer, or the payload size counted out)
  */
-void bulk_transfer_callback(usb_transfer_t *transfer)
+static void bulk_packet(uvc_stream_t *uvc_stream, const uint8_t *const payload, const size_t payload_len, const bool payload_end)
 {
-    ESP_LOGD(TAG, "%s", __FUNCTION__);
-    uvc_stream_t *uvc_stream = (uvc_stream_t *)transfer->context;
-
-    // Check USB transfer status
-    switch (transfer->status) {
-    case USB_TRANSFER_STATUS_COMPLETED:
-        break;
-    case USB_TRANSFER_STATUS_NO_DEVICE:
-    case USB_TRANSFER_STATUS_CANCELED:
-    case USB_TRANSFER_STATUS_ERROR:
-    case USB_TRANSFER_STATUS_OVERFLOW:
-    case USB_TRANSFER_STATUS_STALL:
-        // On Bulk errors we stop the stream
-        //@todo Stall, error and overflow errors should be propagated to the user
-        ESP_ERROR_CHECK(uvc_host_stream_pause(uvc_stream)); // This should never fail
-        break;
-    case USB_TRANSFER_STATUS_TIMED_OUT:
-    case USB_TRANSFER_STATUS_SKIPPED: // Should never happen to BULK transfer
-    default:
-        assert(false);
-    }
-
-    if (!UVC_ATOMIC_LOAD(uvc_stream->dynamic.streaming)) {
-        return; // If the streaming was turned off, we don't have to do anything
-    }
-
     // In BULK implementation, 'payload' is a constant pointer to constant data,
     // meaning both the pointer and the data it points to cannot be changed.
     // This contrasts with the ISOC implementation, where 'payload' is a variable
     // pointer and is increased after every ISOC packet processing
-    const uint8_t *const payload = transfer->data_buffer;
     const uint8_t *payload_data  = payload;
-    size_t payload_data_len      = transfer->actual_num_bytes;
+    size_t payload_data_len      = payload_len;
 
     // Note for developers:
     // The order of SoF, Data, and EoF handling is intentional and represents a workaround for detecting EoF in the Bulk stream.
@@ -134,8 +99,8 @@ void bulk_transfer_callback(usb_transfer_t *transfer)
 label_sof:
         const uvc_payload_header_t *payload_header = (const uvc_payload_header_t *)payload;
         // Validate header before accessing it
-        if (!uvc_frame_payload_header_validate(payload_header, transfer->actual_num_bytes)) {
-            ESP_LOGW(TAG, "invalid UVC payload header, %02x, %02x, len:%d", payload[0], payload[1], transfer->actual_num_bytes);
+        if (!uvc_frame_payload_header_validate(payload_header, payload_len)) {
+            ESP_LOGW(TAG, "invalid UVC payload header, %02x, %02x, len:%d", payload[0], payload[1], (int)payload_len);
             uvc_stream->single_thread.skip_current_frame = true;
             goto skip_sof;
         }
@@ -201,7 +166,7 @@ skip_sof:
         bulk_add_frame_data(uvc_stream, payload_data, payload_data_len);
 
         // We got short packet in data section, this packet is EoF
-        if (transfer->data_buffer_size > transfer->actual_num_bytes) {
+        if (payload_end) {
             uvc_stream->single_thread.next_bulk_packet = UVC_STREAM_BULK_PACKET_EOF;
         }
         break;
@@ -211,8 +176,8 @@ skip_sof:
         const uvc_payload_header_t *payload_header = (const uvc_payload_header_t *)payload;
 
         // Validate header before accessing it
-        if (!uvc_frame_payload_header_validate(payload_header, transfer->actual_num_bytes)) {
-            ESP_LOGD(TAG, "invalid UVC payload header in EOF, %02x, %02x, len:%d", payload[0], payload[1], transfer->actual_num_bytes);
+        if (!uvc_frame_payload_header_validate(payload_header, payload_len)) {
+            ESP_LOGD(TAG, "invalid UVC payload header in EOF, %02x, %02x, len:%d", payload[0], payload[1], (int)payload_len);
             uvc_stream->single_thread.skip_current_frame = true;
             break;
         }
@@ -224,6 +189,10 @@ skip_sof:
             // This is not the end of frame, we collect more data
             uvc_stream->single_thread.next_bulk_packet = UVC_STREAM_BULK_PACKET_DATA;
             bulk_add_frame_data(uvc_stream, payload_data + payload_header->bHeaderLength, payload_data_len - payload_header->bHeaderLength);
+            if (payload_end) {
+                // Sentinel KVM patch: this payload ended in this piece too, so the next piece is a header again
+                uvc_stream->single_thread.next_bulk_packet = UVC_STREAM_BULK_PACKET_EOF;
+            }
             break;
         }
 
@@ -239,6 +208,113 @@ skip_sof:
 
     }
     default: abort();
+    }
+}
+
+/**
+ * @brief Sentinel KVM patch: cut a Bulk transfer where payloads end.
+ *
+ * A payload of exactly dwMaxPayloadTransferSize bytes ends without a short packet when that size is a
+ * multiple of the endpoint's MPS. The next payload then follows in the same transfer and its header can
+ * be anywhere in it: the MacroSilicon MS2130 sends 15360-byte payloads, and with 2048-byte transfers its
+ * 12-byte headers ended up inside the JPEG data (every frame broken). Count the bytes of each payload,
+ * cut transfers where one ends and run each piece through the state machine. A short transfer still ends
+ * a payload. Where a header is due but none is there, counting stops until the next short transfer
+ * (which ends a payload, so the count is in step again) and the frame is dropped.
+ */
+static void bulk_counted(uvc_stream_t *uvc_stream, const uint8_t *data, size_t len, bool short_xfer)
+{
+    if (len == 0) {
+        // A zero-length packet ends the payload that the previous transfer ended with
+        uvc_stream->single_thread.bulk_payload_left = 0;
+        bulk_packet(uvc_stream, data, 0, true);
+        return;
+    }
+    while (len > 0) {
+        uint32_t left = uvc_stream->single_thread.bulk_payload_left;
+        if (left == 0) {
+            // A new payload starts here, with its header
+            if (!uvc_frame_payload_header_validate((const uvc_payload_header_t *)data, len)) {
+                ESP_LOGW(TAG, "no payload header where one was due (%02x %02x); resynchronising", data[0], data[1]);
+                uvc_stream->single_thread.bulk_count_off = true;
+                uvc_stream->single_thread.skip_current_frame = true;
+                bulk_packet(uvc_stream, data, len, short_xfer);
+                return;
+            }
+            left = uvc_stream->dynamic.dwMaxPayloadTransferSize;
+        }
+        const size_t take = left < len ? left : len;
+        const bool ends = (take == left) || (short_xfer && take == len);
+        uvc_stream->single_thread.bulk_payload_left = ends ? 0 : left - (uint32_t)take;
+        bulk_packet(uvc_stream, data, take, ends);
+        data += take;
+        len -= take;
+    }
+}
+
+/**
+ * @brief Callback function for handling Bulk USB transfers from a UVC camera.
+ *
+ * This function processes Bulk transfer packets, managing frame data according to a state machine. The characteristics
+ * and requirements of Bulk transfers are as follows:
+ *
+ * - **CRC Included**: Ensures no errors in frame data.
+ * - **ACK Mechanism**: Missed packets are retransmitted, ensuring reliable data delivery.
+ * - **Packet Headers**: Not all packets contain headers; the end of a transfer is indicated by a short packet
+ *   (less than the maximum packet size), and the next packet usually contains a header.
+ *
+ * To process these packets, a state machine is implemented to track the next expected Bulk packet type:
+ * - Start of Frame (SoF), usually followed by data packets in the same transfer
+ * - Data packets (no header)
+ * - End of Frame (EoF)
+ *
+ * The function handles USB transfer statuses, manages frame buffers, and invokes user-defined callbacks for
+ * completed frames.
+ *
+ * @param[in] transfer Pointer to the completed USB transfer structure.
+ */
+void bulk_transfer_callback(usb_transfer_t *transfer)
+{
+    ESP_LOGD(TAG, "%s", __FUNCTION__);
+    uvc_stream_t *uvc_stream = (uvc_stream_t *)transfer->context;
+
+    // Check USB transfer status
+    switch (transfer->status) {
+    case USB_TRANSFER_STATUS_COMPLETED:
+        break;
+    case USB_TRANSFER_STATUS_NO_DEVICE:
+    case USB_TRANSFER_STATUS_CANCELED:
+    case USB_TRANSFER_STATUS_ERROR:
+    case USB_TRANSFER_STATUS_OVERFLOW:
+    case USB_TRANSFER_STATUS_STALL:
+        // On Bulk errors we stop the stream
+        //@todo Stall, error and overflow errors should be propagated to the user
+        ESP_ERROR_CHECK(uvc_host_stream_pause(uvc_stream)); // This should never fail
+        break;
+    case USB_TRANSFER_STATUS_TIMED_OUT:
+    case USB_TRANSFER_STATUS_SKIPPED: // Should never happen to BULK transfer
+    default:
+        assert(false);
+    }
+
+    if (!UVC_ATOMIC_LOAD(uvc_stream->dynamic.streaming)) {
+        return; // If the streaming was turned off, we don't have to do anything
+    }
+
+    const bool short_xfer = transfer->data_buffer_size > transfer->actual_num_bytes;
+    // Sentinel KVM patch: count payloads when a full one can end without a short packet
+    const uint32_t max_payload = uvc_stream->dynamic.dwMaxPayloadTransferSize;
+    const uint16_t mps = uvc_stream->constant.wMaxPacketSize;
+    const bool count = max_payload && mps && (max_payload % mps) == 0;
+    if (count && !uvc_stream->single_thread.bulk_count_off) {
+        bulk_counted(uvc_stream, transfer->data_buffer, transfer->actual_num_bytes, short_xfer);
+    } else {
+        bulk_packet(uvc_stream, transfer->data_buffer, transfer->actual_num_bytes, short_xfer);
+        if (short_xfer) {
+            // A short transfer ends a payload: a header is next, the count is in step again
+            uvc_stream->single_thread.bulk_count_off = false;
+            uvc_stream->single_thread.bulk_payload_left = 0;
+        }
     }
 
     if (UVC_ATOMIC_LOAD(uvc_stream->dynamic.streaming)) {

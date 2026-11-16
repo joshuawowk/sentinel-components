@@ -832,6 +832,7 @@ esp_err_t uvc_host_stream_open(const uvc_host_stream_config_t *stream_config, in
         uvc_claim_interface(uvc_stream, stream_config->usb.uvc_stream_index, &stream_config->vs_format, &ep_desc),
         claim_err, TAG, "Could not find/claim streaming interface");
     ESP_LOGD(TAG, "Claimed interface index %d with MPS %d", uvc_stream->constant.bInterfaceNumber, USB_EP_DESC_GET_MPS(ep_desc));
+    uvc_stream->constant.wMaxPacketSize = USB_EP_DESC_GET_MPS(ep_desc);
 
     /*
     * Although not strictly required by the UVC specification, some UVC ISOC
@@ -1103,6 +1104,8 @@ esp_err_t uvc_host_stream_unpause(uvc_host_stream_hdl_t stream_hdl)
     // We set current_frame_id to illegal value (FrameID can be 0 or 1) so we catch SoF of the very first frame
     stream_hdl->single_thread.current_frame_id = 2;
     stream_hdl->single_thread.next_bulk_packet = UVC_STREAM_BULK_PACKET_SOF;
+    stream_hdl->single_thread.bulk_payload_left = 0;
+    stream_hdl->single_thread.bulk_count_off = false;
     UVC_EXIT_CRITICAL();
 
     for (int i = 0; i < stream_hdl->constant.num_of_xfers; i++) {
