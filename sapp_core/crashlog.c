@@ -47,6 +47,7 @@ static RTC_NOINIT_ATTR sn_cl_block_t s_kept;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static sn_ring_t s_ring;
 static __thread int s_depth;
+static volatile sapp_log_watch_t s_watch;
 static bool s_crashed_now;      /* this start follows a crash */    /* a transport that logs while writing must not recurse */
 
 /* Drop colour codes and control characters so a stored line is plain text. */
@@ -95,10 +96,19 @@ static int log_hook(const char *fmt, va_list ap)
         if (s_depth == 0) {
             s_depth++;
             console_broadcast_log(buf, len, console_usj());
+            sapp_log_watch_t w = s_watch;
+            if (w) {
+                w(buf, len);
+            }
             s_depth--;
         }
     }
     return n;
+}
+
+void sapp_log_watch(sapp_log_watch_t cb)
+{
+    s_watch = cb;
 }
 
 /* ------------------------------------------------------------- panic */
