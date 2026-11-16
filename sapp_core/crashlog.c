@@ -78,11 +78,14 @@ static int log_hook(const char *fmt, va_list ap)
     char buf[LOG_LINE_MAX];
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
     if (n > 0) {
-        /* The console gets the same text (cut at LOG_LINE_MAX), colour codes included. */
+        /* The console gets the same text (cut at LOG_LINE_MAX), colour codes included, as
+         * one write once its driver is up (stdout before that). */
         size_t out = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
-        fwrite(buf, 1, out, stdout);
         if ((size_t)n >= sizeof(buf)) {
-            fputc('\n', stdout);
+            buf[out - 1] = '\n';
+        }
+        if (!console_usj_log(buf, out)) {
+            fwrite(buf, 1, out, stdout);
         }
         uint32_t len = (uint32_t)n < sizeof(buf) ? (uint32_t)n : (uint32_t)sizeof(buf) - 1;
         len = clean(buf, len);

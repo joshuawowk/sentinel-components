@@ -8,6 +8,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "driver/usb_serial_jtag.h"
+#include "driver/usb_serial_jtag_vfs.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "sapp_console.h"
@@ -325,6 +326,27 @@ static void usj_write(console_tp_t *tp, const char *s, size_t n)
     }
 }
 
+/*
+ * Log lines for USB-Serial-JTAG, from the log hook. Each line goes to the driver in one piece
+ * (one ring-buffer send), like the console's replies, so a log line from another task can
+ * never land inside a reply or a screenshot's @data line. Lines are dropped rather than waited
+ * for when nobody reads the port: after one write times out, the next ones do not wait until
+ * one goes through. False before the driver is installed (the caller then uses stdout).
+ */
+static volatile bool s_usj_ready, s_usj_stalled;
+
+bool console_usj_log(const char *s, size_t n)
+{
+    if (!s_usj_ready) {
+        return false;
+    }
+    if (n && usb_serial_jtag_is_connected()) {
+        int w = usb_serial_jtag_write_bytes(s, n, s_usj_stalled ? 0 : pdMS_TO_TICKS(20));
+        s_usj_stalled = w <= 0;
+    }
+    return true;
+}
+
 static void usj_task(void *arg)
 {
     (void)arg;
@@ -348,7 +370,13 @@ void console_start(void)
     console_register("help", "help: list commands", cmd_help);
 
     usb_serial_jtag_driver_config_t cfg = {.rx_buffer_size = 1024, .tx_buffer_size = 4096};
-    usb_serial_jtag_driver_install(&cfg);
+    if (usb_serial_jtag_driver_install(&cfg) == ESP_OK) {
+        /* Everything goes through the driver from here on: stdout too (printf), so nothing
+         * writes the port's FIFO behind the driver's back, and log lines through
+         * console_usj_log() in one piece. */
+        usb_serial_jtag_vfs_use_driver();
+        s_usj_ready = true;
+    }
     s_usj.name = "usb-jtag";
     s_usj.write = usj_write;
     s_usj.authed = true;        /* physical access */

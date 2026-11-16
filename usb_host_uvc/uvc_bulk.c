@@ -222,9 +222,14 @@ skip_sof:
  * a payload. Where a header is due but none is there, counting stops until the next short transfer
  * (which ends a payload, so the count is in step again) and the frame is dropped.
  */
-static void bulk_counted(uvc_stream_t *uvc_stream, const uint8_t *data, size_t len, bool short_xfer)
+static void bulk_counted(uvc_stream_t *uvc_stream, const uint8_t *data, size_t len, bool short_xfer, uint32_t max_payload)
 {
     if (len == 0) {
+        if (uvc_stream->single_thread.bulk_payload_left == 0 &&
+                uvc_stream->single_thread.next_bulk_packet == UVC_STREAM_BULK_PACKET_EOF) {
+            // A zero-length packet after a payload that already counted out: nothing ends here
+            return;
+        }
         // A zero-length packet ends the payload that the previous transfer ended with
         uvc_stream->single_thread.bulk_payload_left = 0;
         bulk_packet(uvc_stream, data, 0, true);
@@ -236,12 +241,13 @@ static void bulk_counted(uvc_stream_t *uvc_stream, const uint8_t *data, size_t l
             // A new payload starts here, with its header
             if (!uvc_frame_payload_header_validate((const uvc_payload_header_t *)data, len)) {
                 ESP_LOGW(TAG, "no payload header where one was due (%02x %02x); resynchronising", data[0], data[1]);
-                uvc_stream->single_thread.bulk_count_off = true;
+                // A short transfer ends a payload, so after this one the count is in step again
+                uvc_stream->single_thread.bulk_count_off = !short_xfer;
                 uvc_stream->single_thread.skip_current_frame = true;
                 bulk_packet(uvc_stream, data, len, short_xfer);
                 return;
             }
-            left = uvc_stream->dynamic.dwMaxPayloadTransferSize;
+            left = max_payload;
         }
         const size_t take = left < len ? left : len;
         const bool ends = (take == left) || (short_xfer && take == len);
@@ -307,7 +313,7 @@ void bulk_transfer_callback(usb_transfer_t *transfer)
     const uint16_t mps = uvc_stream->constant.wMaxPacketSize;
     const bool count = max_payload && mps && (max_payload % mps) == 0;
     if (count && !uvc_stream->single_thread.bulk_count_off) {
-        bulk_counted(uvc_stream, transfer->data_buffer, transfer->actual_num_bytes, short_xfer);
+        bulk_counted(uvc_stream, transfer->data_buffer, transfer->actual_num_bytes, short_xfer, max_payload);
     } else {
         bulk_packet(uvc_stream, transfer->data_buffer, transfer->actual_num_bytes, short_xfer);
         if (short_xfer) {
