@@ -84,8 +84,17 @@ static int log_hook(const char *fmt, va_list ap)
         if ((size_t)n >= sizeof(buf)) {
             buf[out - 1] = '\n';
         }
-        if (!console_usj_log(buf, out)) {
-            fwrite(buf, 1, out, stdout);
+        /* CRLF, as stdout gave a terminal before (the ring below drops the CR again). */
+        bool crlf = out && buf[out - 1] == '\n' && out < sizeof(buf);
+        if (crlf) {
+            buf[out - 1] = '\r';
+            buf[out] = '\n';
+        }
+        if (!console_usj_log(buf, out + crlf)) {
+            fwrite(buf, 1, out + crlf, stdout);
+        }
+        if (crlf) {
+            buf[out - 1] = '\n';
         }
         uint32_t len = (uint32_t)n < sizeof(buf) ? (uint32_t)n : (uint32_t)sizeof(buf) - 1;
         len = clean(buf, len);
