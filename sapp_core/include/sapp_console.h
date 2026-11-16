@@ -56,6 +56,10 @@ void console_broadcast_log(const char *text, size_t len, const console_tp_t *ski
  * command (the network console) sets console_current()->authed on success.
  */
 
+/* A log line for USB-Serial-JTAG (from the log hook), sent in one piece; false while the port's
+ * driver is not installed yet. */
+bool console_usj_log(const char *s, size_t n);
+
 /* Start the console task and the USB-Serial-JTAG transport. Called by sapp_init(). */
 void console_start(void);
 /* The USB-Serial-JTAG transport, to tell it apart in console_current(). */

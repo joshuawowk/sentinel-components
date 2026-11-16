@@ -43,6 +43,7 @@ static int s_put_geom[5];               /* the copy in flight: w h rotation x y 
 /* Injected pointer path, in logical coordinates. */
 static struct {
     volatile bool active;
+    bool seen_down;             /* gfx_inject_poll() reported a contact */
     int x0, y0, x1, y1;
     int64_t start_us, dur_us;
 } s_inj;
@@ -347,6 +348,33 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     }
 }
 
+bool gfx_inject_poll(uint16_t *nx, uint16_t *ny, bool *down)
+{
+    if (!s_inj.active) {
+        return false;
+    }
+    int32_t x, y;
+    int64_t t = esp_timer_get_time() - s_inj.start_us;
+    if (t >= s_inj.dur_us && s_inj.seen_down) {
+        s_inj.active = false;
+        logical_to_native(s_inj.x1, s_inj.y1, &x, &y);
+        *down = false;
+    } else if (t >= s_inj.dur_us) {
+        /* The reader was slower than the gesture: it still gets one contact. */
+        s_inj.seen_down = true;
+        logical_to_native(s_inj.x1, s_inj.y1, &x, &y);
+        *down = true;
+    } else {
+        s_inj.seen_down = true;
+        logical_to_native(s_inj.x0 + (int)((s_inj.x1 - s_inj.x0) * t / s_inj.dur_us),
+                          s_inj.y0 + (int)((s_inj.y1 - s_inj.y0) * t / s_inj.dur_us), &x, &y);
+        *down = true;
+    }
+    *nx = (uint16_t)x;
+    *ny = (uint16_t)y;
+    return true;
+}
+
 void gfx_inject_start(int x0, int y0, int x1, int y1, int ms)
 {
     if (!gfx_ready()) {
@@ -358,6 +386,7 @@ void gfx_inject_start(int x0, int y0, int x1, int y1, int ms)
     s_inj.y1 = y1;
     s_inj.dur_us = (int64_t)ms * 1000;
     s_inj.start_us = esp_timer_get_time();
+    s_inj.seen_down = false;
     s_inj.active = true;
 }
 

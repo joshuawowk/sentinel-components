@@ -47,6 +47,7 @@ static RTC_NOINIT_ATTR sn_cl_block_t s_kept;
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static sn_ring_t s_ring;
 static __thread int s_depth;
+static volatile sapp_log_watch_t s_watch;
 static bool s_crashed_now;      /* this start follows a crash */    /* a transport that logs while writing must not recurse */
 
 /* Drop colour codes and control characters so a stored line is plain text. */
@@ -77,11 +78,23 @@ static int log_hook(const char *fmt, va_list ap)
     char buf[LOG_LINE_MAX];
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
     if (n > 0) {
-        /* The console gets the same text (cut at LOG_LINE_MAX), colour codes included. */
+        /* The console gets the same text (cut at LOG_LINE_MAX), colour codes included, as
+         * one write once its driver is up (stdout before that). */
         size_t out = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
-        fwrite(buf, 1, out, stdout);
         if ((size_t)n >= sizeof(buf)) {
-            fputc('\n', stdout);
+            buf[out - 1] = '\n';
+        }
+        /* CRLF, as stdout gave a terminal before (the ring below drops the CR again). */
+        bool crlf = out && buf[out - 1] == '\n' && out < sizeof(buf);
+        if (crlf) {
+            buf[out - 1] = '\r';
+            buf[out] = '\n';
+        }
+        if (!console_usj_log(buf, out + crlf)) {
+            fwrite(buf, 1, out + crlf, stdout);
+        }
+        if (crlf) {
+            buf[out - 1] = '\n';
         }
         uint32_t len = (uint32_t)n < sizeof(buf) ? (uint32_t)n : (uint32_t)sizeof(buf) - 1;
         len = clean(buf, len);
@@ -95,10 +108,19 @@ static int log_hook(const char *fmt, va_list ap)
         if (s_depth == 0) {
             s_depth++;
             console_broadcast_log(buf, len, console_usj());
+            sapp_log_watch_t w = s_watch;
+            if (w) {
+                w(buf, len);
+            }
             s_depth--;
         }
     }
     return n;
+}
+
+void sapp_log_watch(sapp_log_watch_t cb)
+{
+    s_watch = cb;
 }
 
 /* ------------------------------------------------------------- panic */

@@ -1,0 +1,37 @@
+# Vendored: usb_host_uvc 2.6.0, patched
+
+Espressif's USB Host UVC driver, from the component registry's `espressif/usb_host_uvc` 2.6.0
+([esp-usb](https://github.com/espressif/esp-usb) `host/class/uvc/usb_host_uvc` at commit
+`516d55da0b051843f50eb36cbc7b9c9dda453a53`), without its docs, examples and tests. Apache-2.0
+(LICENSE). The commit that added this copy has it unchanged; `git log -p -- components/usb_host_uvc`
+shows the patch on top.
+
+## Why a copy
+
+Bulk streams whose payloads end without a short packet lose their framing. A MacroSilicon MS2130
+HDMI capture dongle (seen as 345f:2130 "Guermok USB2 Video") streams MJPEG over a bulk endpoint
+(MPS 512) in payloads of `dwMaxPayloadTransferSize` = 15360 bytes, a multiple of 512, so a full
+payload ends without a short packet. The driver reads 2048-byte transfers and takes only a short
+transfer as the end of a payload, so the next payload's 12-byte header was copied into the frame:
+every 1080p frame carried three headers inside its JPEG data. Every frame decoded with errors, and
+whenever a header's timestamp held 0xFF the JPEG decoders stopped at a bogus marker.
+
+## The patch (marked "Sentinel KVM patch" in the code)
+
+- `uvc_control.c`: keep the committed `dwMaxPayloadTransferSize` in the stream.
+- `uvc_host.c`: keep the streaming endpoint's MPS; reset the payload count when streaming starts.
+- `uvc_bulk.c`: the state machine moved unchanged into `bulk_packet()`, which runs a piece of a
+  transfer and is told whether the piece ends a payload. When the payload size is a multiple of the
+  MPS, `bulk_counted()` counts each payload's bytes and cuts transfers where a payload ends, so
+  every header is parsed as a header wherever it falls. A short transfer still ends a payload. If no
+  valid header is where one is due, counting stops (the frame is dropped) until the next short
+  transfer brings the count back in step. Streams whose payload size is not a multiple of the MPS
+  take the old path.
+- `uvc_bulk.c`, also on the old path: a piece that starts with a header and ends its payload leaves
+  the state machine expecting a header next (it expected plain data, which appended the next
+  header to the frame).
+
+To drop the copy when upstream fixes this: delete this directory, add
+`espressif/usb_host_uvc: "<version>"` back to `apps/kvm/main/idf_component.yml`, remove
+`usb_host_uvc` from `apps/kvm/main/CMakeLists.txt` (the registry dependency is required
+implicitly), and check an MS2130's frames decode cleanly (`tools/usbdesc.py` shows its payload size).

@@ -30,6 +30,13 @@ void gfx_inject_drag(int x0, int y0, int x1, int y1, int ms);
 /* Same, but returns at once while the gesture plays (to observe the screen mid-gesture). */
 void gfx_inject_start(int x0, int y0, int x1, int y1, int ms);
 
+/*
+ * For code that reads touch itself while LVGL is paused (gfx_pause), so that injected
+ * gestures (tap, drag) reach it the way a finger would: true while a gesture is playing,
+ * with its point in native panel coordinates; *down is false once, at its end (the release).
+ */
+bool gfx_inject_poll(uint16_t *nx, uint16_t *ny, bool *down);
+
 /* Milliseconds since the last real or injected touch. */
 uint32_t gfx_idle_ms(void);
 
