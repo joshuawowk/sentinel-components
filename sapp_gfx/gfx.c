@@ -347,6 +347,27 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     }
 }
 
+bool gfx_inject_poll(uint16_t *nx, uint16_t *ny, bool *down)
+{
+    if (!s_inj.active) {
+        return false;
+    }
+    int32_t x, y;
+    int64_t t = esp_timer_get_time() - s_inj.start_us;
+    if (t >= s_inj.dur_us) {
+        s_inj.active = false;
+        logical_to_native(s_inj.x1, s_inj.y1, &x, &y);
+        *down = false;
+    } else {
+        logical_to_native(s_inj.x0 + (int)((s_inj.x1 - s_inj.x0) * t / s_inj.dur_us),
+                          s_inj.y0 + (int)((s_inj.y1 - s_inj.y0) * t / s_inj.dur_us), &x, &y);
+        *down = true;
+    }
+    *nx = (uint16_t)x;
+    *ny = (uint16_t)y;
+    return true;
+}
+
 void gfx_inject_start(int x0, int y0, int x1, int y1, int ms)
 {
     if (!gfx_ready()) {
