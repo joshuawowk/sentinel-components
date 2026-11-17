@@ -31,11 +31,29 @@ void gfx_inject_drag(int x0, int y0, int x1, int y1, int ms);
 void gfx_inject_start(int x0, int y0, int x1, int y1, int ms);
 
 /*
- * For code that reads touch itself while LVGL is paused (gfx_pause), so that injected
- * gestures (tap, drag) reach it the way a finger would: true while a gesture is playing,
- * with its point in native panel coordinates; *down is false once, at its end (the release).
+ * A gesture of up to two fingers: each rests at (x0,y0) for hold_ms, then moves in a straight
+ * line to (x1,y1) over move_ms; all of them lift together afterwards. With `wait`, returns
+ * when the gesture is over and its release has been read (not before 2 s past its end).
+ * Logical coordinates.
  */
-bool gfx_inject_poll(uint16_t *nx, uint16_t *ny, bool *down);
+typedef struct {
+    int x0, y0, x1, y1;
+    int up_ms;              /* this finger lifts then, before the others (0: with them) */
+} gfx_finger_t;
+void gfx_inject_play(const gfx_finger_t *f, int n, int hold_ms, int move_ms, bool wait);
+
+/*
+ * For code that reads touch itself while LVGL is paused (gfx_pause), so that injected
+ * gestures (tap, drag, touch2, hold) reach it the way fingers would: -1 when nothing is
+ * playing (read the panel), else how many fingers are down, in native panel coordinates; 0
+ * once, at the end (the release). LVGL's own pointer sees the first finger only.
+ */
+typedef struct {
+    uint16_t x, y;
+} gfx_pt_t;
+int gfx_inject_points(gfx_pt_t *pts, int max);
+/* Drop a gesture still playing (a view that closes must not leave it for the next screen). */
+void gfx_inject_cancel(void);
 
 /* Milliseconds since the last real or injected touch. */
 uint32_t gfx_idle_ms(void);
@@ -49,5 +67,5 @@ void gfx_pause(bool pause);
 bool gfx_paused(void);
 lv_display_t *gfx_display(void);
 
-/* Register shot, tap, drag, touch, rot, settle and bl on the console. */
+/* Register shot, tap, drag, touch2, hold, holddrag, touch, rot, settle and bl on the console. */
 void gfx_register_cmds(void);
