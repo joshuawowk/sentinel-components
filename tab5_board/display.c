@@ -444,17 +444,32 @@ esp_err_t board_touch_init(void)
     return ESP_OK;
 }
 
+int board_touch_points(board_touch_pt_t *pts, int max)
+{
+    if (!s_touch || max < 1 || esp_lcd_touch_read_data(s_touch) != ESP_OK) {
+        return 0;
+    }
+    esp_lcd_touch_point_data_t pt[BOARD_TOUCH_MAX];
+    uint8_t n = 0;
+    if (esp_lcd_touch_get_data(s_touch, pt, &n, max < BOARD_TOUCH_MAX ? (uint8_t)max : BOARD_TOUCH_MAX) != ESP_OK) {
+        return 0;
+    }
+    if (n > BOARD_TOUCH_MAX || n > max) {
+        n = (uint8_t)(max < BOARD_TOUCH_MAX ? max : BOARD_TOUCH_MAX);
+    }
+    for (int i = 0; i < n; i++) {
+        pts[i] = (board_touch_pt_t){.x = pt[i].x, .y = pt[i].y, .id = pt[i].track_id};
+    }
+    return n;
+}
+
 bool board_touch_read(uint16_t *x, uint16_t *y)
 {
-    if (!s_touch || esp_lcd_touch_read_data(s_touch) != ESP_OK) {
+    board_touch_pt_t p;
+    if (board_touch_points(&p, 1) < 1) {
         return false;
     }
-    esp_lcd_touch_point_data_t pt[1];
-    uint8_t n = 0;
-    if (esp_lcd_touch_get_data(s_touch, pt, &n, 1) != ESP_OK || n == 0) {
-        return false;
-    }
-    *x = pt[0].x;
-    *y = pt[0].y;
+    *x = p.x;
+    *y = p.y;
     return true;
 }

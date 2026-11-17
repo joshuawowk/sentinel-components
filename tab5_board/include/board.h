@@ -97,7 +97,20 @@ esp_err_t board_backlight(int percent);
 
 /* ---- touch: native (portrait) coordinates ---- */
 esp_err_t board_touch_init(void);
-bool board_touch_read(uint16_t *x, uint16_t *y);
+bool board_touch_read(uint16_t *x, uint16_t *y);        /* the first contact only */
+
+/*
+ * All contacts, up to `max` (the drivers keep 5, CONFIG_ESP_LCD_TOUCH_MAX_POINTS). Returns
+ * how many; 0 for none or a failed read. The order is the controller's, not a finger's
+ * identity: the ST7123 packs its valid slots (a lifted first finger moves the second to
+ * index 0) and gives no track id, the GT911 does (`id`).
+ */
+#define BOARD_TOUCH_MAX 5
+typedef struct {
+    uint16_t x, y;
+    uint8_t id;             /* the GT911's track id; 0 on the ST7123 */
+} board_touch_pt_t;
+int board_touch_points(board_touch_pt_t *pts, int max);
 
 /* ---- Tab5 Keyboard (A164), on its own I2C bus; see keyboard.c ---- */
 typedef struct {
