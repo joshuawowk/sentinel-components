@@ -154,6 +154,10 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_retries = 0;
         s_self_leave = false;
         s_state = NET_CONNECTED;
+        /* Power save again, now that the C6 is associated: espkvm-term found the radio in
+         * modem sleep after a connect (300-600 ms round trips) although it had been set off at
+         * start. "wifi" reads back what the C6 reports. */
+        esp_wifi_set_ps(cfg_get_int("wifi_ps", 0) ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
         xEventGroupSetBits(s_ev, BIT_GOT_IP);
         sntp_once();
     }
