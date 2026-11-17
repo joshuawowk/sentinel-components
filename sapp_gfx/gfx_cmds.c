@@ -153,7 +153,9 @@ static void cmd_touch2(int argc, char **argv)
     int mx = (ax + bx) / 2 + dx, my = (ay + by) / 2 + dy;
     int vx = (bx - ax) * pct / 100, vy = (by - ay) * pct / 100;
     gfx_finger_t f[2] = {{ax, ay, mx - vx / 2, my - vy / 2, 0}, {bx, by, mx + vx / 2, my + vy / 2, 0}};
-    gfx_inject_play(f, 2, 0, ms, !(strcmp(argv[argc - 1], "nowait") == 0));
+    /* The fingers rest 80 ms where they land before moving, as real ones do (see gfx.c,
+     * INJ_REST_MS): a 220 px scroll that moved at once came out a notch short. */
+    gfx_inject_play(f, 2, 80, ms, !(strcmp(argv[argc - 1], "nowait") == 0));
     console_ok("touch2");
 }
 
