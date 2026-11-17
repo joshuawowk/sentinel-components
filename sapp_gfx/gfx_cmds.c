@@ -135,6 +135,59 @@ static void cmd_drag(int argc, char **argv)
     console_ok("drag");
 }
 
+/* touch2 ax ay bx by dx dy ms [scale_pct] [nowait] */
+static void cmd_touch2(int argc, char **argv)
+{
+    if (argc < 8) {
+        console_err("usage: touch2 <ax> <ay> <bx> <by> <dx> <dy> <ms> [scale_pct] [nowait]");
+        return;
+    }
+    if (!gfx_ready()) {
+        console_err("no display");
+        return;
+    }
+    int ax = atoi(argv[1]), ay = atoi(argv[2]), bx = atoi(argv[3]), by = atoi(argv[4]);
+    int dx = atoi(argv[5]), dy = atoi(argv[6]), ms = atoi(argv[7]);
+    int pct = argc > 8 && strcmp(argv[8], "nowait") ? atoi(argv[8]) : 100;
+    /* Both fingers travel by (dx,dy); the distance between them goes to pct % about the midpoint. */
+    int mx = (ax + bx) / 2 + dx, my = (ay + by) / 2 + dy;
+    int vx = (bx - ax) * pct / 100, vy = (by - ay) * pct / 100;
+    gfx_finger_t f[2] = {{ax, ay, mx - vx / 2, my - vy / 2}, {bx, by, mx + vx / 2, my + vy / 2}};
+    gfx_inject_play(f, 2, 0, ms, !(strcmp(argv[argc - 1], "nowait") == 0));
+    console_ok("touch2");
+}
+
+/* hold x y ms: one finger down and still. holddrag: still for hold_ms, then it moves. */
+static void cmd_hold(int argc, char **argv)
+{
+    if (argc < 4) {
+        console_err("usage: hold <x> <y> <ms>");
+        return;
+    }
+    if (!gfx_ready()) {
+        console_err("no display");
+        return;
+    }
+    gfx_finger_t f = {atoi(argv[1]), atoi(argv[2]), atoi(argv[1]), atoi(argv[2])};
+    gfx_inject_play(&f, 1, atoi(argv[3]), 0, true);
+    console_ok("hold");
+}
+
+static void cmd_holddrag(int argc, char **argv)
+{
+    if (argc < 7) {
+        console_err("usage: holddrag <x0> <y0> <x1> <y1> <hold_ms> <move_ms>");
+        return;
+    }
+    if (!gfx_ready()) {
+        console_err("no display");
+        return;
+    }
+    gfx_finger_t f = {atoi(argv[1]), atoi(argv[2]), atoi(argv[3]), atoi(argv[4])};
+    gfx_inject_play(&f, 1, atoi(argv[5]), atoi(argv[6]), true);
+    console_ok("holddrag");
+}
+
 static void cmd_touch(int argc, char **argv)
 {
     (void)argc;
@@ -221,6 +274,9 @@ void gfx_register_cmds(void)
     console_register("shot", "shot [ui]: screenshot of the panel frame buffer (or LVGL's render)", cmd_shot);
     console_register("tap", "tap <x> <y> [ms]: inject a touch", cmd_tap);
     console_register("drag", "drag <x0> <y0> <x1> <y1> [ms] [nowait]", cmd_drag);
+    console_register("touch2", "touch2 <ax> <ay> <bx> <by> <dx> <dy> <ms> [scale_pct] [nowait]: two fingers move by dx,dy; their distance goes to scale_pct %", cmd_touch2);
+    console_register("hold", "hold <x> <y> <ms>: one finger down and still", cmd_hold);
+    console_register("holddrag", "holddrag <x0> <y0> <x1> <y1> <hold_ms> <move_ms>: still, then drags", cmd_holddrag);
     console_register("touch", "touch: read the touch controller once", cmd_touch);
     console_register("rot", "rot [0-3]: display rotation in quarter turns", cmd_rot);
     console_register("settle", "settle [ms]: wait until animations and redraws are done (default 2000)", cmd_settle);

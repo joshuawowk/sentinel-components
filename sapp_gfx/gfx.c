@@ -40,13 +40,31 @@ static bool s_scroll_tried;             /* tried internal bands for this scroll 
 static int64_t s_scroll_seen_us;
 static int s_put_geom[5];               /* the copy in flight: w h rotation x y */
 
-/* Injected pointer path, in logical coordinates. */
+/* Injected pointer path, in logical coordinates: one or two fingers that rest where they
+ * are for hold_us, then move in a straight line to their end points over dur_us. */
 static struct {
     volatile bool active;
-    bool seen_down;             /* gfx_inject_poll() reported a contact */
-    int x0, y0, x1, y1;
-    int64_t start_us, dur_us;
+    bool seen_down;             /* gfx_inject_points() reported a contact */
+    bool end_seen;              /* ... at the end positions */
+    int nf;
+    int x0[2], y0[2], x1[2], y1[2];
+    int64_t start_us, hold_us, dur_us;
 } s_inj;
+
+static void inj_finger(int i, int64_t t, int *x, int *y)
+{
+    int64_t m = t - s_inj.hold_us;
+    if (m <= 0) {
+        *x = s_inj.x0[i];
+        *y = s_inj.y0[i];
+    } else if (m >= s_inj.dur_us) {
+        *x = s_inj.x1[i];
+        *y = s_inj.y1[i];
+    } else {
+        *x = s_inj.x0[i] + (int)((s_inj.x1[i] - s_inj.x0[i]) * m / s_inj.dur_us);
+        *y = s_inj.y0[i] + (int)((s_inj.y1[i] - s_inj.y0[i]) * m / s_inj.dur_us);
+    }
+}
 
 /* The lock exists before anything can ask for it: the console starts before the display
  * does, and stays up when the panel is not found. */
@@ -325,17 +343,18 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
     if (s_inj.active) {
+        /* LVGL's pointer is one finger: the first */
         int64_t t = esp_timer_get_time() - s_inj.start_us;
-        if (t >= s_inj.dur_us) {
+        int x, y;
+        if (t >= s_inj.hold_us + s_inj.dur_us) {
             s_inj.active = false;
-            logical_to_native(s_inj.x1, s_inj.y1, &data->point.x, &data->point.y);
+            inj_finger(0, s_inj.hold_us + s_inj.dur_us, &x, &y);
             data->state = LV_INDEV_STATE_RELEASED;
-            return;
+        } else {
+            inj_finger(0, t, &x, &y);
+            data->state = LV_INDEV_STATE_PRESSED;
         }
-        int x = s_inj.x0 + (int)((s_inj.x1 - s_inj.x0) * t / s_inj.dur_us);
-        int y = s_inj.y0 + (int)((s_inj.y1 - s_inj.y0) * t / s_inj.dur_us);
         logical_to_native(x, y, &data->point.x, &data->point.y);
-        data->state = LV_INDEV_STATE_PRESSED;
         return;
     }
     uint16_t x, y;
@@ -348,61 +367,72 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     }
 }
 
-bool gfx_inject_poll(uint16_t *nx, uint16_t *ny, bool *down)
+int gfx_inject_points(gfx_pt_t *pts, int max)
 {
     if (!s_inj.active) {
-        return false;
+        return -1;
     }
-    int32_t x, y;
+    int64_t total = s_inj.hold_us + s_inj.dur_us;
     int64_t t = esp_timer_get_time() - s_inj.start_us;
-    if (t >= s_inj.dur_us && s_inj.seen_down) {
-        s_inj.active = false;
-        logical_to_native(s_inj.x1, s_inj.y1, &x, &y);
-        *down = false;
-    } else if (t >= s_inj.dur_us) {
-        /* The reader was slower than the gesture: it still gets one contact. */
-        s_inj.seen_down = true;
-        logical_to_native(s_inj.x1, s_inj.y1, &x, &y);
-        *down = true;
-    } else {
-        s_inj.seen_down = true;
-        logical_to_native(s_inj.x0 + (int)((s_inj.x1 - s_inj.x0) * t / s_inj.dur_us),
-                          s_inj.y0 + (int)((s_inj.y1 - s_inj.y0) * t / s_inj.dur_us), &x, &y);
-        *down = true;
+    if (t >= total && s_inj.end_seen) {
+        s_inj.active = false;           /* the release: no contact, once */
+        return 0;
     }
-    *nx = (uint16_t)x;
-    *ny = (uint16_t)y;
-    return true;
+    /* The reader sees every finger at its end point before the release, however slow it is:
+     * the travel it adds up is the commanded one. */
+    s_inj.seen_down = true;
+    s_inj.end_seen = t >= total;
+    int n = s_inj.nf < max ? s_inj.nf : max;
+    for (int i = 0; i < n; i++) {
+        int x, y;
+        int32_t nx, ny;
+        inj_finger(i, t < total ? t : total, &x, &y);
+        logical_to_native(x, y, &nx, &ny);
+        pts[i] = (gfx_pt_t){.x = (uint16_t)nx, .y = (uint16_t)ny};
+    }
+    return n;
 }
 
-void gfx_inject_start(int x0, int y0, int x1, int y1, int ms)
+void gfx_inject_play(const gfx_finger_t *f, int n, int hold_ms, int move_ms, bool wait)
 {
-    if (!gfx_ready()) {
+    if (!gfx_ready() || n < 1) {
         return;                 /* nothing would ever consume it */
     }
-    s_inj.x0 = x0;
-    s_inj.y0 = y0;
-    s_inj.x1 = x1;
-    s_inj.y1 = y1;
-    s_inj.dur_us = (int64_t)ms * 1000;
+    s_inj.active = false;
+    s_inj.nf = n > 2 ? 2 : n;
+    for (int i = 0; i < s_inj.nf; i++) {
+        s_inj.x0[i] = f[i].x0;
+        s_inj.y0[i] = f[i].y0;
+        s_inj.x1[i] = f[i].x1;
+        s_inj.y1[i] = f[i].y1;
+    }
+    s_inj.hold_us = (int64_t)hold_ms * 1000;
+    s_inj.dur_us = (int64_t)move_ms * 1000;
     s_inj.start_us = esp_timer_get_time();
-    s_inj.seen_down = false;
+    s_inj.seen_down = s_inj.end_seen = false;
     s_inj.active = true;
-}
-
-void gfx_inject_drag(int x0, int y0, int x1, int y1, int ms)
-{
-    if (!gfx_ready()) {
+    if (!wait) {
         return;
     }
-    gfx_inject_start(x0, y0, x1, y1, ms);
-    /* The UI task ends the gesture; never wait for it longer than the gesture plus a margin. */
-    int64_t deadline = esp_timer_get_time() + ((int64_t)ms + 2000) * 1000;
+    /* The reader ends the gesture; never wait for it longer than the gesture plus a margin. */
+    int64_t deadline = esp_timer_get_time() + ((int64_t)hold_ms + move_ms + 2000) * 1000;
     while (s_inj.active && esp_timer_get_time() < deadline) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     s_inj.active = false;
     vTaskDelay(pdMS_TO_TICKS(60));      /* let the release be processed */
+}
+
+void gfx_inject_start(int x0, int y0, int x1, int y1, int ms)
+{
+    gfx_finger_t f = {x0, y0, x1, y1};
+    gfx_inject_play(&f, 1, 0, ms, false);
+}
+
+void gfx_inject_drag(int x0, int y0, int x1, int y1, int ms)
+{
+    gfx_finger_t f = {x0, y0, x1, y1};
+    gfx_inject_play(&f, 1, 0, ms, true);
 }
 
 void gfx_inject_tap(int x, int y, int ms)
