@@ -434,16 +434,21 @@ void gfx_inject_play(const gfx_finger_t *f, int n, int hold_ms, int move_ms, boo
     vTaskDelay(pdMS_TO_TICKS(60));      /* let the release be processed */
 }
 
+/* An injected drag rests this long where it lands before it moves, as a real finger does. The
+ * KVM's local view polls touch every ~30 ms (longer while it decodes a frame): a move that starts
+ * at once had up to 15 px of its travel done before the view first saw the finger. */
+#define INJ_REST_MS 80
+
 void gfx_inject_start(int x0, int y0, int x1, int y1, int ms)
 {
     gfx_finger_t f = {x0, y0, x1, y1, 0};
-    gfx_inject_play(&f, 1, 0, ms, false);
+    gfx_inject_play(&f, 1, INJ_REST_MS, ms, false);
 }
 
 void gfx_inject_drag(int x0, int y0, int x1, int y1, int ms)
 {
     gfx_finger_t f = {x0, y0, x1, y1, 0};
-    gfx_inject_play(&f, 1, 0, ms, true);
+    gfx_inject_play(&f, 1, INJ_REST_MS, ms, true);
 }
 
 void gfx_inject_tap(int x, int y, int ms)
