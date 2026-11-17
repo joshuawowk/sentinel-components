@@ -48,6 +48,7 @@ static struct {
     bool end_seen;              /* ... at the end positions */
     int nf;
     int x0[2], y0[2], x1[2], y1[2];
+    int64_t up_us[2];
     int64_t start_us, hold_us, dur_us;
 } s_inj;
 
@@ -382,15 +383,24 @@ int gfx_inject_points(gfx_pt_t *pts, int max)
      * the travel it adds up is the commanded one. */
     s_inj.seen_down = true;
     s_inj.end_seen = t >= total;
-    int n = s_inj.nf < max ? s_inj.nf : max;
-    for (int i = 0; i < n; i++) {
+    int64_t te = t < total ? t : total;
+    int n = 0;
+    for (int i = 0; i < s_inj.nf && n < max; i++) {
+        if (s_inj.up_us[i] > 0 && s_inj.up_us[i] < te) {
+            continue;           /* lifted: the others close up, as the touch controller's list does */
+        }
         int x, y;
         int32_t nx, ny;
-        inj_finger(i, t < total ? t : total, &x, &y);
+        inj_finger(i, te, &x, &y);
         logical_to_native(x, y, &nx, &ny);
-        pts[i] = (gfx_pt_t){.x = (uint16_t)nx, .y = (uint16_t)ny};
+        pts[n++] = (gfx_pt_t){.x = (uint16_t)nx, .y = (uint16_t)ny};
     }
     return n;
+}
+
+void gfx_inject_cancel(void)
+{
+    s_inj.active = false;
 }
 
 void gfx_inject_play(const gfx_finger_t *f, int n, int hold_ms, int move_ms, bool wait)
@@ -405,6 +415,7 @@ void gfx_inject_play(const gfx_finger_t *f, int n, int hold_ms, int move_ms, boo
         s_inj.y0[i] = f[i].y0;
         s_inj.x1[i] = f[i].x1;
         s_inj.y1[i] = f[i].y1;
+        s_inj.up_us[i] = (int64_t)f[i].up_ms * 1000;
     }
     s_inj.hold_us = (int64_t)hold_ms * 1000;
     s_inj.dur_us = (int64_t)move_ms * 1000;
@@ -425,13 +436,13 @@ void gfx_inject_play(const gfx_finger_t *f, int n, int hold_ms, int move_ms, boo
 
 void gfx_inject_start(int x0, int y0, int x1, int y1, int ms)
 {
-    gfx_finger_t f = {x0, y0, x1, y1};
+    gfx_finger_t f = {x0, y0, x1, y1, 0};
     gfx_inject_play(&f, 1, 0, ms, false);
 }
 
 void gfx_inject_drag(int x0, int y0, int x1, int y1, int ms)
 {
-    gfx_finger_t f = {x0, y0, x1, y1};
+    gfx_finger_t f = {x0, y0, x1, y1, 0};
     gfx_inject_play(&f, 1, 0, ms, true);
 }
 

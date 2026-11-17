@@ -38,6 +38,7 @@ void gfx_inject_start(int x0, int y0, int x1, int y1, int ms);
  */
 typedef struct {
     int x0, y0, x1, y1;
+    int up_ms;              /* this finger lifts then, before the others (0: with them) */
 } gfx_finger_t;
 void gfx_inject_play(const gfx_finger_t *f, int n, int hold_ms, int move_ms, bool wait);
 
@@ -51,6 +52,8 @@ typedef struct {
     uint16_t x, y;
 } gfx_pt_t;
 int gfx_inject_points(gfx_pt_t *pts, int max);
+/* Drop a gesture still playing (a view that closes must not leave it for the next screen). */
+void gfx_inject_cancel(void);
 
 /* Milliseconds since the last real or injected touch. */
 uint32_t gfx_idle_ms(void);

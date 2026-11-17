@@ -152,7 +152,7 @@ static void cmd_touch2(int argc, char **argv)
     /* Both fingers travel by (dx,dy); the distance between them goes to pct % about the midpoint. */
     int mx = (ax + bx) / 2 + dx, my = (ay + by) / 2 + dy;
     int vx = (bx - ax) * pct / 100, vy = (by - ay) * pct / 100;
-    gfx_finger_t f[2] = {{ax, ay, mx - vx / 2, my - vy / 2}, {bx, by, mx + vx / 2, my + vy / 2}};
+    gfx_finger_t f[2] = {{ax, ay, mx - vx / 2, my - vy / 2, 0}, {bx, by, mx + vx / 2, my + vy / 2, 0}};
     gfx_inject_play(f, 2, 0, ms, !(strcmp(argv[argc - 1], "nowait") == 0));
     console_ok("touch2");
 }
@@ -168,9 +168,27 @@ static void cmd_hold(int argc, char **argv)
         console_err("no display");
         return;
     }
-    gfx_finger_t f = {atoi(argv[1]), atoi(argv[2]), atoi(argv[1]), atoi(argv[2])};
+    gfx_finger_t f = {atoi(argv[1]), atoi(argv[2]), atoi(argv[1]), atoi(argv[2]), 0};
     gfx_inject_play(&f, 1, atoi(argv[3]), 0, true);
     console_ok("hold");
+}
+
+/* rest2 ax ay bx by a_up_ms b_up_ms: two fingers rest; each lifts at its own time. */
+static void cmd_rest2(int argc, char **argv)
+{
+    if (argc < 7) {
+        console_err("usage: rest2 <ax> <ay> <bx> <by> <a_up_ms> <b_up_ms>");
+        return;
+    }
+    if (!gfx_ready()) {
+        console_err("no display");
+        return;
+    }
+    int ua = atoi(argv[5]), ub = atoi(argv[6]);
+    gfx_finger_t f[2] = {{atoi(argv[1]), atoi(argv[2]), atoi(argv[1]), atoi(argv[2]), ua},
+                         {atoi(argv[3]), atoi(argv[4]), atoi(argv[3]), atoi(argv[4]), ub}};
+    gfx_inject_play(f, 2, 0, ua > ub ? ua : ub, true);
+    console_ok("rest2");
 }
 
 static void cmd_holddrag(int argc, char **argv)
@@ -183,7 +201,7 @@ static void cmd_holddrag(int argc, char **argv)
         console_err("no display");
         return;
     }
-    gfx_finger_t f = {atoi(argv[1]), atoi(argv[2]), atoi(argv[3]), atoi(argv[4])};
+    gfx_finger_t f = {atoi(argv[1]), atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), 0};
     gfx_inject_play(&f, 1, atoi(argv[5]), atoi(argv[6]), true);
     console_ok("holddrag");
 }
@@ -275,6 +293,7 @@ void gfx_register_cmds(void)
     console_register("tap", "tap <x> <y> [ms]: inject a touch", cmd_tap);
     console_register("drag", "drag <x0> <y0> <x1> <y1> [ms] [nowait]", cmd_drag);
     console_register("touch2", "touch2 <ax> <ay> <bx> <by> <dx> <dy> <ms> [scale_pct] [nowait]: two fingers move by dx,dy; their distance goes to scale_pct %", cmd_touch2);
+    console_register("rest2", "rest2 <ax> <ay> <bx> <by> <a_up_ms> <b_up_ms>: two fingers rest, each lifts at its time", cmd_rest2);
     console_register("hold", "hold <x> <y> <ms>: one finger down and still", cmd_hold);
     console_register("holddrag", "holddrag <x0> <y0> <x1> <y1> <hold_ms> <move_ms>: still, then drags", cmd_holddrag);
     console_register("touch", "touch: read the touch controller once", cmd_touch);
