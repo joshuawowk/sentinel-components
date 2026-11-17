@@ -45,13 +45,24 @@ bool sapp_auth_check(const char *password)
     return diff == 0;
 }
 
+static void (*s_on_change)(void);
+
+void sapp_auth_on_change(void (*cb)(void))
+{
+    s_on_change = cb;
+}
+
 esp_err_t sapp_auth_set(const char *password)
 {
     size_t n = strlen(password);
     if (n < 6 || n > 64) {
         return ESP_ERR_INVALID_ARG;
     }
-    return cfg_set_str(KEY, password);
+    esp_err_t e = cfg_set_str(KEY, password);
+    if (e == ESP_OK && s_on_change) {
+        s_on_change();
+    }
+    return e;
 }
 
 /*

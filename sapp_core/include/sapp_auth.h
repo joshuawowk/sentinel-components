@@ -15,6 +15,9 @@ extern "C" {
 void sapp_auth_password(char *out, size_t len);
 bool sapp_auth_check(const char *password);
 esp_err_t sapp_auth_set(const char *password);
+/* Called after every successful sapp_auth_set() (console or app), e.g. to drop connections
+ * that logged in with the old password. One callback; NULL removes it. */
+void sapp_auth_on_change(void (*cb)(void));
 /* Fill `out` with `nbytes` random bytes as lower-case hex (2 * nbytes + 1 chars). */
 void sapp_random_hex(char *out, size_t nbytes);
 
