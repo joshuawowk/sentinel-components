@@ -1,0 +1,13 @@
+menu "Sentinel app networking"
+
+    config SAPP_NET_TRACE
+        bool "Trace the Wi-Fi data path (development builds)"
+        default n
+        help
+            Timestamps each step a packet takes between lwIP and the ESP32-C6 (netif
+            send and receive, SDIO block writes and reads, the C6's buffer counter and
+            its throttle flag) in a 2 MB PSRAM ring, for finding where Wi-Fi stalls
+            happen. Console command `wtrace`. Wraps esp_netif and esp_hosted functions
+            at link time; costs a little CPU per packet. Not for releases.
+
+endmenu

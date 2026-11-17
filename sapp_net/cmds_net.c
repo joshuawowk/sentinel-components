@@ -15,6 +15,7 @@
 #include "esp_wifi.h"
 #include "board.h"
 #include "sapp_settings.h"
+#include "net_priv.h"
 
 /* wifi [scan | connect <ssid> [pass] | forget | ant [int|ext]] */
 static void cmd_wifi(int argc, char **argv)
@@ -293,6 +294,7 @@ static void cmd_tcpsink(int argc, char **argv)
 
 void net_register_cmds(void)
 {
+    net_trace_init();
     console_register("tcpsink", "tcpsink PORT [SECONDS]: receive throughput test", cmd_tcpsink);
     console_register("tcpblast", "tcpblast HOST PORT [SECONDS] [CHUNK] [psram|internal] [SNDBUF]: send throughput test",
                      cmd_tcpblast);
