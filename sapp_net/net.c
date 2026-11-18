@@ -373,6 +373,20 @@ static void bringup_task(void *arg)
     }
     esp_wifi_set_storage(WIFI_STORAGE_RAM);     /* credentials live in the app's settings */
     esp_wifi_set_mode(WIFI_MODE_STA);
+    /* wifi_proto: "bgn" leaves out 802.11ax (HE); default bgnax. Before esp_wifi_start(): on a
+     * started station the C6 stops and starts it again to change protocols, and its "stopped"
+     * event reaches this side after the "started" one, which leaves the Wi-Fi netif down: it
+     * associates but never sends a frame (no DHCP, no address). */
+    char proto[8] = "bgnax";
+    cfg_get_str("wifi_proto", proto, sizeof(proto));
+    if (!proto[0]) {
+        strlcpy(proto, "bgnax", sizeof(proto));
+    }
+    uint8_t pbits = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
+    if (strcmp(proto, "bgn")) {
+        pbits |= WIFI_PROTOCOL_11AX;
+    }
+    esp_wifi_set_protocol(WIFI_IF_STA, pbits);
     e = esp_wifi_start();
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "wifi start: %s", esp_err_to_name(e));
@@ -386,14 +400,7 @@ static void bringup_task(void *arg)
     char ant[4];
     cfg_get_str("wifi_ant", ant, sizeof(ant));      /* "" when unset */
     board_set_ext_antenna(!strcmp(ant, "ext"));
-    /* wifi_proto: "bgn" leaves out 802.11ax (HE); default bgnax. wifi_txpower: dBm. */
-    char proto[8] = "bgnax";
-    cfg_get_str("wifi_proto", proto, sizeof(proto));
-    uint8_t pbits = WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N;
-    if (!strcmp(proto, "bgnax") || !proto[0]) {
-        pbits |= WIFI_PROTOCOL_11AX;
-    }
-    esp_wifi_set_protocol(WIFI_IF_STA, pbits);
+    /* wifi_txpower: dBm. */
     int txp = cfg_get_int("wifi_txpower", 0);
     if (txp > 0) {
         esp_wifi_set_max_tx_power((int8_t)(txp * 4));

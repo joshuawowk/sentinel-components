@@ -83,6 +83,13 @@ void net_mdns_start(void);
 /* Register the "wifi" command. */
 void net_register_cmds(void);
 
+/* A TCP connection whose retransmission timer has fired and backed off (lwIP waits 3, 6, 12 s
+ * between tries) resends at once and starts the timer afresh: call it when the peer is heard
+ * from again, which shows the path works (after a Wi-Fi outage, say). Does nothing otherwise;
+ * returns at once (the work runs in the tcpip thread). net_tcp_kicks() counts the resends. */
+void net_tcp_kick(int fd);
+uint32_t net_tcp_kicks(void);
+
 /*
  * The network console: Sentinel's line protocol over TCP (setting con_port, default 2323,
  * 0 = off). A connection must send "auth <password>" (the app password) first.
