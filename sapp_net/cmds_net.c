@@ -72,8 +72,8 @@ static void cmd_wifi(int argc, char **argv)
     net_c6_version(c6, sizeof(c6));
     wifi_ps_type_t ps = WIFI_PS_NONE;
     const char *psn = esp_wifi_get_ps(&ps) != ESP_OK ? "?" : ps == WIFI_PS_NONE ? "none" : ps == WIFI_PS_MIN_MODEM ? "min" : "max";
-    console_ok("wifi %s ssid \"%s\" ip %s rssi %d c6 %s host %s ps %s", names[net_state()], net_ssid(), ip[0] ? ip : "-",
-               net_rssi(), c6[0] ? c6 : "-", net_hostname(), psn);
+    console_ok("wifi %s ssid \"%s\" ip %s rssi %d c6 %s host %s ps %s tcp_kicks %lu", names[net_state()], net_ssid(),
+               ip[0] ? ip : "-", net_rssi(), c6[0] ? c6 : "-", net_hostname(), psn, (unsigned long)net_tcp_kicks());
 }
 
 /* Cap one connection's send buffer below TCP_SND_BUF (a test aid; lwIP has no SO_SNDBUF).

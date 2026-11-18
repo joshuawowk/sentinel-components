@@ -28,7 +28,7 @@
 
 enum {
     WT_TX = 1,      /* lwIP -> Wi-Fi netif: a = 0 sent on, else refused (low byte of the error); v = length */
-    WT_RX = 2,      /* Wi-Fi netif -> lwIP: v = length */
+    WT_RX = 2,      /* Wi-Fi netif -> lwIP: a = kind (see the wrap), v = length */
     WT_SWR = 3,     /* SDIO block write to the C6 done: a = blocks (512 B), v = microseconds it took */
     WT_SWR_ERR = 4, /* ... failed */
     WT_SRD = 5,     /* SDIO block read from the C6 done: a = blocks, v = microseconds */
@@ -37,6 +37,7 @@ enum {
     WT_REG = 8,     /* any other register read: a = register, v = microseconds */
     WT_THR = 9,     /* the C6's throttle flag changed: a = new value */
     WT_MARK = 10,   /* `wtrace mark N`: v = N */
+    WT_RXP = 11,    /* after a group-addressed or UDP WT_RX: a = its flags, v = UDP port or EtherType */
 };
 
 typedef struct __attribute__((packed)) {
@@ -79,7 +80,38 @@ esp_err_t __wrap_esp_netif_transmit_wrap(esp_netif_t *esp_netif, void *data, siz
 esp_err_t __real_esp_netif_receive(esp_netif_t *esp_netif, void *buffer, size_t len, void *eb);
 esp_err_t __wrap_esp_netif_receive(esp_netif_t *esp_netif, void *buffer, size_t len, void *eb)
 {
-    wt_put(WT_RX, 0, len);
+    /* a: bit 0 group-addressed, bit 1 broadcast, bits 2-3 IPv4 (1) / IPv6 (2) / other (0),
+     * bit 4 UDP, bit 5 TCP; then a WT_RXP record with the UDP port (or the EtherType). */
+    const uint8_t *p = buffer;
+    uint8_t a = 0;
+    uint16_t port = 0;
+    if (len >= 14) {
+        a |= (p[0] & 1) ? 1 : 0;
+        a |= (p[0] == 0xFF && p[1] == 0xFF) ? 2 : 0;
+        uint16_t et = (uint16_t)(p[12] << 8 | p[13]);
+        port = et;
+        size_t l4 = 0;
+        uint8_t proto = 0;
+        if (et == 0x0800 && len >= 34) {
+            a |= 1 << 2;
+            proto = p[23];
+            l4 = 14 + (size_t)(p[14] & 0x0F) * 4;
+        } else if (et == 0x86DD && len >= 54) {
+            a |= 2 << 2;
+            proto = p[20];
+            l4 = 54;
+        }
+        if (proto == 17 && l4 + 4 <= len) {
+            a |= 1 << 4;
+            port = (uint16_t)(p[l4 + 2] << 8 | p[l4 + 3]);
+        } else if (proto == 6) {
+            a |= 1 << 5;
+        }
+    }
+    wt_put(WT_RX, a, len);
+    if (a & 0x13) {         /* group-addressed or UDP: say which */
+        wt_put(WT_RXP, a, port);
+    }
     return __real_esp_netif_receive(esp_netif, buffer, len, eb);
 }
 
