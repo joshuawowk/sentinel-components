@@ -41,7 +41,7 @@ net_if_t net_active(void);          /* the interface the app is reachable on */
 bool net_configured(void);
 /* Wi-Fi left its network because Ethernet is up (net = auto). */
 bool net_wifi_parked(void);
-/* Disconnect and stop Wi-Fi before the launcher restarts into a firmware. */
+/* Disconnect and stop Wi-Fi before Sentinel restarts into a firmware. */
 void net_stop_for_launch(void);
 net_state_t net_state(void);
 /* The link to the co-processor broke; only a restart brings Wi-Fi back. */

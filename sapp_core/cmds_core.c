@@ -143,7 +143,7 @@ void cmds_core_register(void)
     sapp_auth_register_cmds();
     crashlog_register_cmds();
     console_register("info", "info: app, chip, memory, uptime", cmd_info);
-    console_register("launcher", "launcher: return to Sentinel's launcher", cmd_launcher);
+    console_register("launcher", "launcher: return to Sentinel", cmd_launcher);
     console_register("restart", "restart: restart this app", cmd_restart);
     console_register("logs", "logs on|off: stream the log to this connection", cmd_logs);
     console_register("cfg", "cfg [KEY [VALUE]] | cfg -d KEY: settings", cmd_cfg);
