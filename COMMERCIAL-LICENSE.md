@@ -93,7 +93,7 @@ use or nature of the Software, under any kind of legal claim.
 
 ## 12. Law and entire agreement
 
-This licence is governed by the laws of `[jurisdiction]`. It is the whole agreement about the
+This licence is governed by the laws of the State of Rhode Island, USA. It is the whole agreement about the
 Software between the Licensor and the Licensee; the Device's purchase terms cover the hardware.
 
 ## Schedule A: repositories covered

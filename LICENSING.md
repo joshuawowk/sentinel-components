@@ -7,7 +7,11 @@ sentinel-components is **dual-licensed**. The commercial licence and the contrib
 |---|---|
 | Using it for yourself, a hobby, study, research, a school, a charity or another noncommercial purpose | [PolyForm Noncommercial 1.0.0](LICENSE), free |
 | The owner of a Sentinel device you bought | The [Sentinel Device Commercial License](COMMERCIAL-LICENSE.md) for that device |
-| Anyone else who wants commercial use | A commercial licence from Josh Wowk: `[licensing contact]` |
+| Anyone else who wants commercial use | A commercial licence from Josh Wowk. For now, ask by opening an issue titled "Commercial licence request" at <https://github.com/joshuawowk/sentinel-components/issues> (interim contact; see the note below). |
+
+> **Interim contact.** A dedicated licensing email address will replace the GitHub Issues link
+> above. Issues are public, so leave confidential details out of the request; the reply will
+> move the conversation to a private channel.
 
 ## The public licence
 
