@@ -17,3 +17,6 @@ __pycache__/
 
 # Claude Code local state
 /.claude/
+
+# The CI build check resolves its dependencies fresh each run
+test_apps/*/dependencies.lock
