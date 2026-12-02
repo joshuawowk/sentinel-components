@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-all:
+    name: Build every component (ESP-IDF v5.4.1, esp32p4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_apps/build_all
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.4.1
+          target: esp32p4
+          path: test_apps/build_all
+          # esp_hosted's manifest uses $CONFIG{...} rules, which need a newer component
+          # manager than the one in the v5.4.1 image (same pin as sentinel-bootloader).
+          command: >-
+            pip install --quiet "idf-component-manager==2.5.2" &&
+            idf.py build

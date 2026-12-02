@@ -15,6 +15,9 @@ its `EXTRA_COMPONENT_DIRS` at it.
 
 History preserved from the original `sentinel-apps` monorepo. Built with ESP-IDF **v5.4.1**.
 
+CI builds every component into one Tab5 image (`test_apps/build_all`, the apps' shared settings)
+on each pull request. Locally: `cd test_apps/build_all && idf.py build`.
+
 ## License
 
 Dual-licensed: [PolyForm Noncommercial 1.0.0](LICENSE) for noncommercial use, and a commercial licence
