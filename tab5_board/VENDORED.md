@@ -2,7 +2,7 @@
 
 Copied from the Sentinel launcher repository, `sentinel-bootloader`,
 `firmware/components/board/` at commit `274ab933a91dc3446342998d2139d9df66b7d534`
-(last change to the component: `4179e14`). MIT, same author.
+(last change to the component: `4179e14`). Same author; licensing as in `LICENSING.md`.
 
 It is a copy, not a submodule, because that repository is private and CI here cannot fetch it.
 Keep changes here minimal and send fixes upstream as well, so the two stay comparable:

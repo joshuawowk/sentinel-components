@@ -17,9 +17,5 @@ History preserved from the original `sentinel-apps` monorepo. Built with ESP-IDF
 
 ## License
 
-MIT, see [LICENSE](LICENSE), except where a directory or file says otherwise:
-
-- `usb_host_uvc/`: Espressif's UVC driver, Apache-2.0 (its own [LICENSE](usb_host_uvc/LICENSE));
-  the Sentinel changes are marked in the source.
-- `tab5_board/panel_tables.c`: panel init tables from M5Stack's M5Tab5-UserDemo
-  (Apache-2.0 / MIT, Copyright M5Stack Technology CO LTD), as its header says.
+Dual-licensed: [PolyForm Noncommercial 1.0.0](LICENSE) for noncommercial use, and a commercial licence
+with each Sentinel device. Third-party parts keep their own licences. See [LICENSING.md](LICENSING.md).
