@@ -1,8 +1,8 @@
 # Sentinel components
 
-Shared ESP-IDF components for the [Sentinel](https://github.com/joshuawowk/sentinel-bootloader)
-M5Stack Tab5 apps. Each app repo (e.g. [sentinel-div](https://github.com/joshuawowk/sentinel-div))
-consumes this as a **git submodule** and points its `EXTRA_COMPONENT_DIRS` at it.
+Shared ESP-IDF components for the Sentinel M5Stack Tab5 apps (apps started by the Sentinel
+launcher, `sentinel-bootloader`). Each app repo consumes this as a **git submodule** and points
+its `EXTRA_COMPONENT_DIRS` at it.
 
 | Component | What |
 |---|---|
@@ -14,3 +14,12 @@ consumes this as a **git submodule** and points its `EXTRA_COMPONENT_DIRS` at it
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
 
 History preserved from the original `sentinel-apps` monorepo. Built with ESP-IDF **v5.4.1**.
+
+## License
+
+MIT, see [LICENSE](LICENSE), except where a directory or file says otherwise:
+
+- `usb_host_uvc/`: Espressif's UVC driver, Apache-2.0 (its own [LICENSE](usb_host_uvc/LICENSE));
+  the Sentinel changes are marked in the source.
+- `tab5_board/panel_tables.c`: panel init tables from M5Stack's M5Tab5-UserDemo
+  (Apache-2.0 / MIT, Copyright M5Stack Technology CO LTD), as its header says.

@@ -1,7 +1,7 @@
 /*
  * Board support for the M5Stack Tab5, written against ESP-IDF drivers directly.
  * Hardware facts and their sources: docs/research/hardware-from-source.md in
- * https://github.com/joshuawowk/tab5-re.
+ * the tab5-re research notes (not public).
  */
 #pragma once
 
