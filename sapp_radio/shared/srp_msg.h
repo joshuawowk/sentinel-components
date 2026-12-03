@@ -57,6 +57,29 @@ enum {
     SRP_T_LOG        = 0x7F,
 };
 
+/*
+ * IEEE 802.15.4 mode (SRP_MODE_802154), 0x10-0x14. Types, structs and codecs: srp_154.h.
+ * The C5 receives every frame on one channel (promiscuous: no address filter, no acks).
+ *
+ *   0x10 154_CONFIG   req: srp_154_config_t, 8 bytes: u8 channel (11-26), i8 tx dBm, u8 flags
+ *                     (0x01 deliver frames with a bad FCS), u8 0, u16 PAN ID, u16 short address.
+ *                     reply: the same, as applied (tx dBm capped for the region; flags reduced
+ *                     to what the radio can do: the ESP32-C5 clears 0x01, it drops bad frames).
+ *   0x11 154_RX       req: u8 on (1 start, 0 stop). reply: empty.
+ *                     event, one per frame: u32 timestamp us (the C5's clock, wraps), i8 RSSI
+ *                     dBm, u8 LQI, u8 channel, u8 flags (0x01 bad FCS), u8 PSDU length, then
+ *                     the PSDU, FCS included (1-127 bytes; the C5 appends the FCS it checked).
+ *   0x12 154_ED_SCAN  req: u32 channel mask (bit n = channel n), u16 dwell ms per channel
+ *                     (1-1000). reply: empty. event when done: u8 count, then count pairs of
+ *                     u8 channel, i8 highest dBm. A capture pauses during the scan.
+ *   0x13 154_TX       req: u8 flags (0x01 CCA first), then the MAC frame without its FCS
+ *                     (3-125 bytes; the radio adds the FCS). reply: u8 result (0 sent, 1 no
+ *                     ack, 2 channel busy, 3 aborted, 4 timeout), once the radio is done.
+ *   0x14 154_STATS    req: empty. reply: srp_154_stats_t, 22 bytes: u32 frames sent to the
+ *                     Tab5, u32 dropped (queue full), u32 bad FCS, u32 frames sent, u32 send
+ *                     failures, u8 channel, u8 receiving.
+ */
+
 typedef enum {
     SRP_OK              = 0,
     SRP_ERR_UNKNOWN     = 1,    /* the C5 does not know this message type */
