@@ -1,5 +1,10 @@
 set(SRP ${CMAKE_CURRENT_LIST_DIR}/../../../sapp_radio/shared)
-idf_component_register(SRCS "main.c" "svc.c" "${SRP}/srp.c" "${SRP}/srp_msg.c"
+# Radio modes and SPI modules: one file each, picked up by name (modes.h). After adding one,
+# run idf.py reconfigure: ESP-IDF also reads this file in script mode, where CONFIGURE_DEPENDS
+# is not allowed.
+file(GLOB C5R_MODES ${CMAKE_CURRENT_LIST_DIR}/mode_*.c ${CMAKE_CURRENT_LIST_DIR}/mod_*.c)
+idf_component_register(SRCS "main.c" "svc.c" "modes.c" "modes_table.c" ${C5R_MODES}
+                            "${SRP}/srp.c" "${SRP}/srp_msg.c"
                        INCLUDE_DIRS "." "${SRP}"
                        PRIV_REQUIRES esp_driver_uart esp_driver_usb_serial_jtag esp_timer esp_hw_support
                                      esp_system app_update esp_app_format)

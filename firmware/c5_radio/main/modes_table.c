@@ -1,0 +1,21 @@
+/*
+ * The modes and modules built into this firmware (modes.h). Add one line per mode or module,
+ * under its Kconfig option, keeping each list NULL-terminated:
+ *
+ *     extern const c5r_mode_t c5r_mode_wifi;
+ *     ...
+ *     #if CONFIG_C5R_MODE_WIFI
+ *         &c5r_mode_wifi,
+ *     #endif
+ */
+#include <stddef.h>
+#include "sdkconfig.h"
+#include "modes.h"
+
+const c5r_mode_t *const c5r_modes[] = {
+    NULL,
+};
+
+const c5r_module_t *const c5r_modules[] = {
+    NULL,
+};

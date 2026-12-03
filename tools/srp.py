@@ -27,7 +27,7 @@ F_REPLY, F_ERROR, F_EVENT = 0x1, 0x2, 0x4
 MAX_PAYLOAD = 2048
 T_HELLO, T_PING, T_STATUS, T_SET_BAUD, T_REBOOT, T_SET_REGION, T_SET_MODE, T_LOG = 1, 2, 3, 4, 5, 6, 7, 0x7F
 ERRORS = {1: "unknown message", 2: "bad request", 3: "busy", 4: "not allowed", 5: "not in this C5 firmware",
-          6: "module not fitted", 7: "C5 internal error"}
+          6: "module not fitted", 7: "C5 internal error", 8: "radio mode not running"}
 MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now"]
 REGIONS = {0: "none", 1: "US/Canada", 2: "Licensed Laboratory"}
 
