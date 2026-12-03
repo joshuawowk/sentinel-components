@@ -127,11 +127,53 @@ static bool usable(lv_obj_t *o)
     return true;
 }
 
+/* Apps leave out the LVGL widgets they do not use (CONFIG_LV_USE_*), so each one is
+ * referred to only when it is built. */
+static bool is_textarea(lv_obj_t *o)
+{
+#if LV_USE_TEXTAREA
+    return is_textarea(o);
+#else
+    (void)o;
+    return false;
+#endif
+}
+
+static bool is_keyboard(lv_obj_t *o)
+{
+#if LV_USE_KEYBOARD
+    return is_keyboard(o);
+#else
+    (void)o;
+    return false;
+#endif
+}
+
+static bool is_slider(lv_obj_t *o)
+{
+#if LV_USE_SLIDER
+    return is_slider(o);
+#else
+    (void)o;
+    return false;
+#endif
+}
+
+static bool one_line_field(lv_obj_t *ta)
+{
+#if LV_USE_TEXTAREA
+    return lv_textarea_get_one_line(ta);
+#else
+    (void)ta;
+    return true;
+#endif
+}
+
 /* An object that reads keys itself: a text field, or one with an LV_EVENT_KEY handler (a PIN
  * pad, say). It gets the keys a text field gets, Esc included, instead of navigation. */
 static bool takes_keys(lv_obj_t *o)
 {
-    if (lv_obj_check_type(o, &lv_textarea_class)) {
+    if (is_textarea(o)) {
         return true;
     }
     uint32_t n = lv_obj_get_event_count(o);
@@ -199,7 +241,7 @@ static bool wants_arrows(lv_obj_t *o)
  * (Every LVGL object is clickable by default, containers included.) */
 static bool is_control(lv_obj_t *o)
 {
-    if (lv_obj_check_type(o, &lv_slider_class) || takes_keys(o) || is_widget(o)) {
+    if (is_slider(o) || takes_keys(o) || is_widget(o)) {
         return true;
     }
     if (!lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE)) {
@@ -218,7 +260,7 @@ static bool is_control(lv_obj_t *o)
 
 static void collect(lv_obj_t *o, lv_obj_t *scope, lv_obj_t **out, int *n)
 {
-    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) || lv_obj_check_type(o, &lv_keyboard_class)) {
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) || is_keyboard(o)) {
         return;
     }
     /* The scope itself counts only when it reads keys (a full-screen PIN pad). */
@@ -268,7 +310,7 @@ static void focus(lv_obj_t *o)
 static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked)
 {
     for (int i = 0; i < n; i++) {
-        if (lv_obj_check_type(c[i], &lv_textarea_class)) {
+        if (is_textarea(c[i])) {
             return c[i];
         }
     }
@@ -444,9 +486,13 @@ static lv_obj_t *bound_keyboard(lv_obj_t *ta)
     uint32_t n = parent ? lv_obj_get_child_count(parent) : 0;
     for (uint32_t i = 0; i < n; i++) {
         lv_obj_t *c = lv_obj_get_child(parent, i);
-        if (lv_obj_check_type(c, &lv_keyboard_class) && lv_keyboard_get_textarea(c) == ta) {
+#if LV_USE_KEYBOARD
+        if (is_keyboard(c) && lv_keyboard_get_textarea(c) == ta) {
             return c;
         }
+#else
+        (void)c;
+#endif
     }
     return NULL;
 }
@@ -566,7 +612,7 @@ static uint32_t handle(board_kbd_event_t ev)
     bool chord = ev.modifier & (MOD_CTRL | MOD_ALT);
     lv_obj_t *f = lv_group_get_focused(s_group);
 
-    if (f && takes_keys(f) && !lv_obj_check_type(f, &lv_textarea_class)) {
+    if (f && takes_keys(f) && !is_textarea(f)) {
         switch (k) {
         case K_ENTER:
         case K_KP_ENTER: return LV_KEY_ENTER;
@@ -584,8 +630,8 @@ static uint32_t handle(board_kbd_event_t ev)
         }
     }
 
-    if (f && lv_obj_check_type(f, &lv_textarea_class)) {
-        bool one_line = lv_textarea_get_one_line(f);
+    if (f && is_textarea(f)) {
+        bool one_line = one_line_field(f);
         switch (k) {
         case K_ENTER:
         case K_KP_ENTER:
@@ -649,7 +695,8 @@ static uint32_t handle(board_kbd_event_t ev)
     case K_TAB: return shift ? LV_KEY_PREV : LV_KEY_NEXT;
     case K_LEFT:
     case K_RIGHT:
-        if (f && lv_obj_check_type(f, &lv_slider_class)) {
+#if LV_USE_SLIDER
+        if (f && is_slider(f)) {
             /* A twentieth of the range per press, finished like a touch drag (the
              * page saves the value on release). */
             int32_t min = lv_slider_get_min_value(f), max = lv_slider_get_max_value(f);
@@ -659,6 +706,7 @@ static uint32_t handle(board_kbd_event_t ev)
             lv_obj_send_event(f, LV_EVENT_RELEASED, NULL);
             return 0;
         }
+#endif
         move(k == K_LEFT ? LV_DIR_LEFT : LV_DIR_RIGHT);
         return 0;
     case K_UP: move(LV_DIR_TOP); return 0;
@@ -814,7 +862,7 @@ static void prompt_open(void)
 
 static void show_onscreen_keyboards(lv_obj_t *o, bool show)
 {
-    if (lv_obj_check_type(o, &lv_keyboard_class)) {
+    if (is_keyboard(o)) {
         if (!show && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
             lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
             add_marker(o, hidden_marker);
@@ -968,10 +1016,14 @@ static void cmd_kbd(int argc, char **argv)
         lv_area_t a;
         lv_obj_get_coords(f, &a);
         /* the first words inside tell which control it is */
-        const char *text = lv_obj_check_type(f, &lv_textarea_class) ? lv_textarea_get_text(f) : first_words(f, 0);
+#if LV_USE_TEXTAREA
+        const char *text = is_textarea(f) ? lv_textarea_get_text(f) : first_words(f, 0);
+#else
+        const char *text = first_words(f, 0);
+#endif
         text = text ? text : "";
         snprintf(what, sizeof(what), "focused %s at %d,%d %dx%d \"%.40s\"",
-                 lv_obj_check_type(f, &lv_textarea_class) ? "text field" : "control", (int)a.x1, (int)a.y1,
+                 is_textarea(f) ? "text field" : "control", (int)a.x1, (int)a.y1,
                  (int)lv_area_get_width(&a), (int)lv_area_get_height(&a), text);
     }
     gfx_unlock();
