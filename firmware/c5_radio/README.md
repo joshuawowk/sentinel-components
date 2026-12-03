@@ -19,6 +19,8 @@ restart, region and mode. It has no radio modes yet. Built with ESP-IDF v6.1; no
 | `sdkconfig.bench` | Bench build: the protocol on the C5's USB port, the log on UART0 |
 | `main/modes.h`, `modes.c` | Where radio modes and SPI modules plug in; tested by `tests/host/test_c5_modes.c` |
 | `main/modes_table.c` | The modes and modules built in, one line each |
+| `main/spibus.c`, `Kconfig.mod_spibus` | The modules' shared SPI bus (SPI2: SCK 6, MOSI 7, MISO 2) |
+| `main/mod_cc1101.c`, `Kconfig.mod_cc1101` | CC1101 module (E07-433M20S): CS 3, GDO0 4, optional TX_EN/RX_EN; types 0x50-0x57 |
 
 ## Adding a radio mode or module
 
@@ -51,7 +53,8 @@ any mode, is probed at boot, and is offered only when it answers.
    ISED limits, at low power until the Radio region task's limits exist. Licensed Laboratory
    lifts them; it is never offered on a sold unit.
 7. **Pins.** Kconfig options in the module's own file, defaulting to Sentinel's C5 wiring (raw
-   ESP32-C5 GPIO numbers): SPI2, shared with the C5's SD card, on SCK 6, MOSI 7 and MISO 2; the
+   ESP32-C5 GPIO numbers): SPI2, shared with the C5's SD card, on SCK 6, MOSI 7 and MISO 2 (the
+   card's CS, GPIO10, is held high when this firmware starts the bus); the
    nRF24 on CSN 3 and CE 4 (IRQ not wired, so poll); the CC1101 on CS 3 and GDO0 4 (GDO2 not
    wired). Today's board gives both modules the same two lines, so only one is fitted at a time
    and the other's probe fails; the carrier board (M4) gives each its own.

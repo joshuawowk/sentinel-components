@@ -1,0 +1,45 @@
+config C5R_MOD_CC1101
+    bool "CC1101 sub-GHz module (Ebyte E07-433M20S)"
+    default y
+    help
+        Probe for a CC1101 on the module SPI bus at boot and, when it answers, offer its
+        message types (SRP_T_CC_*, sapp_radio/shared/srp_cc1101.h): sweeps, packet receive,
+        on-off keying capture, an RSSI stream and transmit within the radio region's rules.
+
+menu "CC1101 module"
+    depends on C5R_MOD_CC1101
+
+    config C5R_CC1101_CS_GPIO
+        int "CS GPIO"
+        range 0 28
+        default 3
+        help
+            Sentinel's C5 build wires the CC1101's CS to GPIO3 and GDO0 to GPIO4, the same lines
+            as the nRF24's CSN and CE, so only one of the two is fitted at a time; the other's
+            probe fails. The carrier board gives each its own.
+
+    config C5R_CC1101_GDO0_GPIO
+        int "GDO0 GPIO"
+        range 0 28
+        default 4
+
+    config C5R_CC1101_TXEN_GPIO
+        int "TX_EN GPIO (-1: not wired)"
+        range -1 28
+        default -1
+        help
+            The E07-433M20S switches its PA with TX_EN (module pin 8) and its LNA with RX_EN
+            (pin 9). When the C5 drives them, it raises TX_EN while sending and RX_EN while
+            receiving.
+
+    config C5R_CC1101_RXEN_GPIO
+        int "RX_EN GPIO (-1: not wired)"
+        range -1 28
+        default -1
+
+    config C5R_CC1101_SPI_HZ
+        int "SPI clock (Hz)"
+        range 100000 6500000
+        default 4000000
+
+endmenu
