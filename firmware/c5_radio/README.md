@@ -49,8 +49,11 @@ any mode, is probed at boot, and is offered only when it answers.
 6. **Transmitting.** Check `s->region` before sending. In US/Canada stay within FCC Part 15 and
    ISED limits, at low power until the Radio region task's limits exist. Licensed Laboratory
    lifts them; it is never offered on a sold unit.
-7. **Pins.** Kconfig options in the module's own file, defaulting to Sentinel's C5 wiring. The
-   CC1101 and the nRF24 share one SPI bus, each with its own chip select and interrupt line.
+7. **Pins.** Kconfig options in the module's own file, defaulting to Sentinel's C5 wiring (raw
+   ESP32-C5 GPIO numbers): SPI2, shared with the C5's SD card, on SCK 6, MOSI 7 and MISO 2; the
+   nRF24 on CSN 3 and CE 4 (IRQ not wired, so poll); the CC1101 on CS 3 and GDO0 4 (GDO2 not
+   wired). Today's board gives both modules the same two lines, so only one is fitted at a time
+   and the other's probe fails; the carrier board (M4) gives each its own.
 8. **Both ends.** Payload codecs used by the C5 and the Tab5 go in `sapp_radio/shared/srp_<x>.c`
    (plain C), with host tests in `tests/host`. The Tab5's typed calls go in
    `sapp_radio/radio_<x>.c` and `include/sapp_radio_<x>.h`, on top of `radio_call()` and
