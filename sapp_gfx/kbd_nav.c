@@ -29,28 +29,29 @@ int64_t kbd_nav_cost(const kbd_rect_t *a, const kbd_rect_t *b, kbd_dir_t dir)
     int64_t dx = (int64_t)b->x1 + b->x2 - a->x1 - a->x2;
     int64_t dy = (int64_t)b->y1 + b->y2 - a->y1 - a->y2;
     int64_t fwd, near, cross, off;
-    bool edges;     /* both of b's edges are past a's in that direction */
+    bool beyond;    /* b lies wholly past a in that direction */
     switch (dir) {
     case KBD_RIGHT:
-        edges = b->x1 > a->x1 && b->x2 > a->x2;
+        beyond = b->x1 > a->x2;
         fwd = dx; near = (int64_t)b->x1 - a->x2; cross = gap(a->y1, a->y2, b->y1, b->y2); off = dy;
         break;
     case KBD_LEFT:
-        edges = b->x1 < a->x1 && b->x2 < a->x2;
+        beyond = b->x2 < a->x1;
         fwd = -dx; near = (int64_t)a->x1 - b->x2; cross = gap(a->y1, a->y2, b->y1, b->y2); off = dy;
         break;
     case KBD_DOWN:
-        edges = b->y1 > a->y1 && b->y2 > a->y2;
+        beyond = b->y1 > a->y2;
         fwd = dy; near = (int64_t)b->y1 - a->y2; cross = gap(a->x1, a->x2, b->x1, b->x2); off = dx;
         break;
     default:
-        edges = b->y1 < a->y1 && b->y2 < a->y2;
+        beyond = b->y2 < a->y1;
         fwd = -dy; near = (int64_t)a->y1 - b->y2; cross = gap(a->x1, a->x2, b->x1, b->x2); off = dx;
         break;
     }
-    /* In line, the centre decides (a button at the end of a row is right of the row);
-     * out of line, both edges must be past (edges implies fwd > 0). */
-    if (cross == 0 ? fwd <= 0 : !edges) {
+    /* In line, the centre decides (a button at the end of a row is right of the row); out of
+     * line, b must lie wholly past a (which implies fwd > 0): Up from a tile in the top row
+     * does not go to the sidebar button level with it. */
+    if (cross == 0 ? fwd <= 0 : !beyond) {
         return -1;
     }
     /* Distance is from a's edge to b's near edge (0 when they overlap): of a tile below and the

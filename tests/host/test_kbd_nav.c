@@ -98,6 +98,13 @@ static void test_nested(void)
     CHECK(best(mj_btn, c, 4, KBD_DOWN) == 2);       /* the tile below, not its own tile */
     CHECK(best(mj, c, 4, KBD_DOWN) == 2);
     CHECK(kbd_nav_cost(&mm, &mm_btn, KBD_UP) == -1);
+    /* The sidebar's Home button, level with the top row: not above it. */
+    kbd_rect_t home = R(8, 96, 80, 84), add_app = R(345, 591, 168, 56);
+    CHECK(kbd_nav_cost(&mj, &home, KBD_UP) == -1);
+    CHECK(kbd_nav_cost(&mj, &home, KBD_LEFT) >= 0);
+    /* Right from the Add app button (under the tiles): the tile above-right is not to its right. */
+    CHECK(kbd_nav_cost(&add_app, &mm, KBD_RIGHT) == -1);
+    CHECK(kbd_nav_cost(&add_app, &mm, KBD_UP) >= 0);
     CHECK(kbd_nav_cost(&mm_btn, &mm, KBD_DOWN) == -1);
 }
 
