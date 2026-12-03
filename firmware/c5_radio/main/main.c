@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "modes.h"
 #include "svc.h"
 
 static const char *TAG = "c5r";
@@ -164,6 +165,12 @@ static void pf_unlock(void *ctx)
     xSemaphoreGive(s_tx_lock);
 }
 
+static int pf_set_mode(void *ctx, uint8_t mode)
+{
+    (void)ctx;
+    return c5r_set_mode(&s_svc, mode);
+}
+
 static void link_task(void *arg)
 {
     (void)arg;
@@ -186,17 +193,18 @@ void app_main(void)
         .reboot = pf_reboot,
         .now_ms = pf_now,
         .status = pf_status,
+        .set_mode = pf_set_mode,
         .lock = pf_lock,
         .unlock = pf_unlock,
         .max_baud = LINK_MAX_BAUD,
-        .caps = 0,          /* no radio modes yet */
     };
     esp_efuse_mac_get_default(pf.mac);
     strncpy(pf.fw_version, esp_app_get_description()->version, sizeof(pf.fw_version) - 1);
     svc_init(&s_svc, &pf);
+    s_svc.pf.caps = c5r_modes_init(&s_svc);     /* probes the SPI modules */
     link_init();
-    ESP_LOGI(TAG, "Sentinel C5 radio service %s, protocol %u.%u, MAC " MACSTR, pf.fw_version,
-             SRP_PROTO_MAJOR, SRP_PROTO_MINOR, MAC2STR(pf.mac));
+    ESP_LOGI(TAG, "Sentinel C5 radio service %s, protocol %u.%u, MAC " MACSTR ", caps 0x%08x", pf.fw_version,
+             SRP_PROTO_MAJOR, SRP_PROTO_MINOR, MAC2STR(pf.mac), (unsigned)s_svc.pf.caps);
     svc_announce(&s_svc);
     xTaskCreate(link_task, "c5r_link", 6144, NULL, 10, NULL);
 }

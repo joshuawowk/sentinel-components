@@ -16,10 +16,50 @@ restart, region and mode. It has no radio modes yet. Built with ESP-IDF v6.1; no
 | `main/Kconfig.projbuild` | Menu "C5 radio service": the link, UART pins, fastest rate |
 | `sdkconfig.defaults` | Target esp32c5; the log on the C5's USB port, so the UART carries only the protocol |
 | `sdkconfig.bench` | Bench build: the protocol on the C5's USB port, the log on UART0 |
+| `main/modes.h`, `modes.c` | Where radio modes and SPI modules plug in; tested by `tests/host/test_c5_modes.c` |
+| `main/modes_table.c` | The modes and modules built in, one line each |
 
-A radio mode adds its message types with `svc_register()` (type ranges in `srp_msg.h`), starts and
-stops through the platform's `set_mode`, and sends what it receives with `svc_event()` from any
-task. Handlers and `set_mode` run without the link's lock, so they may send events too.
+## Adding a radio mode or module
+
+A **mode** uses the C5's own radio: 802.15.4, OpenThread RCP, Wi-Fi, BLE or ESP-NOW. One runs at a
+time; `SRP_T_SET_MODE` stops the running mode and starts the next, and after any error the C5 is
+idle. A **module** is a chip on the C5's SPI bus (CC1101, nRF24, SX1262, LR2021). It works beside
+any mode, is probed at boot, and is offered only when it answers.
+
+1. **Files.** Put the code in `main/mode_<name>.c` or `main/mod_<name>.c`, which the build picks up
+   (run `idf.py reconfigure` after adding one), and its options in `main/Kconfig.mode_<name>` or
+   `main/Kconfig.mod_<name>`, which the "C5 radio service" menu picks up. Define one
+   `c5r_mode_t` or `c5r_module_t` (`modes.h`) and add it to `modes_table.c` under its Kconfig
+   option. Leave `svc.c`, `svc.h`, `main.c` and the link code alone; changes there go through the
+   service core's owner.
+2. **Message types.** Take them from the range in `srp_msg.h`: 0x10 802.15.4, 0x20 Wi-Fi, 0x30 BLE,
+   0x40 ESP-NOW, 0x50 CC1101, 0x58 nRF24, 0x60 LoRa. Document each request, reply and event
+   payload there, little-endian. A payload may only grow at the end. Events use the same types
+   with `SRP_F_EVENT`. The protocol version changes only with the service core.
+3. **Lifecycle.** `init()` registers the message types with `svc_register()` once at boot (for a
+   module, only after `probe()` found the chip, so an absent module's types answer
+   `SRP_ERR_UNKNOWN`). `start()` returns `SRP_OK`, or an `srp_err_t` after undoing what it started.
+   `stop()` frees everything `start()` took, so the next mode has the heap and the radio.
+4. **Errors.** A mode's handler answers `SRP_ERR_MODE` unless `c5r_mode_running()` says its mode
+   runs. A module that stops answering gets `SRP_ERR_NO_MODULE`. `svc_err_text()` adds a reason.
+5. **Timing.** Handlers run on the link task: answer within about 100 ms (the Tab5 waits 500 ms
+   for most replies). Longer work runs on the mode's own task, and what the radio receives goes
+   to the Tab5 with `svc_event()`, which any task may call. Handlers and `set_mode` run without
+   the link's lock, so they may send events too.
+6. **Transmitting.** Check `s->region` before sending. In US/Canada stay within FCC Part 15 and
+   ISED limits, at low power until the Radio region task's limits exist. Licensed Laboratory
+   lifts them; it is never offered on a sold unit.
+7. **Pins.** Kconfig options in the module's own file, defaulting to Sentinel's C5 wiring (raw
+   ESP32-C5 GPIO numbers): SPI2, shared with the C5's SD card, on SCK 6, MOSI 7 and MISO 2; the
+   nRF24 on CSN 3 and CE 4 (IRQ not wired, so poll); the CC1101 on CS 3 and GDO0 4 (GDO2 not
+   wired). Today's board gives both modules the same two lines, so only one is fitted at a time
+   and the other's probe fails; the carrier board (M4) gives each its own.
+8. **Both ends.** Payload codecs used by the C5 and the Tab5 go in `sapp_radio/shared/srp_<x>.c`
+   (plain C), with host tests in `tests/host`. The Tab5's typed calls go in
+   `sapp_radio/radio_<x>.c` and `include/sapp_radio_<x>.h`, on top of `radio_call()` and
+   `radio_on_event()`.
+9. **Pull requests.** One per mode or module, from `main`, with CI green. Leave version numbers
+   alone; they change at release.
 
 ## Build and flash
 

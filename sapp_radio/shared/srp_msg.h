@@ -7,8 +7,9 @@
  * payload longer than it knows and ignores the rest, and rejects a shorter one.
  *
  * Type ranges: 0x01-0x0F link and service; 0x10-0x1F IEEE 802.15.4; 0x20-0x2F Wi-Fi;
- * 0x30-0x3F BLE; 0x40-0x4F ESP-NOW; 0x50-0x6F the SPI modules (CC1101, nRF24, LoRa);
- * 0x70-0x7F service events. The C5 runs one 2.4 GHz job at a time (SRP_T_SET_MODE): Wi-Fi
+ * 0x30-0x3F BLE; 0x40-0x4F ESP-NOW; the SPI modules 0x50-0x57 CC1101, 0x58-0x5F nRF24,
+ * 0x60-0x6F LoRa (SX1262 or LR2021); 0x70-0x7F service events. A mode's or module's events use
+ * its own types with SRP_F_EVENT. The C5 runs one 2.4 GHz job at a time (SRP_T_SET_MODE): Wi-Fi
  * traffic makes it drop 802.15.4 frames.
  */
 #pragma once
@@ -65,6 +66,7 @@ typedef enum {
     SRP_ERR_UNSUPPORTED = 5,    /* known, but not built into this C5 firmware */
     SRP_ERR_NO_MODULE   = 6,    /* the module it needs is not fitted */
     SRP_ERR_INTERNAL    = 7,
+    SRP_ERR_MODE        = 8,    /* needs a radio mode that is not running (SRP_T_SET_MODE) */
 } srp_err_t;
 
 /* Failures on the Tab5's side of the link (negative, never sent). */
