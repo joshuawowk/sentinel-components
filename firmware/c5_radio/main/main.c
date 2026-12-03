@@ -17,6 +17,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "modes.h"
+#include "nvs_flash.h"
 #include "svc.h"
 
 static const char *TAG = "c5r";
@@ -184,8 +185,26 @@ static void link_task(void *arg)
     }
 }
 
+/* NVS keeps the PHY calibration and Wi-Fi's settings for the radio modes. Without it they still
+ * run (the PHY calibrates fully each time), so a failure is logged, not fatal. */
+static void nvs_start(void)
+{
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS: %s, erasing it", esp_err_to_name(err));
+        err = nvs_flash_erase();
+        if (err == ESP_OK) {
+            err = nvs_flash_init();
+        }
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS: %s", esp_err_to_name(err));
+    }
+}
+
 void app_main(void)
 {
+    nvs_start();
     s_tx_lock = xSemaphoreCreateMutex();
     svc_platform_t pf = {
         .write = link_write,
