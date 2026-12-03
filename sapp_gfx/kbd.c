@@ -19,6 +19,7 @@
 #include "sapp_console.h"
 #include "gfx.h"
 #include "gfx_kbd.h"
+#include "kbd_nav.h"
 
 #define MAX_CANDS     256     /* more than the longest list (200 SD entries) plus the page's own controls */
 #define REPEAT_DELAY  450000        /* us before a held key repeats */
@@ -299,6 +300,31 @@ static void focus(lv_obj_t *o)
         lv_group_add_obj(s_group, o);
     }
     lv_group_focus_obj(o);
+#if LV_USE_BUTTONMATRIX
+    /* LVGL outlines a button of a matrix focused from the keypad, but a focus moved here
+     * has no input device and LVGL takes it for the touch screen: nothing would be
+     * outlined, and Enter would press nothing. Outline the chosen one, else the first. */
+    if (lv_obj_check_type(o, &lv_buttonmatrix_class) &&
+        lv_buttonmatrix_get_selected_button(o) == LV_BUTTONMATRIX_BUTTON_NONE) {
+        lv_buttonmatrix_t *m = (lv_buttonmatrix_t *)o;
+        uint32_t pick = LV_BUTTONMATRIX_BUTTON_NONE;
+        for (uint32_t i = 0; i < m->btn_cnt; i++) {
+            if (m->ctrl_bits[i] & (LV_BUTTONMATRIX_CTRL_HIDDEN | LV_BUTTONMATRIX_CTRL_DISABLED)) {
+                continue;
+            }
+            if (pick == LV_BUTTONMATRIX_BUTTON_NONE) {
+                pick = i;
+            }
+            if (m->ctrl_bits[i] & LV_BUTTONMATRIX_CTRL_CHECKED) {
+                pick = i;
+                break;
+            }
+        }
+        if (pick != LV_BUTTONMATRIX_BUTTON_NONE) {
+            lv_buttonmatrix_set_selected_button(o, pick);
+        }
+    }
+#endif
     lv_obj_scroll_to_view_recursive(o, LV_ANIM_ON);
 }
 
@@ -398,8 +424,22 @@ static void sync_group(void)
     s_dirty = false;
 }
 
-/* Arrow keys: the nearest control in that direction, preferring ones in line. */
-static void move(lv_dir_t dir)
+static kbd_rect_t rect_of(lv_obj_t *o)
+{
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    kbd_rect_t r = {a.x1, a.y1, a.x2, a.y2};
+    return r;
+}
+
+static kbd_dir_t nav_dir(lv_dir_t dir)
+{
+    return dir == LV_DIR_LEFT ? KBD_LEFT : dir == LV_DIR_RIGHT ? KBD_RIGHT : dir == LV_DIR_TOP ? KBD_UP : KBD_DOWN;
+}
+
+/* Arrow keys: the nearest control in that direction, preferring ones in line
+ * (kbd_nav_cost). False when there is none, and the focus stays. */
+static bool move(lv_dir_t dir)
 {
     static lv_obj_t *c[MAX_CANDS];
     lv_obj_t *scope = front_scope();
@@ -407,33 +447,49 @@ static void move(lv_dir_t dir)
     int n = 0;
     collect(scope, scope, c, &n);
     if (!from) {
-        focus(default_focus(scope, c, n, true));
-        return;
+        lv_obj_t *start = default_focus(scope, c, n, true);
+        focus(start);
+        return start != NULL;
     }
-    lv_area_t a;
-    lv_obj_get_coords(from, &a);
+    kbd_rect_t a = rect_of(from);
     lv_obj_t *best = NULL;
     int64_t best_d = INT64_MAX;
     for (int i = 0; i < n; i++) {
         if (c[i] == from) {
             continue;
         }
-        lv_area_t b;
-        lv_obj_get_coords(c[i], &b);
-        int64_t dx = (int64_t)b.x1 + b.x2 - a.x1 - a.x2, dy = (int64_t)b.y1 + b.y2 - a.y1 - a.y2;
-        int64_t fwd = dir == LV_DIR_RIGHT ? dx : dir == LV_DIR_LEFT ? -dx : dir == LV_DIR_BOTTOM ? dy : -dy;
-        int64_t cross = (dir == LV_DIR_LEFT || dir == LV_DIR_RIGHT) ? dy : dx;
-        if (fwd <= 0) {
-            continue;
-        }
-        int64_t d = fwd * fwd + 4 * cross * cross;
-        if (d < best_d) {
+        kbd_rect_t b = rect_of(c[i]);
+        int64_t d = kbd_nav_cost(&a, &b, nav_dir(dir));
+        if (d >= 0 && d < best_d) {
             best_d = d;
             best = c[i];
         }
     }
     focus(best);
+    return best != NULL;
 }
+
+#if LV_USE_BUTTONMATRIX
+/* An arrow in a button matrix chooses inside it, except past its edge (Up in its top
+ * row, Left on the first button of a row...), where it leaves for the next control. */
+static bool btnm_edge(lv_obj_t *o, lv_dir_t dir)
+{
+    enum { MAX_BTNS = 128 };
+    static kbd_rect_t areas[MAX_BTNS];
+    static bool skip[MAX_BTNS];
+    lv_buttonmatrix_t *m = (lv_buttonmatrix_t *)o;
+    uint32_t sel = lv_buttonmatrix_get_selected_button(o);
+    if (sel == LV_BUTTONMATRIX_BUTTON_NONE || m->btn_cnt > MAX_BTNS) {
+        return false;
+    }
+    for (uint32_t i = 0; i < m->btn_cnt; i++) {
+        lv_area_t *b = &m->button_areas[i];
+        areas[i] = (kbd_rect_t){b->x1, b->y1, b->x2, b->y2};
+        skip[i] = m->ctrl_bits[i] & (LV_BUTTONMATRIX_CTRL_HIDDEN | LV_BUTTONMATRIX_CTRL_DISABLED);
+    }
+    return kbd_nav_btnm_edge(areas, skip, m->btn_cnt, sel, nav_dir(dir));
+}
+#endif
 
 static bool scrolls_vertically(lv_obj_t *o)
 {
@@ -670,6 +726,22 @@ static uint32_t handle(board_kbd_event_t ev)
     }
 
     if (f && wants_arrows(f)) {
+        lv_dir_t dir = k == K_LEFT ? LV_DIR_LEFT : k == K_RIGHT ? LV_DIR_RIGHT : k == K_UP ? LV_DIR_TOP : LV_DIR_BOTTOM;
+        bool arrow = k == K_LEFT || k == K_RIGHT || k == K_UP || k == K_DOWN;
+        (void)dir;              /* unused when the app builds neither widget */
+        (void)arrow;
+#if LV_USE_BUTTONMATRIX
+        if (arrow && lv_obj_check_type(f, &lv_buttonmatrix_class) && btnm_edge(f, dir) && move(dir)) {
+            return 0;
+        }
+#endif
+#if LV_USE_ROLLER
+        /* A roller chooses with Up and Down; Left and Right go to the next control. */
+        if ((k == K_LEFT || k == K_RIGHT) && lv_obj_check_type(f, &lv_roller_class)) {
+            move(dir);
+            return 0;
+        }
+#endif
         switch (k) {
         case K_LEFT: return LV_KEY_LEFT;
         case K_RIGHT: return LV_KEY_RIGHT;
