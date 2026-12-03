@@ -231,5 +231,5 @@ tests (`tests/host`) on each pull request. Locally: `cd test_apps/build_all && i
 
 ## License
 
-Dual-licensed: [PolyForm Noncommercial 1.0.0](LICENSE) for noncommercial use, and a commercial licence
-with each Sentinel device. Third-party parts keep their own licences. See [LICENSING.md](LICENSING.md).
+Dual-licensed: [PolyForm Noncommercial 1.0.0](LICENSE) for noncommercial use, and a commercial license
+with each Sentinel device. Third-party parts keep their own licenses. See [LICENSING.md](LICENSING.md).
