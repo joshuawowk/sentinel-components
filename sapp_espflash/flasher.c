@@ -43,6 +43,9 @@ _Static_assert(ESP32_CHIP == 1 && ESP32S2_CHIP == 2 && ESP32C3_CHIP == 3 && ESP3
 #define MONITOR_MS 10000
 #define MON_RING 4096
 #define MAX_COMPRESS (16u << 20)
+#define ZMARKS (MAX_COMPRESS / CHUNK)
+#define WRITE_MS_PER_MB 40000       /* esptool's allowance for erasing and writing, per MB written */
+#define WRITE_MS_MIN 3000
 
 typedef struct {
     fl_op_t op;
@@ -290,6 +293,7 @@ static esp_loader_error_t sess_open(sess_t *s, const char *port_id, bool rom_onl
         s->port.vid = s->adapter.vid;
         s->port.pid = s->adapter.pid;
         s->port.reset_mode = opt_reset_mode();
+        s->port.min_timeout_ms = 0;
         if (esp_loader_init_serial(&s->loader, &s->port.base) != ESP_LOADER_SUCCESS) {
             sess_close(s);
             return ESP_LOADER_ERROR_FAIL;
@@ -509,6 +513,33 @@ static int read_chunk(FILE *f, uint8_t *buf, uint32_t want, uint32_t left_in_fil
     return (int)k;
 }
 
+/* Compressed output size after each CHUNK piece of the region being written. */
+static uint32_t s_zmark[ZMARKS];
+static int s_nzmark;
+
+/*
+ * How long to wait for the answer to the compressed block [from, to). The target inflates a block
+ * and writes it before it answers, and one 1 KB block of a blank (0xFF) area can stand for a
+ * megabyte of flash: the library's 1 s per block is then far too short (a 4 MB merged image failed
+ * on the Tab5 that way). esptool allows 40 s per MB written. The raw size here is every whole
+ * piece whose output overlaps the block or the one before it (dfl keeps up to 8 bytes of a piece
+ * in its bit buffer, so the edges are widened by 8).
+ */
+static uint32_t block_timeout_ms(uint32_t from, uint32_t to)
+{
+    int a = 0;
+    while (a < s_nzmark - 1 && s_zmark[a] + 8 <= from) {
+        a++;
+    }
+    int b = a;
+    while (b < s_nzmark - 1 && s_zmark[b] < to + 8) {
+        b++;
+    }
+    uint64_t raw = (uint64_t)(b - a + 1) * CHUNK;
+    uint32_t ms = (uint32_t)(raw * WRITE_MS_PER_MB / (1024 * 1024));
+    return ms < WRITE_MS_MIN ? WRITE_MS_MIN : ms;
+}
+
 static esp_loader_error_t write_region(sess_t *s, wctx_t *w, const plan_file_t *pf, const char *label, fl_res_t *res)
 {
     FILE *f = fopen(pf->path, "rb");
@@ -528,6 +559,7 @@ static esp_loader_error_t write_region(sess_t *s, wctx_t *w, const plan_file_t *
         set_phase("Compressing %s", label);
         dfl_t d;
         dfl_begin(&d, w->zout, padded, w->zwork);
+        s_nzmark = 0;
         uint32_t left = pf->len;
         bool ok = true;
         while (left > 0 && ok) {
@@ -545,6 +577,9 @@ static esp_loader_error_t write_region(sess_t *s, wctx_t *w, const plan_file_t *
             md5_update(&md, w->chunk, (size_t)n);
             left -= consumed;
             ok = dfl_feed(&d, w->chunk, (size_t)n, left == 0);
+            if (s_nzmark < ZMARKS) {
+                s_zmark[s_nzmark++] = (uint32_t)dfl_size(&d);
+            }
         }
         if (!io_fail && ok && dfl_size(&d) < padded - padded / 20) {
             deflate = true;
@@ -576,6 +611,7 @@ static esp_loader_error_t write_region(sess_t *s, wctx_t *w, const plan_file_t *
             }
             uint32_t k = zn - sent < WRITE_BLOCK ? zn - sent : WRITE_BLOCK;
             memcpy(payload, w->zout + sent, k);
+            s->port.min_timeout_ms = block_timeout_ms(sent >= WRITE_BLOCK ? sent - WRITE_BLOCK : 0, sent + k);
             e = esp_loader_flash_deflate_write(&s->loader, &cfg, payload, k);
             sent += k;
             s_wire = wire_before + sent;
@@ -586,6 +622,7 @@ static esp_loader_error_t write_region(sess_t *s, wctx_t *w, const plan_file_t *
         } else {
             e = esp_loader_flash_deflate_finish(&s->loader, &cfg);
         }
+        s->port.min_timeout_ms = 0;
     } else {
         esp_loader_flash_cfg_t cfg = {.offset = pf->off, .image_size = padded, .block_size = WRITE_BLOCK, .skip_verify = true};
         e = esp_loader_flash_start(&s->loader, &cfg);

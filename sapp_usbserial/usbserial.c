@@ -55,6 +55,7 @@ static uint32_t s_gen;
 static char s_event[64];
 
 static SemaphoreHandle_t s_lock;           /* open, close, line changes */
+static SemaphoreHandle_t s_closed;         /* close_task() finished */
 static cdc_acm_dev_hdl_t s_hdl;
 static usbser_port_t s_port;
 static usbser_line_t s_line;
@@ -282,9 +283,10 @@ esp_err_t usbser_start(void)
         return ESP_OK;
     }
     s_lock = xSemaphoreCreateRecursiveMutex();
+    s_closed = xSemaphoreCreateBinary();
     s_mux = xSemaphoreCreateMutex();
     uint8_t *mem = heap_caps_malloc(RX_BUF + 1, MALLOC_CAP_SPIRAM);
-    if (!s_lock || !s_mux || !mem) {
+    if (!s_lock || !s_closed || !s_mux || !mem) {
         return ESP_ERR_NO_MEM;
     }
     s_sb = xStreamBufferCreateStatic(RX_BUF, 1, mem, &s_sb_struct);
@@ -448,6 +450,30 @@ esp_err_t usbser_open(const usbser_port_t *port, const usbser_line_t *line, cons
     return ESP_OK;
 }
 
+/*
+ * cdc_acm_host_close() halts and flushes the receive endpoint, then releases the interface at once,
+ * and aborts the program if that fails. The release fails while the flushed transfer has not yet
+ * come back through the CDC-ACM driver's task (core 0, priority 10). Called from a task on the other
+ * core, the release can win that race: it did on the Tab5, closing after a stalled flash write.
+ * Closing from a task on core 0 below the driver's priority lets the driver's task run the moment
+ * the flush wakes it. Never close from the rx callback (that runs on the driver's task).
+ */
+static void close_task(void *arg)
+{
+    cdc_acm_host_close((cdc_acm_dev_hdl_t)arg);
+    xSemaphoreGive(s_closed);
+    vTaskDelete(NULL);
+}
+
+static void close_dev(cdc_acm_dev_hdl_t h)
+{
+    if (xTaskCreatePinnedToCore(close_task, "usb-close", 4096, h, 4, NULL, 0) == pdPASS) {
+        xSemaphoreTake(s_closed, portMAX_DELAY);
+    } else {
+        cdc_acm_host_close(h);
+    }
+}
+
 void usbser_close(void)
 {
     if (!s_lock) {
@@ -455,7 +481,7 @@ void usbser_close(void)
     }
     xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
     if (s_hdl) {
-        cdc_acm_host_close(s_hdl);
+        close_dev(s_hdl);
         s_hdl = NULL;
     }
     s_state = USBSER_CLOSED;

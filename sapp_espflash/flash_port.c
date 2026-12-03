@@ -56,7 +56,11 @@ static void reset_target(esp_loader_port_t *port)
 
 static void start_timer(esp_loader_port_t *port, uint32_t ms)
 {
-    container_of(port, fl_port_t, base)->t_end_us = esp_timer_get_time() + (int64_t)ms * 1000;
+    fl_port_t *p = container_of(port, fl_port_t, base);
+    if (ms < p->min_timeout_ms) {
+        ms = p->min_timeout_ms;
+    }
+    p->t_end_us = esp_timer_get_time() + (int64_t)ms * 1000;
 }
 
 static uint32_t remaining_time(esp_loader_port_t *port)

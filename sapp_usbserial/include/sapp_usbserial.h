@@ -67,7 +67,7 @@ bool usbser_changed(uint32_t *gen, char *text, size_t cap);
 /* Opens `port` with `line`; cfg NULL = 512-byte output buffer, built-in receive buffer, DTR and
  * RTS released. Closes the port that was open. */
 esp_err_t usbser_open(const usbser_port_t *port, const usbser_line_t *line, const usbser_cfg_t *cfg);
-void usbser_close(void);
+void usbser_close(void);                                  /* not from the rx callback */
 usbser_state_t usbser_state(void);
 bool usbser_current(usbser_port_t *port, usbser_line_t *line);
 esp_err_t usbser_set_line(const usbser_line_t *line);

@@ -13,6 +13,7 @@ typedef struct {
     uint16_t vid, pid;          /* the adapter, to choose the reset sequence */
     int reset_mode;             /* RS_MODE_AUTO or RS_MODE_NONE */
     int64_t t_end_us;
+    uint32_t min_timeout_ms;    /* while non-zero, no command waits less (long compressed writes) */
 } fl_port_t;
 
 extern const esp_loader_port_ops_t fl_port_ops;
