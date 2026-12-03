@@ -2,6 +2,8 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_random.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "sapp_auth.h"
 #include "sapp_console.h"
 #include "sapp_settings.h"
@@ -92,7 +94,38 @@ static void cmd_password(int argc, char **argv)
     console_ok("password %s", pw);
 }
 
+/*
+ * auth PASSWORD       unlock this console transport (a network connection, the TinyUSB CDC
+ *                     port). Each wrong password costs a second; the third ends the
+ *                     connection where the transport can (its drop hook).
+ */
+static void cmd_auth(int argc, char **argv)
+{
+    console_tp_t *tp = console_current();
+    if (!tp) {
+        return;
+    }
+    if (tp->authed) {
+        console_ok("auth");
+        return;
+    }
+    if (argc < 2 || !sapp_auth_check(argv[1])) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        console_err("wrong password");
+        if (tp->auth_fails < 255) {
+            tp->auth_fails++;
+        }
+        if (tp->auth_fails >= 3 && tp->drop) {
+            tp->drop(tp);
+        }
+        return;
+    }
+    tp->authed = true;
+    console_ok("auth");
+}
+
 void sapp_auth_register_cmds(void)
 {
     console_register("password", "password [NEW]: show (USB only) or set the app password", cmd_password);
+    console_register("auth", "auth <password>: unlock a network or USB CDC console", cmd_auth);
 }
