@@ -230,7 +230,10 @@ static volatile uint8_t s_running;      /* type of the job the task runs */
 static srp_cc_cfg_t s_cfg;              /* last accepted configuration */
 static srp_cc_regs_t s_regs;
 static portMUX_TYPE s_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
-static srp_cc_duty_t s_duty;
+static srp_cc_duty_t s_duty;           /* under s_duty_lock: the link task and the job both write it */
+static SemaphoreHandle_t s_duty_lock;
+/* What one repeat costs beyond its time on air: SPI, plus up to one tick to see the chip go idle. */
+#define TX_OVERHEAD_MS ((uint32_t)portTICK_PERIOD_MS + 1u)
 static uint32_t s_packets, s_bursts, s_tx_count;
 static uint8_t s_ev[SRP_MAX_PAYLOAD];   /* event payloads, built on the task */
 
@@ -605,7 +608,9 @@ static void job_tx(const srp_cc_tx_t *t)
     srp_cc_regs_t r;
     current_cfg(&c, &r, SRP_CC_JOB_PACKETS);
     uint16_t times = t->repeat ? t->repeat : 1;
-    uint32_t t0 = now_ms();
+    uint8_t region = s_svc->region;
+    uint32_t air1 = srp_cc_air_ms(&c, t->len);
+    uint32_t t0 = now_ms(), t_on = 0, t_off = 0;
     uint16_t sent = 0;
     take();
     go_idle();
@@ -613,6 +618,11 @@ static void job_tx(const srp_cc_tx_t *t)
     give();
     rf_switch(true, false);
     for (uint16_t k = 0; k < times && !superseded(); k++) {
+        /* US/Canada: stop at 1 s whatever the plan said */
+        if (region == SRP_REGION_US_CA && sent &&
+            now_ms() - t_on + air1 + TX_OVERHEAD_MS > SRP_CC_USCA_MAX_MS) {
+            break;
+        }
         uint8_t buf[256];
         size_t n = 0;
         if (c.len_mode == SRP_CC_LEN_VARIABLE) {
@@ -625,6 +635,9 @@ static void job_tx(const srp_cc_tx_t *t)
         size_t first = n > 64 ? 64 : n;
         write_burst(R_FIFO, buf, first);
         strobe(S_STX);
+        if (!sent) {
+            t_on = now_ms();
+        }
         size_t off = first;
         give();
         /* refill as the FIFO drains, then wait for the chip to go idle (TXOFF_MODE) */
@@ -645,6 +658,7 @@ static void job_tx(const srp_cc_tx_t *t)
             vTaskDelay(1);
         }
         sent++;
+        t_off = now_ms();
         if (k + 1 < times && t->gap_ms) {
             vTaskDelay(pdMS_TO_TICKS(t->gap_ms) ? pdMS_TO_TICKS(t->gap_ms) : 1);
         }
@@ -652,6 +666,12 @@ static void job_tx(const srp_cc_tx_t *t)
     take();
     go_idle();
     give();
+    if (sent) {
+        /* the quiet time follows what happened when it ran later or longer than planned */
+        xSemaphoreTake(s_duty_lock, portMAX_DELAY);
+        srp_cc_duty_done(&s_duty, t_off, t_off - t_on);
+        xSemaphoreGive(s_duty_lock);
+    }
     s_tx_count += sent;
     srp_cc_txdone_t d = {sent, t->len, now_ms() - t0};
     size_t len = srp_cc_txdone_put(s_ev, sizeof(s_ev), &d);
@@ -825,16 +845,19 @@ static int h_tx(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size
         svc_err_text(s, "length does not fit the configuration (at most 255 bytes)");
         return SRP_ERR_BAD_PAYLOAD;
     }
-    uint16_t times = t->repeat ? t->repeat : 1;
-    uint32_t dur = srp_cc_air_ms(&c, t->len) * times + (uint32_t)t->gap_ms * (times - 1u);
+    uint32_t dur = srp_cc_tx_ms(&c, t->len, t->repeat, t->gap_ms, TX_OVERHEAD_MS);
     char why[64];
+    xSemaphoreTake(s_duty_lock, portMAX_DELAY);
     uint32_t now = now_ms();
     const char *no = srp_cc_tx_check(s->region, &c, dur, &s_duty, now, why, sizeof(why));
+    if (!no) {
+        srp_cc_duty_note(&s_duty, now + dur, dur);
+    }
+    xSemaphoreGive(s_duty_lock);
     if (no) {
         svc_err_text(s, no);
         return SRP_ERR_DENIED;
     }
-    srp_cc_duty_note(&s_duty, now + dur, dur);
     memcpy(j.u.tx.data, t->data, t->len);
     t->data = NULL;
     post(&j);
@@ -877,6 +900,7 @@ static void init(svc_t *s)
 {
     s_svc = s;
     s_spi = xSemaphoreCreateMutex();
+    s_duty_lock = xSemaphoreCreateMutex();
     s_jobs = xQueueCreate(1, sizeof(job_t));
     s_rmt_q = xQueueCreate(4, sizeof(size_t));
     gpio_reset_pin(PIN_GDO0);
@@ -892,11 +916,11 @@ static void init(svc_t *s)
     rf_switch(false, false);
     strobe(S_SRES);
     vTaskDelay(pdMS_TO_TICKS(2));
-    /* a usable default: 433.92 MHz OOK, 4.8 kBaud, the lowest power */
+    /* a usable default: 433.92 MHz OOK, 4.8 kBaud, the chip's minimum power */
     srp_cc_cfg_t c = {
         .freq_hz = 433920000, .mod = SRP_CC_OOK, .rate_bps = 4800, .dev_hz = 0, .rxbw_hz = 270000,
         .sync_mode = SRP_CC_SYNC_16_16, .sync_word = 0xD391, .len_mode = SRP_CC_LEN_VARIABLE,
-        .pkt_len = 61, .flags = SRP_CC_F_CRC, .preamble = 4, .tx_dbm = -30,
+        .pkt_len = 61, .flags = SRP_CC_F_CRC, .preamble = 4, .tx_dbm = SRP_CC_TX_MIN,
     };
     s_cfg = c;
     srp_cc_build(&s_cfg, SRP_CC_JOB_PACKETS, &s_regs, NULL);

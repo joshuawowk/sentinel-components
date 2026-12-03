@@ -1,5 +1,6 @@
 /* The modules' shared SPI bus (spibus.h). */
 #include "sdkconfig.h"
+#include "driver/gpio.h"
 #include "esp_log.h"
 #include "spibus.h"
 
@@ -23,12 +24,17 @@ esp_err_t c5r_spibus_init(void)
     };
     esp_err_t err = spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_DISABLED);
     if (err == ESP_ERR_INVALID_STATE) {
-        err = ESP_OK;           /* someone else started it */
+        err = ESP_OK;           /* someone else started it, and looks after its own devices */
+    } else if (err == ESP_OK && CONFIG_C5R_SPI_SD_CS_GPIO >= 0) {
+        /* the SD card shares the bus: keep it deselected before any module transfer */
+        gpio_reset_pin(CONFIG_C5R_SPI_SD_CS_GPIO);
+        gpio_set_direction(CONFIG_C5R_SPI_SD_CS_GPIO, GPIO_MODE_OUTPUT);
+        gpio_set_level(CONFIG_C5R_SPI_SD_CS_GPIO, 1);
     }
     if (err == ESP_OK) {
         s_up = true;
-        ESP_LOGI(TAG, "SPI2: SCK %d, MOSI %d, MISO %d", CONFIG_C5R_SPI_SCK_GPIO, CONFIG_C5R_SPI_MOSI_GPIO,
-                 CONFIG_C5R_SPI_MISO_GPIO);
+        ESP_LOGI(TAG, "SPI2: SCK %d, MOSI %d, MISO %d, SD card CS %d", CONFIG_C5R_SPI_SCK_GPIO,
+                 CONFIG_C5R_SPI_MOSI_GPIO, CONFIG_C5R_SPI_MISO_GPIO, CONFIG_C5R_SPI_SD_CS_GPIO);
     } else {
         ESP_LOGE(TAG, "SPI2: %s", esp_err_to_name(err));
     }

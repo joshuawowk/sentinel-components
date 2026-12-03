@@ -19,7 +19,7 @@ static srp_cc_cfg_t cfg_433(void)
         .pkt_len = 61,
         .flags = SRP_CC_F_CRC,
         .preamble = 4,
-        .tx_dbm = -30,
+        .tx_dbm = SRP_CC_TX_MIN,
     };
     return c;
 }
@@ -33,7 +33,7 @@ static void test_codecs(void)
     CHECK(memcmp(&c, &c2, sizeof(c)) == 0);
     CHECK(!srp_cc_cfg_get(buf, SRP_CC_CFG_LEN - 1, &c2));
     CHECK(srp_cc_cfg_put(buf, SRP_CC_CFG_LEN - 1, &c) == 0);
-    CHECK(buf[25] == (uint8_t)-30);
+    CHECK(buf[25] == 0x80);                     /* SRP_CC_TX_MIN */
 
     srp_cc_info_t i = {0x00, 0x14, SRP_T_CC_PULSES, 13, 433920000, 425000000, 450500000, 7, 8, 9}, i2;
     CHECK(srp_cc_info_put(buf, sizeof(buf), &i) == SRP_CC_INFO_LEN);
@@ -148,7 +148,10 @@ static void test_registers(void)
     CHECK(r.r[0x13] == 0x22);                       /* 4 preamble bytes */
     CHECK(r.r[0x08] == 0x05);                       /* CRC, variable length */
     CHECK(r.r[0x06] == 61 && r.r[0x04] == 0xD3 && r.r[0x05] == 0x91);
-    CHECK(r.r[0x02] == 0x06 && r.patable[0] == 0x12 && r.r[0x22] == 0x10);
+    CHECK(r.r[0x02] == 0x06 && r.patable[0] == 0x00 && r.r[0x22] == 0x10);
+    c.tx_dbm = -30;
+    CHECK(srp_cc_build(&c, SRP_CC_JOB_PACKETS, &r, &a) == NULL && r.patable[0] == 0x12);
+    c.tx_dbm = SRP_CC_TX_MIN;
 
     c.rate_bps = 38400;
     CHECK(srp_cc_build(&c, SRP_CC_JOB_PACKETS, &r, &a) == NULL);
@@ -165,6 +168,9 @@ static void test_registers(void)
     CHECK(srp_cc_build(&c, SRP_CC_JOB_PULSES, &r, &a) == NULL);
     CHECK(r.r[0x02] == 0x0D && (r.r[0x08] & 0x30) == 0x30 && r.r[0x15] == 0 && a.dev_hz == 0);
     CHECK(r.patable[0] == 0x00 && r.patable[1] == 0xC0 && r.r[0x22] == 0x11 && r.r[0x1B] == 0x03);
+    c.tx_dbm = SRP_CC_TX_MIN;                   /* OOK at the minimum: 0x00 for both */
+    CHECK(srp_cc_build(&c, SRP_CC_JOB_PULSES, &r, &a) == NULL);
+    CHECK(r.patable[0] == 0x00 && r.patable[1] == 0x00);
 
     /* long packets: infinite length, PKTLEN = length mod 256 */
     c = cfg_433();
@@ -203,6 +209,10 @@ static void test_air_and_rules(void)
     CHECK(srp_cc_air_ms(&c, 20) == 49);
     c.flags |= SRP_CC_F_MANCHESTER;
     CHECK(srp_cc_air_ms(&c, 20) == 97);
+    c = cfg_433();
+    /* 3 repeats of 49 ms with 11 ms overhead and 2 gaps of 100 ms */
+    CHECK(srp_cc_tx_ms(&c, 20, 3, 100, 11) == 380);
+    CHECK(srp_cc_tx_ms(&c, 20, 0, 100, 11) == 60 && srp_cc_tx_ms(&c, 20, 1, 100, 11) == 60);
 
     char why[64];
     srp_cc_duty_t d = {0};
@@ -213,9 +223,30 @@ static void test_air_and_rules(void)
     c = cfg_433();
     c.tx_dbm = -20;
     CHECK(srp_cc_tx_check(SRP_REGION_US_CA, &c, 100, &d, 0, why, sizeof(why)) != NULL);
+    c.tx_dbm = -30;                             /* the datasheet's lowest is still too much */
+    CHECK(srp_cc_tx_check(SRP_REGION_US_CA, &c, 100, &d, 0, why, sizeof(why)) != NULL);
     c = cfg_433();
     CHECK(srp_cc_tx_check(SRP_REGION_US_CA, &c, 1001, &d, 0, why, sizeof(why)) != NULL);
+    CHECK(srp_cc_tx_check(SRP_REGION_US_CA, &c, 901, &d, 0, why, sizeof(why)) != NULL);
+    CHECK(srp_cc_tx_check(SRP_REGION_US_CA, &c, 900, &d, 0, why, sizeof(why)) == NULL);
     CHECK(srp_cc_tx_check(SRP_REGION_NONE, &c, 100, &d, 0, why, sizeof(why)) != NULL);
+
+    /* accepted at 0 with a 500 ms plan: refused while it runs, then 10 s of quiet */
+    srp_cc_duty_note(&d, 500, 500);
+    CHECK(srp_cc_tx_check(SRP_REGION_US_CA, &c, 100, &d, 100, why, sizeof(why)) != NULL);
+    CHECK(strstr(why, "wait 16 s") != NULL);   /* 15 s of quiet after an end 0.4 s away */
+    /* it ran late and long: 300 to 1000; the later end and longer length stay */
+    srp_cc_duty_done(&d, 1000, 700);
+    CHECK(d.last_end_ms == 1000 && d.last_len_ms == 700);
+    srp_cc_duty_done(&d, 900, 400);             /* never shrinks */
+    CHECK(d.last_end_ms == 1000 && d.last_len_ms == 700);
+    CHECK(srp_cc_tx_check(SRP_REGION_US_CA, &c, 100, &d, 21999, why, sizeof(why)) != NULL);
+    CHECK(srp_cc_tx_check(SRP_REGION_US_CA, &c, 100, &d, 22000, why, sizeof(why)) == NULL);
+    srp_cc_duty_t d0 = {0};
+    srp_cc_duty_done(&d0, 50, 40);              /* nothing noted yet: as a note */
+    CHECK(d0.any && d0.last_end_ms == 50 && d0.last_len_ms == 40);
+    d = d0;
+    d.any = false;
 
     srp_cc_duty_note(&d, 100, 100);
     const char *w = srp_cc_tx_check(SRP_REGION_US_CA, &c, 100, &d, 5000, why, sizeof(why));

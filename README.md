@@ -145,8 +145,9 @@ not yet run on hardware, because no C5 is wired to a Tab5 yet.
   Sweeps (RSSI against frequency), packet receive and transmit with the app's settings (2-FSK,
   GFSK, OOK, 4-FSK, MSK; up to 1024-byte packets on receive, 255 on transmit), on-off keying
   capture as pulse and gap durations (for 433 MHz sensors), and an RSSI stream at one frequency.
-  Transmit follows the region: in US/Canada only 433.05 to 434.79 MHz, at the chip's lowest
-  setting (-30 dBm), at most 1 s per transmission with 30 times that (at least 10 s) of quiet
+  Transmit follows the region: in US/Canada only 433.05 to 434.79 MHz, at the chip's minimum
+  output (PATABLE 0x00, `SRP_CC_TX_MIN`, until a bench measurement shows more stays under the
+  15.231(e) limit of about -22.4 dBm EIRP), at most 1 s per transmission with 30 times that (at least 10 s) of quiet
   (FCC 15.231(e), ISED RSS-210); Licensed Laboratory lifts these. Wiring on today's board: CS
   GPIO3, GDO0 GPIO4 (the nRF24's lines too, so one module at a time), GDO2 not wired. Console
   `cc1101`; PC bench `tools/srp.py cc`. Not yet run on hardware.

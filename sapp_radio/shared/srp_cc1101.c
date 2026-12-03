@@ -361,8 +361,9 @@ bool srp_cc_freq_ok(uint32_t f)
            (f >= 779000000u && f <= 928000000u);
 }
 
-static const int8_t k_pa_dbm[] = {-30, -20, -15, -10, 0, 5, 7, 10};
-static const uint8_t k_pa_433[] = {0x12, 0x0E, 0x1D, 0x34, 0x60, 0x84, 0xC8, 0xC0};  /* datasheet, 433 MHz */
+/* Datasheet values at 433 MHz; SRP_CC_TX_MIN is PATABLE 0x00, below the datasheet's lowest. */
+static const int8_t k_pa_dbm[] = {SRP_CC_TX_MIN, -30, -20, -15, -10, 0, 5, 7, 10};
+static const uint8_t k_pa_433[] = {0x00, 0x12, 0x0E, 0x1D, 0x34, 0x60, 0x84, 0xC8, 0xC0};
 static const uint8_t k_preamble[] = {2, 3, 4, 6, 8, 12, 16, 24};
 
 static int pa_index(int8_t dbm)
@@ -428,7 +429,7 @@ const char *srp_cc_cfg_check(const srp_cc_cfg_t *c)
         return "preamble must be 2, 3, 4, 6, 8, 12, 16 or 24 bytes";
     }
     if (pa_index(c->tx_dbm) < 0) {
-        return "transmit power must be -30, -20, -15, -10, 0, 5, 7 or 10 dBm";
+        return "transmit power must be minimum, -30, -20, -15, -10, 0, 5, 7 or 10 dBm";
     }
     return NULL;
 }
@@ -645,9 +646,15 @@ uint32_t srp_cc_air_ms(const srp_cc_cfg_t *c, uint16_t len)
     return (uint32_t)(((uint64_t)bits * 1000u + rate - 1) / rate);
 }
 
+uint32_t srp_cc_tx_ms(const srp_cc_cfg_t *c, uint16_t len, uint16_t repeat, uint16_t gap_ms,
+                      uint32_t overhead_ms)
+{
+    uint32_t times = repeat ? repeat : 1u;
+    return (srp_cc_air_ms(c, len) + overhead_ms) * times + (uint32_t)gap_ms * (times - 1u);
+}
+
 /* ---------- transmit rules ---------- */
 
-#define USCA_MAX_TX_MS     1000u
 #define USCA_MIN_QUIET_MS  10000u
 #define USCA_QUIET_FACTOR  30u
 
@@ -667,22 +674,23 @@ const char *srp_cc_tx_check(uint8_t region, const srp_cc_cfg_t *c, uint32_t dur_
     if (c->freq_hz < SRP_CC_USCA_LO_HZ || c->freq_hz > SRP_CC_USCA_HI_HZ) {
         return "US/Canada: transmit only from 433.05 to 434.79 MHz";
     }
-    if (c->tx_dbm > SRP_CC_USCA_MAX_DBM) {
-        return "US/Canada: transmit power is limited to -30 dBm";
+    if (c->tx_dbm != SRP_CC_USCA_TX_DBM) {
+        return "US/Canada: transmit power must be the chip's minimum";
     }
-    if (dur_ms > USCA_MAX_TX_MS) {
-        return "US/Canada: one transmission lasts at most 1 s";
+    if (dur_ms > SRP_CC_USCA_PLAN_MS) {
+        return "US/Canada: one transmission, repeats and gaps included, plans at most 0.9 s";
     }
     if (d && d->any) {
         uint32_t quiet = d->last_len_ms * USCA_QUIET_FACTOR;
         if (quiet < USCA_MIN_QUIET_MS) {
             quiet = USCA_MIN_QUIET_MS;
         }
-        uint32_t since = now_ms - d->last_end_ms;
-        if (since < quiet) {
+        /* signed: the noted end is in the future while a transmission is planned or running */
+        int32_t since = (int32_t)(now_ms - d->last_end_ms);
+        if (since < (int32_t)quiet) {
             if (why && why_cap) {
                 snprintf(why, why_cap, "US/Canada: wait %u s between transmissions",
-                         (unsigned)((quiet - since + 999) / 1000));
+                         (unsigned)(((int64_t)quiet - since + 999) / 1000));
                 return why;
             }
             return "US/Canada: too soon after the last transmission";
@@ -696,4 +704,18 @@ void srp_cc_duty_note(srp_cc_duty_t *d, uint32_t end_ms, uint32_t dur_ms)
     d->any = true;
     d->last_end_ms = end_ms;
     d->last_len_ms = dur_ms;
+}
+
+void srp_cc_duty_done(srp_cc_duty_t *d, uint32_t end_ms, uint32_t dur_ms)
+{
+    if (!d->any) {
+        srp_cc_duty_note(d, end_ms, dur_ms);
+        return;
+    }
+    if ((int32_t)(end_ms - d->last_end_ms) > 0) {
+        d->last_end_ms = end_ms;
+    }
+    if (dur_ms > d->last_len_ms) {
+        d->last_len_ms = dur_ms;
+    }
 }

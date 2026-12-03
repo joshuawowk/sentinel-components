@@ -19,4 +19,13 @@ menu "Module SPI bus"
         range 0 28
         default 2
 
+    config C5R_SPI_SD_CS_GPIO
+        int "SD card CS GPIO (-1: no card on the bus)"
+        range -1 28
+        default 10
+        help
+            The C5's SD card sits on the same bus with its chip select on GPIO10. When this
+            firmware starts the bus, it holds that line high so the card ignores the modules'
+            traffic. Nothing else here uses the card.
+
 endmenu

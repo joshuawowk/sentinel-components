@@ -11,7 +11,8 @@
 extern "C" {
 #endif
 
-/* Start the bus once; later calls return ESP_OK. */
+/* Start the bus once, holding the SD card's CS high when this firmware is the one to start it;
+ * later calls return ESP_OK. */
 esp_err_t c5r_spibus_init(void);
 /* Add a device without a hardware chip select (mode 0). */
 esp_err_t c5r_spibus_add(int clock_hz, spi_device_handle_t *out);

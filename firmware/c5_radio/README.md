@@ -52,7 +52,8 @@ any mode, is probed at boot, and is offered only when it answers.
    ISED limits, at low power until the Radio region task's limits exist. Licensed Laboratory
    lifts them; it is never offered on a sold unit.
 7. **Pins.** Kconfig options in the module's own file, defaulting to Sentinel's C5 wiring (raw
-   ESP32-C5 GPIO numbers): SPI2, shared with the C5's SD card, on SCK 6, MOSI 7 and MISO 2; the
+   ESP32-C5 GPIO numbers): SPI2, shared with the C5's SD card, on SCK 6, MOSI 7 and MISO 2 (the
+   card's CS, GPIO10, is held high when this firmware starts the bus); the
    nRF24 on CSN 3 and CE 4 (IRQ not wired, so poll); the CC1101 on CS 3 and GDO0 4 (GDO2 not
    wired). Today's board gives both modules the same two lines, so only one is fitted at a time
    and the other's probe fails; the carrier board (M4) gives each its own.

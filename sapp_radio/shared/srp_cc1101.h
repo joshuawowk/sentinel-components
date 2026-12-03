@@ -97,7 +97,7 @@ typedef struct {
     uint16_t pkt_len;               /* fixed length, or the longest variable one; <= SRP_CC_PKT_MAX */
     uint8_t flags;                  /* SRP_CC_F_* */
     uint8_t preamble;               /* preamble bytes: 2, 3, 4, 6, 8, 12, 16 or 24 */
-    int8_t tx_dbm;                  /* chip output: -30, -20, -15, -10, 0, 5, 7 or 10 dBm */
+    int8_t tx_dbm;                  /* chip output: SRP_CC_TX_MIN, -30, -20, -15, -10, 0, 5, 7, 10 dBm */
 } srp_cc_cfg_t;
 #define SRP_CC_CFG_LEN 26u
 
@@ -276,17 +276,35 @@ static inline int16_t srp_cc_rssi_x2(uint8_t raw)
 }
 /* Time on air of one packet of len data bytes, in ms (rounded up). */
 uint32_t srp_cc_air_ms(const srp_cc_cfg_t *c, uint16_t len);
+/* Planned length of one transmission (srp_cc_tx_t: repeat 0 sends once), repeats and gaps
+ * included, in ms: each repeat's time on air plus overhead_ms, the sender's time to load the FIFO
+ * and see the chip go idle. */
+uint32_t srp_cc_tx_ms(const srp_cc_cfg_t *c, uint16_t len, uint16_t repeat, uint16_t gap_ms,
+                      uint32_t overhead_ms);
 
 /* --- Transmit rules ---
  *
  * US/Canada (FCC Part 15.231(e), ISED RSS-210 Annex A): 433.05 to 434.79 MHz only, at the
- * chip's lowest setting (-30 dBm; about -20 dBm out of the E07's PA); one transmission, repeats
- * and gaps included, lasts at most 1 s and is followed by at least 30 times its length of
- * silence, and never less than 10 s. Licensed Laboratory: any frequency in the chip's bands, any
- * power, no timing rule. The Radio region task may tighten these. */
+ * chip's minimum output (tx_dbm SRP_CC_TX_MIN: PATABLE 0x00, and 0x00/0x00 for OOK); one
+ * transmission, repeats and gaps included, lasts at most 1 s and is followed by at least 30 times
+ * its length of silence, and never less than 10 s. A request may plan at most 900 ms, which leaves
+ * 100 ms for timing the plan does not see; the sender also stops at 1 s whatever the plan, and
+ * notes the later end and the longer length of the plan and of what happened. Licensed
+ * Laboratory: any frequency in the chip's bands, any power, no timing rule. The Radio region task
+ * may tighten these.
+ *
+ * Why the minimum: 15.231(e) limits the average field strength at 433.92 MHz to
+ * 1250 + (433.92 - 260) * (5000 - 1250) / (470 - 260) = 4356 uV/m, about 4.4 mV/m, at 3 m.
+ * EIRP = (E * d)^2 / 30 = (0.004356 * 3)^2 / 30 = 5.7 uW, about -22.4 dBm. FSK has a constant
+ * envelope, so it gets no duty-cycle averaging, and the chip's -30 dBm setting through the
+ * E07-433M20S's PA (about -20 dBm) plus any antenna gain is already over that. PATABLE 0x00 is
+ * below every setting the datasheet lists. A bench measurement can raise this limit later. */
+#define SRP_CC_TX_MIN       (-128)                  /* tx_dbm for the chip's minimum output */
 #define SRP_CC_USCA_LO_HZ   433050000u
 #define SRP_CC_USCA_HI_HZ   434790000u
-#define SRP_CC_USCA_MAX_DBM (-30)
+#define SRP_CC_USCA_TX_DBM  SRP_CC_TX_MIN           /* the only power allowed in US/Canada */
+#define SRP_CC_USCA_MAX_MS  1000u                   /* one transmission at most: the rule */
+#define SRP_CC_USCA_PLAN_MS 900u                    /* a request's planned length at most */
 
 typedef struct {
     bool any;                       /* a transmission has happened */
@@ -298,7 +316,11 @@ typedef struct {
  * else the reason (static text, or why[] when the reason has numbers). */
 const char *srp_cc_tx_check(uint8_t region, const srp_cc_cfg_t *c, uint32_t dur_ms,
                             const srp_cc_duty_t *d, uint32_t now_ms, char *why, size_t why_cap);
+/* Note an accepted transmission's planned end and length. */
 void srp_cc_duty_note(srp_cc_duty_t *d, uint32_t end_ms, uint32_t dur_ms);
+/* Note what a transmission did: keeps the later end and the longer length of this and what was
+ * noted (wrap-safe), so the quiet time never shrinks. */
+void srp_cc_duty_done(srp_cc_duty_t *d, uint32_t end_ms, uint32_t dur_ms);
 
 #ifdef __cplusplus
 }
