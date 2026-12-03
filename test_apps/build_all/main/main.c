@@ -6,6 +6,7 @@
 #include "sapp.h"
 #include "sapp_blehid.h"
 #include "sapp_mirror.h"
+#include "sapp_tls.h"
 #include "sapp_net.h"
 #include "sapp_usbhid.h"
 #include "tc358743.h"
@@ -19,6 +20,7 @@ static const void *const used[] = {
     (const void *)usbhid_init,      /* sapp_usbhid */
     (const void *)blehid_init,      /* sapp_blehid */
     (const void *)mirror_init,      /* sapp_mirror */
+    (const void *)tls_cert_get,     /* sapp_tls */
     (const void *)gfx_kbd_remote_key, /* sapp_gfx: keys from elsewhere */
     (const void *)board_init,       /* tab5_board */
     (const void *)tc358743_probe,   /* tc358743 */

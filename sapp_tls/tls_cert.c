@@ -1,4 +1,4 @@
-#include "mirror_tls.h"
+#include "sapp_tls.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,6 +7,8 @@
 #include "esp_mac.h"
 #include "esp_random.h"
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "mbedtls/version.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/x509_crt.h"
@@ -18,10 +20,32 @@
 #endif
 #include "sapp_settings.h"
 
-static const char *TAG = "mirror_tls";
+static const char *TAG = "tls_cert";
 #define PEM_MAX 1200
 
 static char *s_cert, *s_key;            /* PEM, NUL-terminated */
+
+/* Several tasks ask (each server as it starts, settings pages for the fingerprint). */
+static SemaphoreHandle_t s_mtx;
+static StaticSemaphore_t s_mtx_buf;
+static portMUX_TYPE s_init_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void lock(void)
+{
+    if (!s_mtx) {
+        taskENTER_CRITICAL(&s_init_mux);
+        if (!s_mtx) {
+            s_mtx = xSemaphoreCreateMutexStatic(&s_mtx_buf);
+        }
+        taskEXIT_CRITICAL(&s_init_mux);
+    }
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+}
+
+static void unlock(void)
+{
+    xSemaphoreGive(s_mtx);
+}
 
 #if MBEDTLS_VERSION_MAJOR < 4
 static int rng(void *ctx, unsigned char *buf, size_t len)
@@ -128,11 +152,13 @@ static bool load(void)
     return false;
 }
 
-esp_err_t mirror_tls_get(const char **cert_pem, size_t *cert_len, const char **key_pem, size_t *key_len)
+esp_err_t tls_cert_get(const char **cert_pem, size_t *cert_len, const char **key_pem, size_t *key_len)
 {
+    lock();
     if (!s_cert && !load()) {
         esp_err_t e = make_cert();
         if (e != ESP_OK) {
+            unlock();
             return e;
         }
     }
@@ -140,13 +166,16 @@ esp_err_t mirror_tls_get(const char **cert_pem, size_t *cert_len, const char **k
     *cert_len = strlen(s_cert) + 1;
     *key_pem = s_key;
     *key_len = strlen(s_key) + 1;
+    unlock();
     return ESP_OK;
 }
 
-void mirror_tls_fingerprint(char out[96])
+void tls_cert_fingerprint(char out[96])
 {
     out[0] = 0;
+    lock();
     if (!s_cert && !load()) {
+        unlock();
         return;
     }
     mbedtls_x509_crt crt;
@@ -166,14 +195,18 @@ void mirror_tls_fingerprint(char out[96])
         }
     }
     mbedtls_x509_crt_free(&crt);
+    unlock();
 }
 
-esp_err_t mirror_tls_reset(void)
+esp_err_t tls_cert_reset(void)
 {
-    free(s_cert);
-    free(s_key);
+    lock();
+    /* Not freed: a server started with these texts keeps pointers into them until it stops
+     * (esp_https_server parses them for every new connection). A reset is rare and by hand;
+     * the two buffers are 2.4 KB. */
     s_cert = s_key = NULL;
     cfg_erase("tls_cert");
     cfg_erase("tls_key");
+    unlock();
     return ESP_OK;
 }

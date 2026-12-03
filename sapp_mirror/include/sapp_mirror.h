@@ -3,7 +3,7 @@
  *
  * An HTTPS page (default port 8443) behind the app password (HTTP Basic, like the other
  * Sentinel web pages), with this Tab5's self-signed certificate (the one the app's other pages
- * use: settings tls_cert / tls_key). The page asks for a frame; the Tab5 copies the frame the
+ * use, from sapp_tls). The page asks for a frame; the Tab5 copies the frame the
  * panel shows, answers "no change" when it is the same as the page's last one, and otherwise
  * encodes it as JPEG with the P4's encoder. A click is a tap, a drag is a drag, the wheel
  * scrolls, and keys typed on the page reach the app as if typed on the A164 keyboard.
@@ -36,8 +36,12 @@ void mirror_init(void);
 esp_err_t mirror_set_on(bool on);
 bool mirror_is_on(void);
 
-/* Forget the certificate (it is shared with the app's other HTTPS pages) and make a new one. */
+/* Forget the certificate and make a new one (sapp_tls: the app's other HTTPS servers share it
+ * and serve the new one once they restart). */
 esp_err_t mirror_new_cert(void);
+/* Restart the server if it runs, to serve the certificate the app has just made anew
+ * (tls_cert_reset() elsewhere in the app). */
+esp_err_t mirror_reload_cert(void);
 
 typedef struct {
     bool on;

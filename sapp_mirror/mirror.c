@@ -37,7 +37,7 @@
 #include "sapp_settings.h"
 #include "sapp_mirror.h"
 #include "mirror_core.h"
-#include "mirror_tls.h"
+#include "sapp_tls.h"
 
 static const char *TAG = "mirror";
 
@@ -404,7 +404,7 @@ static esp_err_t start_locked(void)
     const char *cert = NULL, *key = NULL;
     size_t cl = 0, kl = 0;
     s_st.error[0] = 0;
-    esp_err_t e = mirror_tls_get(&cert, &cl, &key, &kl);
+    esp_err_t e = tls_cert_get(&cert, &cl, &key, &kl);
     if (e != ESP_OK) {
         snprintf(s_st.error, sizeof(s_st.error), "no certificate: %s", esp_err_to_name(e));
         return e;
@@ -482,7 +482,7 @@ static esp_err_t restart(bool new_cert)
     bool was_on = s_srv != NULL;
     stop_locked();                          /* the server holds pointers into the PEM texts */
     if (new_cert) {
-        mirror_tls_reset();
+        tls_cert_reset();
     }
     esp_err_t e = ESP_OK;
     if (was_on) {
@@ -490,7 +490,7 @@ static esp_err_t restart(bool new_cert)
     } else if (new_cert) {
         const char *c, *k;
         size_t cl, kl;
-        e = mirror_tls_get(&c, &cl, &k, &kl);   /* make it now: the fingerprint is then known */
+        e = tls_cert_get(&c, &cl, &k, &kl);   /* make it now: the fingerprint is then known */
     }
     xSemaphoreGive(s_ctl);
     return e;
@@ -499,6 +499,11 @@ static esp_err_t restart(bool new_cert)
 esp_err_t mirror_new_cert(void)
 {
     return restart(true);
+}
+
+esp_err_t mirror_reload_cert(void)
+{
+    return restart(false);
 }
 
 void mirror_status(mirror_status_t *out)
@@ -533,7 +538,7 @@ void mirror_url(char *out, size_t cap)
 
 void mirror_fingerprint(char out[96])
 {
-    mirror_tls_fingerprint(out);
+    tls_cert_fingerprint(out);
 }
 
 /* ---- console ---- */

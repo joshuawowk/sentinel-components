@@ -12,6 +12,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, network console, mDNS |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
 | `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
+| `sapp_tls/` | The Tab5's self-signed TLS certificate, shared by an app's HTTPS servers |
 | `sapp_mirror/` | Screen mirror: the app's screen in a browser over HTTPS, with touch and keys from the browser |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
@@ -65,8 +66,8 @@ can take the same place with `usbhid_set_sink()`.
 
 `sapp_mirror` shows the app's screen in a browser and takes touch and keys from it: remote help,
 demos, pictures for the user guide. One HTTPS page (port 8443 by default) behind the app password
-(HTTP Basic, any user name), with the Tab5's self-signed certificate (the same settings,
-`tls_cert` / `tls_key`, as Sentinel Files' web file manager, so an app shows one certificate).
+(HTTP Basic, any user name), with the Tab5's self-signed certificate from `sapp_tls` (shared with the app's other HTTPS
+servers, such as Sentinel Files' web file manager, so an app shows one certificate).
 
 - **Off by default.** `mirror_set_on(true)` (setting `mirror`, console `mirror on`) starts it.
   `mirror_panel_create()` puts "Screen mirror" with a switch, the address and the fingerprint on
