@@ -82,3 +82,7 @@ add_test(NAME test_c5_modes COMMAND test_c5_modes)
 add_executable(test_cc1101 test_cc1101.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_cc1101.c)
 target_include_directories(test_cc1101 PRIVATE ${SRP})
 add_test(NAME test_cc1101 COMMAND test_cc1101)
+
+add_executable(test_nrf24 test_nrf24.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_nrf24.c)
+target_include_directories(test_nrf24 PRIVATE ${SRP})
+add_test(NAME test_nrf24 COMMAND test_nrf24)

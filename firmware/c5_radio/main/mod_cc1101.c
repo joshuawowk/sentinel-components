@@ -68,6 +68,7 @@ static const char *TAG = "cc1101";
 static spi_device_handle_t s_dev;
 static SemaphoreHandle_t s_spi;         /* the chip, between this task and the handlers */
 static uint8_t s_part, s_ver;
+static bool s_found;                    /* the probe found the chip */
 
 /* ---------- SPI ---------- */
 
@@ -893,7 +894,14 @@ static bool probe(void)
     bool ok = s_part == 0x00 && (s_ver == 0x14 || s_ver == 0x04 || s_ver == 0x17);
     ESP_LOGI(TAG, "probe on CS %d: partnum 0x%02x version 0x%02x: %s", PIN_CS, s_part, s_ver,
              ok ? "CC1101" : "absent");
+    s_found = ok;
     return ok;
+}
+
+/* For the nRF24 module (mod_nrf24.c), which shares this chip select: true when the probe found the CC1101. */
+bool c5r_cc1101_found(void)
+{
+    return s_found;
 }
 
 static void init(svc_t *s)
