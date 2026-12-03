@@ -85,6 +85,29 @@ static void test_edges_past(void)
     CHECK(kbd_nav_cost(&row, &end, KBD_LEFT) == -1);
 }
 
+/* The launcher's Home tiles (2026-12-03): a ≡ button in each tile's top-right corner. Up from
+ * the bottom tile went to its own button. */
+static void test_nested(void)
+{
+    kbd_rect_t mj = R(412, 123, 264, 212), mj_btn = R(604, 139, 56, 56);
+    kbd_rect_t mm = R(412, 355, 264, 212), mm_btn = R(604, 371, 56, 56);
+    kbd_rect_t c[] = {mj, mj_btn, mm, mm_btn};
+    CHECK(best(mm, c, 4, KBD_UP) == 0);             /* the tile above */
+    CHECK(best(mm, c, 4, KBD_RIGHT) == 3);          /* its own button */
+    CHECK(best(mm_btn, c, 4, KBD_LEFT) == 2);       /* back to its tile */
+    CHECK(best(mj_btn, c, 4, KBD_DOWN) == 2);       /* the tile below, not its own tile */
+    CHECK(best(mj, c, 4, KBD_DOWN) == 2);
+    CHECK(kbd_nav_cost(&mm, &mm_btn, KBD_UP) == -1);
+    /* The sidebar's Home button, level with the top row: not above it. */
+    kbd_rect_t home = R(8, 96, 80, 84), add_app = R(345, 591, 168, 56);
+    CHECK(kbd_nav_cost(&mj, &home, KBD_UP) == -1);
+    CHECK(kbd_nav_cost(&mj, &home, KBD_LEFT) >= 0);
+    /* Right from the Add app button (under the tiles): the tile above-right is not to its right. */
+    CHECK(kbd_nav_cost(&add_app, &mm, KBD_RIGHT) == -1);
+    CHECK(kbd_nav_cost(&add_app, &mm, KBD_UP) >= 0);
+    CHECK(kbd_nav_cost(&mm_btn, &mm, KBD_DOWN) == -1);
+}
+
 /* A grid: in line beats diagonal, near beats far. */
 static void test_grid(void)
 {
@@ -143,6 +166,7 @@ int main(void)
     test_wide_controls_in_line();
     test_tie_centred();
     test_edges_past();
+    test_nested();
     test_grid();
     test_nothing_in_line();
     test_btnm_edge();
