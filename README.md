@@ -165,8 +165,15 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   of `test_apps/build_all/sdkconfig.defaults` to its settings: the library's own ports stay off,
   `flash_port.c` is the port.
 - ESP32 Flasher is the first app; its `tests/device/test_flasher.sh` is the device test. On
-  2026-12-03 it detected an ESP32 (rev 3.1, 4 MB flash) behind a CP2102 on a Tab5, backed up its
-  4 MB, wrote a `hello_world` build folder with the MD5 check, and showed the board's output.
+  2026-12-03, with an ESP32 (rev 3.1, 4 MB flash) behind a CP2102 on a Tab5, it detected the chip,
+  backed up its 4 MB, wrote a `hello_world` build folder with the MD5 check and showed the board's
+  output; on this component it wrote the 4 MB backup back as a merged image in 61 s, checked.
+- A compressed block waits as long as what it writes takes (40 s per MB, at least 3 s, as esptool
+  allows): one 1 KB block of a blank area can stand for a megabyte of flash, and the library's own
+  1 s per block made large merged images fail.
+- `usbser_close()` closes from a task on the CDC-ACM driver's core, below its priority: closing
+  from the other core could release the interface before the driver took back its flushed receive
+  transfer, and the driver aborts the program then. Don't close from the rx callback.
 - The rules (image kinds, `flasher_args.json`, reset sequences per adapter, baud steps, progress,
   MD5, deflate) are plain C with host tests in `tests/host/espflash`.
 - The launcher's companion-radio firmware manager and the field probes are meant to share it.
