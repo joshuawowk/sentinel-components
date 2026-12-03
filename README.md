@@ -12,6 +12,8 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, network console, mDNS |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
 | `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
+| `sapp_tls/` | The Tab5's self-signed TLS certificate, shared by an app's HTTPS servers |
+| `sapp_mirror/` | Screen mirror: the app's screen in a browser over HTTPS, with touch and keys from the browser |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
 
@@ -71,6 +73,35 @@ can take the same place with `usbhid_set_sink()`.
   (`hscan`, `hopen`, `hpass`, `hrep`, `hleds`; see its `main.c`). The Macro deck's
   `tests/device/test_bluetooth.py` drives both. An ESP32 host needs
   `CONFIG_BT_GATTC_NOTIF_REG_MAX` of 6 or more: the default 5 silently drops the keyboard.
+
+## Screen mirror
+
+`sapp_mirror` shows the app's screen in a browser and takes touch and keys from it: remote help,
+demos, pictures for the user guide. One HTTPS page (port 8443 by default) behind the app password
+(HTTP Basic, any user name), with the Tab5's self-signed certificate from `sapp_tls`, which the
+app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows one certificate.
+
+- **Off by default.** `mirror_set_on(true)` (setting `mirror`, console `mirror on`) starts it.
+  `mirror_panel_create()` puts "Screen mirror" with a switch, the address and the fingerprint on
+  an app's settings page. While someone watches, the Tab5 shows "Screen shared" in a corner.
+- **Frames:** the page asks for a frame; the Tab5 hashes the frame the panel shows and answers
+  "no change" (204) when it is the page's last one, else encodes it with the P4's JPEG encoder
+  (720 x 1280, the panel's own orientation; the page turns it upright). On a Tab5 a frame of
+  Files' screen took about 0.1 s to copy and encode and came to about 80 KB at the default
+  quality 60 (`mirror quality N`, 20..95).
+- **Input:** a click is a tap as long as the press, a drag is a drag, the wheel scrolls (a short
+  drag), keys go to the app as if typed on the A164 (`gfx_kbd_remote_key()`: the keyboard then
+  counts as attached for a minute, so the focus outlines show and on-screen keyboards hide).
+  Keys typed while a request is out go together in the next one (the Tab5 serves one request at
+  a time). Input needs the header `X-Requested-With: sentinel-mirror`, so another site's page cannot send
+  it with the browser's stored password. Five wrong passwords in a minute block logins for a
+  minute.
+- An app calls `mirror_init()` after `gfx_init()` and `net_start()`, adds `sapp_mirror` and
+  `sapp_tls` to its components and the HTTPS lines of `test_apps/build_all/sdkconfig.defaults` to its settings.
+- A view that draws straight into the frame buffers (`gfx_pause()`) is mirrored too, but the
+  "Screen shared" badge is LVGL's and is not drawn over it.
+- Sentinel Files' `tests/device/test_mirror.sh` is the device test (curl, and the page in
+  headless Chromium when Playwright is there).
 
 History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
 the apps release with today) and **v6.1** (where every repo is moving; see the launcher's
