@@ -50,6 +50,7 @@ static bool s_out_release;
 static board_kbd_event_t s_rep;         /* key held down, for repeat */
 static int64_t s_rep_at;
 static lv_obj_t *s_page_focus;          /* focus on the page while a dialog is open over it */
+static lv_obj_t *s_app_focus;           /* what the app last focused with gfx_kbd_focus(), until the next sync */
 static lv_obj_t *s_prompt;              /* "turn the screen?" */
 static bool s_offered;
 static void (*s_on_turn)(int);          /* gfx_kbd_offer_rotation(); NULL: never ask */
@@ -433,15 +434,18 @@ static void sync_group(void)
     collect(scope, scope, now, &n);
     bool same = !s_dirty && scope == s_scope && n == s_ncands && !memcmp(now, s_cands, sizeof(lv_obj_t *) * (size_t)n);
     if (same) {
+        s_app_focus = NULL;
         return;
     }
     bool new_scope = scope != s_scope;
     lv_obj_t *keep = lv_group_get_focused(s_group);
-    if (new_scope && s_scope == lv_screen_active()) {
-        s_page_focus = s_focus_lost ? NULL : keep;      /* a dialog opens over the page */
+    if (new_scope && s_scope == lv_screen_active() && !s_page_focus) {
+        /* A dialog opens over the page. gfx_kbd_focus() may have recorded the page's focus
+         * already, when the app moved the focus into the dialog before this sync. */
+        s_page_focus = s_focus_lost ? NULL : keep;
     }
     lv_obj_t *back_to = NULL;
-    if (new_scope && scope == lv_screen_active()) {
+    if (scope == lv_screen_active()) {
         back_to = s_page_focus;                         /* ... and closes: back where we were */
         s_page_focus = NULL;
     }
@@ -459,8 +463,10 @@ static void sync_group(void)
             add_marker(now[i], styled_marker);
         }
     }
+    /* The focus stays where it is within the same scope, and also into a new one when the app
+     * put it there itself (gfx_kbd_focus() on the control that opened a dialog, as it closes). */
     bool kept = false;
-    for (int i = 0; i < n && keep && !new_scope && !s_focus_lost; i++) {
+    for (int i = 0; i < n && keep && (!new_scope || keep == s_app_focus) && !s_focus_lost; i++) {
         kept |= now[i] == keep;
     }
     for (int i = 0; i < n && back_to && !kept; i++) {
@@ -478,6 +484,7 @@ static void sync_group(void)
     s_ncands = n;
     s_scope = scope;
     s_dirty = false;
+    s_app_focus = NULL;
 }
 
 static kbd_rect_t rect_of(lv_obj_t *o)
@@ -1183,13 +1190,29 @@ bool gfx_kbd_present(void)
     return board_kbd_present();
 }
 
+static bool on_page(lv_obj_t *o)
+{
+    lv_obj_t *page = lv_screen_active();
+    for (; o; o = lv_obj_get_parent(o)) {
+        if (o == page) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void gfx_kbd_focus(lv_obj_t *obj)
 {
     if (!s_group || !obj) {
         return;
     }
+    s_app_focus = obj;
     if (lv_obj_get_group(obj) == s_group && lv_group_get_focused(s_group) == obj) {
         return;     /* refocusing would send FOCUSED again, and a handler that calls this would recurse */
+    }
+    lv_obj_t *cur = lv_group_get_focused(s_group);
+    if (s_scope == lv_screen_active() && !s_page_focus && cur && !s_focus_lost && on_page(cur) && !on_page(obj)) {
+        s_page_focus = cur;     /* into a dialog over the page: the way back, as sync_group() would note it */
     }
     focus(obj);
 }
