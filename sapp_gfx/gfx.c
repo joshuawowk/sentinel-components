@@ -93,7 +93,10 @@ static uint32_t tick_cb(void)
 
 /*
  * Frame statistics for the "perf" console command. One record per refresh that
- * put pixels on the panel; written on the UI task, read under gfx_lock.
+ * put pixels on the panel; written on the UI task, read under gfx_lock. The
+ * records (24 KB) are in PSRAM: internal RAM before the scheduler starts is
+ * about 70 KB, and an app whose Wi-Fi driver starts then (esp_hosted does) had
+ * none left for the idle tasks.
  */
 #define PERF_N 512
 typedef struct {
@@ -108,7 +111,7 @@ typedef struct {
     uint32_t px;                /* pixels rendered */
     int32_t scroll_y;           /* scroll position of the object being scrolled, or INT32_MIN */
 } perf_frame_t;
-static perf_frame_t s_perf[PERF_N];
+static perf_frame_t *s_perf;      /* PERF_N records, or NULL when PSRAM was short */
 static uint32_t s_perf_count;   /* frames recorded since the last reset */
 static perf_frame_t s_perf_cur;
 static uint32_t s_perf_lock_max_us, s_perf_handler_max_us;
@@ -128,8 +131,8 @@ static void perf_event_cb(lv_event_t *e)
         s_perf_cur.scroll_y = so ? lv_obj_get_scroll_y(so) : INT32_MIN;
         return;
     }
-    if (!s_perf_cur.px) {
-        return;                 /* nothing was drawn */
+    if (!s_perf_cur.px || !s_perf) {
+        return;                 /* nothing was drawn, or nowhere to keep it */
     }
     s_perf_cur.end_us = esp_timer_get_time();
     s_perf[s_perf_count % PERF_N] = s_perf_cur;
@@ -777,6 +780,7 @@ esp_err_t gfx_init(void)
     lv_display_set_flush_wait_cb(s_disp, flush_wait_cb);
     lv_display_set_flush_cb(s_disp, flush_cb);
     lv_display_add_event_cb(s_disp, plan_sync_cb, LV_EVENT_RENDER_START, NULL);
+    s_perf = heap_caps_calloc(PERF_N, sizeof(perf_frame_t), MALLOC_CAP_SPIRAM);
     lv_display_add_event_cb(s_disp, perf_event_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(s_disp, perf_event_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_set_rotation(s_disp, (lv_display_rotation_t)s_rot);
