@@ -21,3 +21,8 @@ set(SHARED ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/shared)
 add_executable(test_shared test_shared.c ${SHARED}/sn_shared.c)
 target_include_directories(test_shared PRIVATE ${SHARED})
 add_test(NAME test_shared COMMAND test_shared)
+
+set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
+add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c)
+target_include_directories(test_mirror_core PRIVATE ${MIRROR})
+add_test(NAME test_mirror_core COMMAND test_mirror_core)

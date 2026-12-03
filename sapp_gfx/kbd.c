@@ -55,6 +55,15 @@ static lv_obj_t *s_prompt;              /* "turn the screen?" */
 static bool s_offered;
 static void (*s_on_turn)(int);          /* gfx_kbd_offer_rotation(); NULL: never ask */
 static QueueHandle_t s_injected;        /* gfx_kbd_inject(): LVGL keys, delivered as they are */
+static volatile int64_t s_remote_until;  /* gfx_kbd_remote_key(): a keyboard elsewhere counts as attached until then */
+
+#define REMOTE_HOLD_US (60 * 1000000LL)
+
+/* The A164 is attached, or keys came from a remote keyboard in the last minute. */
+static bool kbd_present(void)
+{
+    return board_kbd_present() || esp_timer_get_time() < s_remote_until;
+}
 
 /* ------------------------------------------------------------ markers */
 
@@ -878,7 +887,7 @@ static bool next_press(board_kbd_event_t *ev)
         s_rep_at = now + REPEAT_DELAY;
         return true;
     }
-    if (s_rep.keycode && repeats(s_rep.keycode) && now >= s_rep_at && board_kbd_present()) {
+    if (s_rep.keycode && repeats(s_rep.keycode) && now >= s_rep_at && kbd_present()) {
         s_rep_at = now + REPEAT_EVERY;
         *ev = s_rep;
         return true;
@@ -1023,7 +1032,7 @@ static void show_onscreen_keyboards(lv_obj_t *o, bool show)
 static void tick(lv_timer_t *t)
 {
     (void)t;
-    bool present = board_kbd_present();
+    bool present = kbd_present();
     if (present != s_connected) {
         s_connected = present;
         if (!present) {
@@ -1042,7 +1051,7 @@ static void tick(lv_timer_t *t)
     }
     show_onscreen_keyboards(lv_layer_top(), false);
     show_onscreen_keyboards(lv_screen_active(), false);
-    if (!s_offered && s_on_turn) {
+    if (!s_offered && s_on_turn && board_kbd_present()) {      /* a remote keyboard is not beside the screen */
         if (gfx_rotation() == KBD_ROTATION) {
             s_offered = true;                       /* already facing it: nothing to ask */
         } else if (lv_obj_get_child_count(lv_layer_top()) == 0) {
@@ -1187,7 +1196,14 @@ static void cmd_kbd(int argc, char **argv)
 
 bool gfx_kbd_present(void)
 {
-    return board_kbd_present();
+    return kbd_present();
+}
+
+void gfx_kbd_remote_key(uint8_t usage, uint8_t modifier)
+{
+    s_remote_until = esp_timer_get_time() + REMOTE_HOLD_US;
+    board_kbd_event_t ev = {.modifier = modifier, .keycode = usage};
+    board_kbd_inject(&ev);
 }
 
 static bool on_page(lv_obj_t *o)

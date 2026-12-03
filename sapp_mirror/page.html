@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentinel screen</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 14px system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding: 6px 12px;
+           background: #1b1b1b; border-bottom: 1px solid #333; }
+  header b { color: #fff; font-weight: 600; }
+  #st { margin-left: auto; color: #9a9a9a; font-variant-numeric: tabular-nums; }
+  #st.bad { color: #ef8a80; }
+  button { background: #2c2c2c; color: #eee; border: 1px solid #484848; border-radius: 4px;
+           padding: 4px 10px; font: inherit; cursor: pointer; }
+  button:hover { background: #363636; }
+  main { flex: 1; min-height: 0; position: relative; }
+  canvas { position: absolute; inset: 0; margin: auto; max-width: calc(100% - 16px);
+           max-height: calc(100% - 16px); touch-action: none; cursor: crosshair; outline: none;
+           background: #000; }
+  canvas:focus-visible { box-shadow: 0 0 0 2px #4a90d9; }
+</style>
+</head>
+<body>
+<header>
+  <b id="app">Sentinel screen</b>
+  <label title="Keys typed here reach the Tab5 as if typed on its keyboard"><input type="checkbox" id="keys" checked> Keys go to the Tab5</label>
+  <button id="save" type="button">Save picture</button>
+  <span id="st">connecting</span>
+</header>
+<main><canvas id="c" width="1280" height="720" tabindex="0" aria-label="The Tab5's screen"></canvas></main>
+<script>
+'use strict';
+const c = document.getElementById('c'), g = c.getContext('2d');
+const st = document.getElementById('st'), keys = document.getElementById('keys');
+let hash = '', rot = -1, frames = 0, bytes = 0, quiet = 0, since = performance.now();
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function status(text, bad) {
+  st.textContent = text;
+  st.className = bad ? 'bad' : '';
+}
+
+/* The JPEG is the panel's own portrait frame; turn it upright the way the UI is turned. */
+function draw(bmp, r) {
+  const iw = bmp.width, ih = bmp.height, odd = r & 1;
+  const w = odd ? ih : iw, h = odd ? iw : ih;
+  if (c.width !== w || c.height !== h) {
+    c.width = w;
+    c.height = h;
+  }
+  const m = [[1, 0, 0, 1, 0, 0], [0, 1, -1, 0, ih, 0], [-1, 0, 0, -1, iw, ih], [0, -1, 1, 0, 0, iw]][r];
+  g.setTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+  g.drawImage(bmp, 0, 0);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  rot = r;
+}
+
+function stats() {
+  const now = performance.now(), dt = (now - since) / 1000;
+  if (dt < 1) return;
+  if (frames) {
+    status(`live, ${(frames / dt).toFixed(1)} frames/s, ${Math.round(bytes / frames / 1024)} KB a frame`);
+  } else if (quiet) {
+    status('live, no change');
+  }
+  frames = bytes = quiet = 0;
+  since = now;
+}
+
+async function loop() {
+  for (;;) {
+    try {
+      const r = await fetch('frame?h=' + hash, {cache: 'no-store'});
+      if (r.status === 401) {
+        location.reload();
+        return;
+      }
+      const app = r.headers.get('X-App');
+      if (app && document.title !== app + ' - Sentinel screen') {
+        document.title = app + ' - Sentinel screen';
+        document.getElementById('app').textContent = app;
+      }
+      if (r.status === 200) {
+        const blob = await r.blob();
+        const bmp = await createImageBitmap(blob);
+        hash = r.headers.get('X-Hash') || '';
+        draw(bmp, (+r.headers.get('X-Rot') || 0) & 3);
+        bmp.close();
+        frames++;
+        bytes += blob.size;
+      } else if (r.status === 204) {
+        hash = r.headers.get('X-Hash') || hash;
+        quiet++;
+        await sleep(150);
+      } else {
+        status(`error ${r.status}: ${(await r.text()).slice(0, 80)}`, true);
+        await sleep(2000);
+      }
+      stats();
+    } catch (e) {
+      status('no connection to the Tab5, trying again', true);
+      await sleep(2000);
+    }
+  }
+}
+
+/* Input goes out one request at a time, in order. */
+const queue = [];
+let sending = false;
+function send(line) {
+  if (queue.length > 40) queue.shift();
+  queue.push(line);
+  pump();
+}
+async function pump() {
+  if (sending) return;
+  sending = true;
+  while (queue.length) {
+    const line = queue.shift();
+    try {
+      const r = await fetch('input', {method: 'POST', body: line,
+        headers: {'X-Requested-With': 'sentinel-mirror', 'Content-Type': 'text/plain'}});
+      if (r.status === 401) {
+        location.reload();
+        return;
+      }
+    } catch (e) {
+      /* the frame loop reports the connection */
+    }
+  }
+  sending = false;
+}
+
+/* Pointer: a press that stays put is a tap of the same length; otherwise a drag. */
+function at(e) {
+  const b = c.getBoundingClientRect();
+  const x = Math.floor((e.clientX - b.left) * c.width / b.width);
+  const y = Math.floor((e.clientY - b.top) * c.height / b.height);
+  return [Math.min(Math.max(x, 0), c.width - 1), Math.min(Math.max(y, 0), c.height - 1)];
+}
+let down = null;
+c.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || rot < 0) return;
+  e.preventDefault();
+  c.focus();
+  c.setPointerCapture(e.pointerId);
+  down = {p: at(e), t: performance.now(), moved: false};
+});
+c.addEventListener('pointermove', e => {
+  if (!down) return;
+  const p = at(e);
+  if (Math.abs(p[0] - down.p[0]) + Math.abs(p[1] - down.p[1]) > 8) down.moved = true;
+});
+c.addEventListener('pointerup', e => {
+  if (!down) return;
+  const p = at(e), ms = Math.round(performance.now() - down.t);
+  if (down.moved) send(`drag ${down.p[0]} ${down.p[1]} ${p[0]} ${p[1]} ${Math.max(ms, 60)}`);
+  else send(`tap ${down.p[0]} ${down.p[1]} ${Math.max(ms, 40)}`);
+  down = null;
+});
+c.addEventListener('pointercancel', () => { down = null; });
+c.addEventListener('contextmenu', e => e.preventDefault());
+
+/* The wheel scrolls: a short vertical drag where the pointer is. */
+let wheel = 0, wheelAt = null, wheelTimer = 0;
+c.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (rot < 0) return;
+  wheel += e.deltaY * (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? c.height : 1);
+  wheelAt = at(e);
+  if (!wheelTimer) wheelTimer = setTimeout(flushWheel, 200);
+}, {passive: false});
+function flushWheel() {
+  wheelTimer = 0;
+  const [x, y] = wheelAt, lim = Math.floor(c.height / 3);
+  const d = Math.round(Math.max(-lim, Math.min(lim, wheel)));
+  wheel = 0;
+  const y1 = Math.max(0, Math.min(c.height - 1, y - d));
+  if (y1 !== y) send(`drag ${x} ${y} ${x} ${y1} 250`);
+}
+
+/* Keys, as HID keyboard usages; modifier bits Ctrl 1, Shift 2, Alt 4, Meta 8. */
+const NAMED = {Enter: 0x28, NumpadEnter: 0x28, Escape: 0x29, Backspace: 0x2A, Tab: 0x2B, Space: 0x2C,
+  Minus: 0x2D, Equal: 0x2E, BracketLeft: 0x2F, BracketRight: 0x30, Backslash: 0x31, Semicolon: 0x33,
+  Quote: 0x34, Backquote: 0x35, Comma: 0x36, Period: 0x37, Slash: 0x38, CapsLock: 0x39, Insert: 0x49,
+  Home: 0x4A, PageUp: 0x4B, Delete: 0x4C, End: 0x4D, PageDown: 0x4E, ArrowRight: 0x4F, ArrowLeft: 0x50,
+  ArrowDown: 0x51, ArrowUp: 0x52, NumpadDecimal: 0x37, IntlBackslash: 0x64};
+function usage(code) {
+  let m;
+  if ((m = /^Key([A-Z])$/.exec(code))) return 0x04 + m[1].charCodeAt(0) - 65;
+  if ((m = /^(?:Digit|Numpad)([0-9])$/.exec(code))) return m[1] === '0' ? 0x27 : 0x1E + (+m[1]) - 1;
+  if ((m = /^F([0-9]{1,2})$/.exec(code)) && +m[1] >= 1 && +m[1] <= 12) return 0x3A + (+m[1]) - 1;
+  return NAMED[code] || 0;
+}
+document.addEventListener('keydown', e => {
+  const a = document.activeElement;
+  if (!keys.checked || rot < 0 || (a && a !== c && a !== document.body)) return;
+  const u = usage(e.code);
+  if (!u) return;
+  e.preventDefault();
+  const mods = (e.ctrlKey ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
+  send(`key ${u} ${mods}`);
+});
+
+document.getElementById('save').addEventListener('click', () => {
+  if (rot < 0) return;
+  c.toBlob(b => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b);
+    a.download = 'tab5-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.png';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }, 'image/png');
+});
+
+loop();
+</script>
+</body>
+</html>
