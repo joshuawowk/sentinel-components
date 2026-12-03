@@ -7,6 +7,6 @@ idf_component_register(SRCS "main.c" "svc.c" "modes.c" "modes_table.c" ${C5R_MOD
                             "${SRP}/srp.c" "${SRP}/srp_msg.c" "${SRP}/srp_154.c" "${SRP}/srp_wifi.c"
                        INCLUDE_DIRS "." "${SRP}"
                        PRIV_REQUIRES esp_driver_uart esp_driver_usb_serial_jtag esp_timer esp_hw_support
-                                     esp_system app_update esp_app_format
+                                     esp_system app_update esp_app_format nvs_flash
                                      ieee802154 freertos
                                      esp_wifi esp_netif esp_event lwip wpa_supplicant heap)
