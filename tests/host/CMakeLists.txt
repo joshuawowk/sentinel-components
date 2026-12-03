@@ -49,3 +49,19 @@ add_executable(test_wg_handshake test_wg_handshake.c ${WG}/wireguard/wireguard.c
 target_include_directories(test_wg_handshake PRIVATE ${WG}/wireguard ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_compile_definitions(test_wg_handshake PRIVATE CONFIG_WIREGUARD_MAX_SRC_IPS=8)
 add_test(NAME test_wg_handshake COMMAND test_wg_handshake)
+
+# sapp_espflash: the plain-C parts of the flasher (image rules, flasher_args.json, reset sequences,
+# baud steps, progress, monitor filter, MD5, deflate). Its tests keep their own t.h (espflash/).
+set(EF ${CMAKE_CURRENT_LIST_DIR}/../../sapp_espflash)
+set(EF_INC ${CMAKE_CURRENT_LIST_DIR}/espflash ${EF} ${EF}/include/espflash)
+foreach(t md5 resetseq imgrules dfl)
+  add_executable(test_ef_${t} espflash/test_${t}.c ${EF}/${t}.c)
+  target_include_directories(test_ef_${t} PRIVATE ${EF_INC})
+  add_test(NAME test_ef_${t} COMMAND test_ef_${t})
+endforeach()
+add_executable(test_ef_progress espflash/test_progress.c ${EF}/progress.c ${EF}/baud.c ${EF}/resetseq.c ${EF}/monfilter.c)
+target_include_directories(test_ef_progress PRIVATE ${EF_INC})
+add_test(NAME test_ef_progress COMMAND test_ef_progress)
+add_executable(test_ef_fargs espflash/test_fargs.c ${EF}/fargs.c ${EF}/imgrules.c)
+target_include_directories(test_ef_fargs PRIVATE ${EF_INC})
+add_test(NAME test_ef_fargs COMMAND test_ef_fargs)

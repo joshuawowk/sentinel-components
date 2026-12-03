@@ -10,6 +10,8 @@
 #include "sapp_net.h"
 #include "sapp_usbhid.h"
 #include "sapp_wg.h"
+#include "sapp_usbserial.h"
+#include "espflash/flasher.h"
 #include "tc358743.h"
 #include "usb/uvc_host.h"
 
@@ -25,6 +27,8 @@ static const void *const used[] = {
     (const void *)gfx_kbd_remote_key, /* sapp_gfx: keys from elsewhere */
     (const void *)wg_init,          /* sapp_wg */
     (const void *)wg_panel_create,  /* sapp_wg: settings panel */
+    (const void *)usbser_start,     /* sapp_usbserial */
+    (const void *)fl_init,          /* sapp_espflash */
     (const void *)board_init,       /* tab5_board */
     (const void *)tc358743_probe,   /* tc358743 */
     (const void *)uvc_host_install, /* usb_host_uvc */

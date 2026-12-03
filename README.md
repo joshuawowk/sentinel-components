@@ -15,6 +15,8 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_tls/` | The Tab5's self-signed TLS certificate, shared by an app's HTTPS servers |
 | `sapp_mirror/` | Screen mirror: the app's screen in a browser over HTTPS, with touch and keys from the browser |
 | `sapp_wg/` | WireGuard VPN client: one tunnel to a lab network, without Tailscale |
+| `sapp_usbserial/` | USB serial adapters on USB-A (CDC-ACM, FTDI, CP210x, CH34x, an ESP chip's own USB port) |
+| `sapp_espflash/` | Flashing ESP chips on USB-A: detect, write with MD5 check, erase, back up, from images on the SD card |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
 
@@ -140,6 +142,34 @@ a cloud VM), without Tailscale. One peer, IPv4.
   `sapp_wg/wireguard/PROVENANCE.md`. `tests/host/test_wg_handshake.c` checks a whole handshake,
   byte for byte, against an independent implementation from the WireGuard paper
   (`tests/host/wg_vectors.py`).
+
+## USB serial and ESP flashing
+
+`sapp_usbserial` drives USB serial adapters on the Tab5's USB-A port: CDC-ACM devices (an ESP
+chip's own USB-Serial-JTAG too) and the FTDI, CP210x and CH34x chips, through Espressif's esp-usb
+host drivers. `usbser_start()` powers USB-A and installs the USB host library (or joins it, if the
+app installed it); `usbser_list()` and `usbser_changed()` follow what is plugged in;
+`usbser_open()` opens one port with its line settings and DTR/RTS, and received bytes go to a
+callback or to a 32 KB buffer read with `usbser_read()`. Serial console and ESP32 Flasher use it.
+
+`sapp_espflash` flashes ESP chips plugged into USB-A, with Espressif's esp-serial-flasher
+(Apache-2.0, from the registry) over `sapp_usbserial`: detect (chip, revision, MAC, flash size),
+write an `idf.py build` folder or a `.bin` with an MD5 check of each region, erase, read the flash
+to the SD card (a backup before a write, if asked), and show the target's output after it
+restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are read from
+`/sdcard/flasher` (`img_set_dir()` to change it).
+
+- An app calls `usbser_start()` after `board_init()`, sets its options with `fl_set_opts_fn()`
+  (baud rate, verify, reset mode; read at the start of each job), then `fl_init()`. It adds
+  `sapp_usbserial` and `sapp_espflash` to its components and the `CONFIG_SERIAL_FLASHER_*` lines
+  of `test_apps/build_all/sdkconfig.defaults` to its settings: the library's own ports stay off,
+  `flash_port.c` is the port.
+- ESP32 Flasher is the first app; its `tests/device/test_flasher.sh` is the device test. On
+  2026-12-03 it detected an ESP32 (rev 3.1, 4 MB flash) behind a CP2102 on a Tab5, backed up its
+  4 MB, wrote a `hello_world` build folder with the MD5 check, and showed the board's output.
+- The rules (image kinds, `flasher_args.json`, reset sequences per adapter, baud steps, progress,
+  MD5, deflate) are plain C with host tests in `tests/host/espflash`.
+- The launcher's companion-radio firmware manager and the field probes are meant to share it.
 
 History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
 the apps release with today) and **v6.1** (where every repo is moving; see the launcher's
