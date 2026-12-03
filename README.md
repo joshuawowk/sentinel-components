@@ -22,10 +22,13 @@ its `EXTRA_COMPONENT_DIRS` at it.
   `board_kbd_get()` itself while LVGL runs; it marks each dialog's way out with
   `gfx_kbd_mark_escape()`. Check typing into the app's text fields on a device before a release.
 
-History preserved from the original `sentinel-apps` monorepo. Built with ESP-IDF **v5.4.1**.
+History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
+the apps release with today) and **v6.1** (where every repo is moving; see the launcher's
+`docs/research/idf-6.1.md`). An app on 6.1 needs `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`: the Tab5's
+P4 is revision v1.x.
 
 CI builds every component into one Tab5 image (`test_apps/build_all`, the apps' shared settings)
-and runs the host unit tests (`tests/host`) on each pull request. Locally: `cd test_apps/build_all && idf.py build`;
+on both versions and runs the host unit tests (`tests/host`) on each pull request. Locally: `cd test_apps/build_all && idf.py build`;
 `cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-dir build/host`.
 
 ## License

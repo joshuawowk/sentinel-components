@@ -3,5 +3,10 @@ dependencies:
   # The host must match the ESP32-C6's esp_hosted slave: 2.12.16 on every Tab5 under
   # Sentinel. Same pins as sentinel-bootloader; never reflash the C6.
   espressif/esp_hosted: "2.12.13"
-  espressif/esp_wifi_remote: "1.2.2"
+  espressif/esp_wifi_remote: "1.6.5"
   espressif/mdns: "^1.8.0"
+  # USB-Ethernet (usb.h). ESP-IDF 6 moved the USB host library out of IDF into the registry.
+  espressif/usb:
+    version: "^1.0.0"
+    rules:
+      - if: "idf_version >=6.0"

@@ -33,3 +33,16 @@ jobs:
           command: >-
             pip install --quiet "idf-component-manager==2.5.2" &&
             idf.py build
+
+  build-all-idf61:
+    name: Build every component (ESP-IDF v6.1, esp32p4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_apps/build_all
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.1
+          target: esp32p4
+          path: test_apps/build_all
+          command: idf.py -B build-idf61 build
