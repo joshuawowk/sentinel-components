@@ -65,6 +65,26 @@ static void test_tie_centred(void)
     CHECK(best(pause, c, 2, KBD_RIGHT) == 1);
 }
 
+/* Left from Pause went to the narrower button under it, whose centre is a little to the
+ * left. It is below Pause, not left of it. */
+static void test_edges_past(void)
+{
+    kbd_rect_t pause = R(44, 285, 320, 122), mouse = R(44, 423, 259, 52);
+    CHECK(kbd_nav_cost(&pause, &mouse, KBD_LEFT) == -1);
+    CHECK(kbd_nav_cost(&pause, &mouse, KBD_DOWN) >= 0);
+    CHECK(kbd_nav_cost(&mouse, &pause, KBD_UP) >= 0);
+    CHECK(kbd_nav_cost(&mouse, &pause, KBD_RIGHT) == -1);
+    kbd_rect_t wide = R(0, 0, 1000, 50), inside = R(400, 100, 100, 50);
+    CHECK(kbd_nav_cost(&wide, &inside, KBD_LEFT) == -1);
+    CHECK(kbd_nav_cost(&wide, &inside, KBD_RIGHT) == -1);
+    CHECK(kbd_nav_cost(&inside, &wide, KBD_UP) >= 0);
+    /* A button at the end of a clickable row: in line, so the centres decide. */
+    kbd_rect_t row = R(0, 0, 1000, 60), end = R(880, 10, 100, 40);
+    CHECK(kbd_nav_cost(&row, &end, KBD_RIGHT) >= 0);
+    CHECK(kbd_nav_cost(&end, &row, KBD_LEFT) >= 0);
+    CHECK(kbd_nav_cost(&row, &end, KBD_LEFT) == -1);
+}
+
 /* A grid: in line beats diagonal, near beats far. */
 static void test_grid(void)
 {
@@ -122,6 +142,7 @@ int main(void)
     test_direction();
     test_wide_controls_in_line();
     test_tie_centred();
+    test_edges_past();
     test_grid();
     test_nothing_in_line();
     test_btnm_edge();

@@ -19,13 +19,28 @@ int64_t kbd_nav_cost(const kbd_rect_t *a, const kbd_rect_t *b, kbd_dir_t dir)
     int64_t dx = (int64_t)b->x1 + b->x2 - a->x1 - a->x2;
     int64_t dy = (int64_t)b->y1 + b->y2 - a->y1 - a->y2;
     int64_t fwd, cross, off;
+    bool edges;     /* both of b's edges are past a's in that direction */
     switch (dir) {
-    case KBD_RIGHT: fwd = dx; cross = gap(a->y1, a->y2, b->y1, b->y2); off = dy; break;
-    case KBD_LEFT: fwd = -dx; cross = gap(a->y1, a->y2, b->y1, b->y2); off = dy; break;
-    case KBD_DOWN: fwd = dy; cross = gap(a->x1, a->x2, b->x1, b->x2); off = dx; break;
-    default: fwd = -dy; cross = gap(a->x1, a->x2, b->x1, b->x2); off = dx; break;
+    case KBD_RIGHT:
+        edges = b->x1 > a->x1 && b->x2 > a->x2;
+        fwd = dx; cross = gap(a->y1, a->y2, b->y1, b->y2); off = dy;
+        break;
+    case KBD_LEFT:
+        edges = b->x1 < a->x1 && b->x2 < a->x2;
+        fwd = -dx; cross = gap(a->y1, a->y2, b->y1, b->y2); off = dy;
+        break;
+    case KBD_DOWN:
+        edges = b->y1 > a->y1 && b->y2 > a->y2;
+        fwd = dy; cross = gap(a->x1, a->x2, b->x1, b->x2); off = dx;
+        break;
+    default:
+        edges = b->y1 < a->y1 && b->y2 < a->y2;
+        fwd = -dy; cross = gap(a->x1, a->x2, b->x1, b->x2); off = dx;
+        break;
     }
-    if (fwd <= 0) {
+    /* In line, the centre decides (a button at the end of a row is right of the row);
+     * out of line, both edges must be past (edges implies fwd > 0). */
+    if (cross == 0 ? fwd <= 0 : !edges) {
         return -1;
     }
     fwd /= 2;

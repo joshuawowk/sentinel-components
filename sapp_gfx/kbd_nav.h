@@ -13,9 +13,12 @@ typedef struct {
 typedef enum { KBD_LEFT, KBD_RIGHT, KBD_UP, KBD_DOWN } kbd_dir_t;
 
 /* Cost of moving the focus from a to b with an arrow: lower is better, -1 when b is not in
- * that direction (its centre is not past a's centre). A control whose span overlaps a's
- * across the direction of travel counts as in line, however wide it is, so Down from a
- * small button reaches the full-width control under it before a small one further down. */
+ * that direction. b is in line when its span overlaps a's across the direction of travel,
+ * however wide it is, so Down from a small button reaches the full-width control under it
+ * before a small one further down. In line, b's centre must be past a's (a button at the
+ * end of a row is right of the row); out of line, both b's edges must be past a's (a
+ * narrower button under a wide one, its centre a little to the left, is below it, not left
+ * of it). */
 int64_t kbd_nav_cost(const kbd_rect_t *a, const kbd_rect_t *b, kbd_dir_t dir);
 
 /* True when no usable button of a button matrix lies past button sel in that direction:
