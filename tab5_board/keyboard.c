@@ -248,9 +248,9 @@ int board_kbd_scan(uint8_t *found, int max)
 }
 
 /*
- * Hand the keyboard back before restarting into a firmware: no transaction cut in
- * half, back in normal mode with its FIFO empty - as it is when powered up - so a
- * firmware that drives it (the M5MonsterC5 app sets HID or char mode) starts clean
+ * Hand the keyboard back before restarting into an app: no transaction cut in
+ * half, back in normal mode with its FIFO empty - as it is when powered up - so an
+ * app that drives it (the M5MonsterC5 app sets HID or char mode) starts clean
  * instead of inheriting keys pressed in the launcher. The EXT 5 V rail stays on,
  * as every Tab5 BSP leaves it.
  */

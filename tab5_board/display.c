@@ -6,6 +6,7 @@
 #include "driver/ledc.h"
 #include "esp_cache.h"
 #include "esp_check.h"
+#include "esp_idf_version.h"
 #include "esp_lcd_mipi_dsi.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -60,7 +61,7 @@ const char *board_panel_name(void)
 esp_err_t board_backlight(int percent)
 {
     if (!s_backlight_ready) {
-        /* Timer 1: timer 0 is what the camera clock uses in other Tab5 firmware. */
+        /* Timer 1: timer 0 is what the camera clock uses in other Tab5 apps. */
         ledc_timer_config_t t = {
             .speed_mode = LEDC_LOW_SPEED_MODE,
             .duty_resolution = LEDC_TIMER_12_BIT,
@@ -221,7 +222,11 @@ esp_err_t board_display_init(void)
         .virtual_channel = 0,
         .dpi_clk_src = MIPI_DSI_DPI_CLK_SRC_DEFAULT,
         .dpi_clock_freq_mhz = ili ? 60 : 70,
+#if ESP_IDF_VERSION_MAJOR >= 6
+        .in_color_format = LCD_COLOR_FMT_RGB565,
+#else
         .pixel_format = LCD_COLOR_PIXEL_FORMAT_RGB565,
+#endif
         .num_fbs = BOARD_FB_COUNT,
         .video_timing = {
             .h_size = BOARD_LCD_W,
@@ -233,36 +238,37 @@ esp_err_t board_display_init(void)
             .vsync_back_porch = ili ? 20 : (s_kind == BOARD_PANEL_ST7121 ? 24 : 8),
             .vsync_front_porch = ili ? 20 : (s_kind == BOARD_PANEL_ST7121 ? 200 : 220),
         },
+#if ESP_IDF_VERSION_MAJOR < 6
         .flags.use_dma2d = true,
+#endif
     };
-
     if (s_kind == BOARD_PANEL_ST7121) {
-        /* ESP-IDF 5.4.1 runs the DPI from the real divider clock: the 240 MHz F240M source
-         * over floor(240/70) = 3 is 80 MHz, not the requested 70, and - unlike IDF 5.5.3+/6.1 -
-         * it does not widen the DSI bridge's horizontal total to make up for that rounding. A
-         * line was then 802 px / 80 MHz = 10.03 us, so the panel ran ~14% fast (~65 Hz instead
-         * of the ~57 Hz the M5GFX PR #202 porches intend) and the first ST7121 unit flickered
-         * the whole screen to black irregularly (issue #78; ref sentinel-bootloader#80). The
-         * ST7123 tolerates the fast timing; the ST7121 does not. Request the exact real clock
-         * and widen the bridge HFP so the real clock gives the intended line period - the same
-         * compensation IDF 5.5.3+/6.1 apply internally. Because expected == real afterwards, a
-         * newer IDF adds no second correction. ST7123 and ILI9881C are left unchanged.
-         *   real        = 240 / floor(240 / 70)   = 80 MHz
-         *   want_htotal = round(802 * 80 / 70)     = 917 px   (hsw + hbp + hactive + hfp)
-         *   hfp        += 917 - 802                = 40 -> 155
-         * line = 917 / 80 MHz = 11.46 us -> ~57 Hz (the timing sentinel-bootloader#80
-         * verified steady on an ST7121 unit). */
+        /* ESP-IDF 5.4.x runs the DPI from the real divider clock - the 240 MHz F240M source
+         * over floor(240/70) = 3 is 80 MHz, not the requested 70 - and, unlike 6.1, does not
+         * widen the DSI bridge's horizontal total to make up for the rounding. A line was then
+         * 802 px / 80 MHz = 10.0 us, so the panel ran ~14% fast (~65 Hz) instead of the ~57 Hz
+         * the M5GFX PR #202 porches intend. The ST7123 tolerates that; the first ST7121 unit did
+         * not and the whole screen flickered to black irregularly (issue #78). Hold the intended
+         * line period at the real clock by widening the bridge HFP, the compensation 6.1 applies
+         * internally: want_htotal = round(htotal * real / want). Then request that real clock
+         * (80 MHz) outright, so expected == real on every IDF: 5.4.x already used the real 80 for
+         * the host ratio, so its registers are unchanged, and 5.5+/6.1 - which DO compensate the
+         * bridge from expected vs real - then see no gap and add nothing (left at 70 they would
+         * widen the already-widened 917 px line again, to ~50 Hz). Verified on the ST7121 unit:
+         * steady with this, flicker without. ST7123 and ILI9881C are unchanged. */
         const int src_mhz = 240;   /* MIPI_DSI_DPI_CLK_SRC_DEFAULT = PLL_F240M on the ESP32-P4 */
-        int want_mhz = dpi.dpi_clock_freq_mhz;                      /* 70 */
+        int want_mhz = dpi.dpi_clock_freq_mhz;                      /* 70, the panel's intended rate */
         int real_mhz = src_mhz / (src_mhz / want_mhz);              /* 240 / 3 = 80 */
         int htotal = dpi.video_timing.hsync_pulse_width + dpi.video_timing.hsync_back_porch +
                      dpi.video_timing.h_size + dpi.video_timing.hsync_front_porch;  /* 802 */
         int want_htotal = (htotal * real_mhz + want_mhz / 2) / want_mhz;            /* round(802*80/70) = 917 */
-        dpi.video_timing.hsync_front_porch += want_htotal - htotal;                /* 40 -> 155 */
-        dpi.dpi_clock_freq_mhz = real_mhz;                                         /* 70 -> 80 */
+        dpi.video_timing.hsync_front_porch += want_htotal - htotal;                /* 40 + 115 = 155 */
+        dpi.dpi_clock_freq_mhz = real_mhz;                         /* request the exact 80 MHz divider */
     }
-
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_dpi(bus, &dpi, &s_panel), TAG, "dpi panel");
+#if ESP_IDF_VERSION_MAJOR >= 6
+    ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_enable_dma2d(s_panel), TAG, "dpi dma2d");
+#endif
 
     uint8_t id[3] = {0};
     if (esp_lcd_panel_io_rx_param(s_dbi, 0x04, id, 3) == ESP_OK) {
@@ -438,6 +444,23 @@ void board_framebuffer_wait(void)
             break;
         }
     }
+}
+
+/* Debug aid (console `dsipat`): drive the DSI host's built-in test pattern instead of the
+ * frame buffer. The pattern is generated in the DSI host from the configured video timing, so
+ * it bypasses the frame buffers, PPA and the whole draw path: if it is steady the fault is on
+ * the frame-buffer side, if it flickers it is the DSI link, timing or panel. This is what
+ * localised issue #78 below the frame buffer. type 0 restores normal output; 1 = vertical
+ * bars, 2 = horizontal bars, 3 = BER. Harmless when unused. */
+esp_err_t board_display_test_pattern(int type)
+{
+    if (!s_panel) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (type < 0 || type > 3) {     /* 0 none, 1 vbar, 2 hbar, 3 BER - cast to the enum otherwise */
+        return ESP_ERR_INVALID_ARG;
+    }
+    return esp_lcd_dpi_panel_set_pattern(s_panel, (mipi_dsi_pattern_type_t)type);
 }
 
 /* ---------------------------------------------------------------- touch */

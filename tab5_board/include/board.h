@@ -46,7 +46,7 @@ void board_power_off(void);                 /* does not return on battery */
 /*
  * Restart by resetting the whole digital system, not just the CPUs as esp_restart()
  * does on the P4. Peripherals (SDMMC, DSI, I2S...) then start from their reset state,
- * which is what a firmware being started expects and what the C6 link needs to come
+ * which is what an app being started expects and what the C6 link needs to come
  * up reliably. The bootloader sees this as a warm reset.
  */
 void board_restart(void) __attribute__((noreturn));
@@ -94,6 +94,10 @@ void board_framebuffer_wait(void);
  * frame buffers behind the cache's back. */
 void board_framebuffer_invalidate_front(void);
 esp_err_t board_backlight(int percent);
+/* Debug: drive the DSI host test pattern (0 = off/normal, 1 = vertical bars, 2 = horizontal
+ * bars, 3 = BER) to tell a DSI/timing/panel fault from a frame-buffer one. See display.c.
+ * Returns ESP_ERR_INVALID_ARG for a type outside 0-3, ESP_ERR_INVALID_STATE with no panel. */
+esp_err_t board_display_test_pattern(int type);
 
 /* ---- touch: native (portrait) coordinates ---- */
 esp_err_t board_touch_init(void);
@@ -138,13 +142,19 @@ esp_err_t board_sd_mount(void);     /* ESP_ERR_TIMEOUT: no card; ESP_FAIL: not F
 void board_sd_unmount(void);
 bool board_sd_mounted(void);
 uint64_t board_sd_size_bytes(void);
+/* Unmount FAT but keep the card initialised, to hand it over whole (USB mass storage):
+ * its sdmmc_card_t, or NULL with no card mounted. From then on board_sd_mounted() is false
+ * and mounting is refused until restart. */
+void *board_sd_lend(void);
 
 /*
  * Buffer for bulk card I/O. The SD drivers only do multi-sector transfers into
  * DMA-capable memory; anything else (PSRAM in particular) is silently moved one
- * 512-byte sector at a time, which is roughly ten times slower. Free with free().
+ * 512-byte sector at a time, which is roughly ten times slower. Internal RAM first; PSRAM
+ * when internal RAM has no block that large any more. Free with free().
  */
 void *board_io_buffer(size_t size);
+void board_io_force_psram(bool on);     /* test hook: board_io_buffer() as if internal RAM were in pieces */
 
 /* ---- RTC (RX8130) ---- */
 bool board_rtc_get(int64_t *unix_time);

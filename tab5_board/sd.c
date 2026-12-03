@@ -9,6 +9,8 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "diskio_impl.h"
+#include "diskio_sdmmc.h"
 #include "sd_pwr_ctrl_by_on_chip_ldo.h"
 #include "sdmmc_cmd.h"
 #include "board.h"
@@ -25,12 +27,29 @@ static const char *TAG = "sd";
 static sdmmc_card_t *s_card;
 static bool s_spi;
 static sd_pwr_ctrl_handle_t s_pwr;
+static bool s_lent;             /* handed over whole (board_sd_lend): no mounting until restart */
 
-bool board_sd_mounted(void) { return s_card != NULL; }
+bool board_sd_mounted(void) { return s_card != NULL && !s_lent; }
+
+static bool s_io_psram;     /* test hook: as if internal RAM had no block left */
+
+void board_io_force_psram(bool on)
+{
+    s_io_psram = on;
+}
 
 void *board_io_buffer(size_t size)
 {
-    return heap_caps_aligned_alloc(64, size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    void *p = s_io_psram ? NULL : heap_caps_aligned_alloc(64, size, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!p) {
+        /* Internal RAM in pieces after a long run (TLS, Wi-Fi, the UI): PSRAM works too, a
+         * sector at a time for the card. Slower, but an install must not fail for this. */
+        p = heap_caps_aligned_alloc(64, size, MALLOC_CAP_SPIRAM);
+        if (p) {
+            ESP_LOGW("board", "no %u-byte DMA block in internal RAM: I/O through PSRAM, more slowly", (unsigned)size);
+        }
+    }
+    return p;
 }
 
 uint64_t board_sd_size_bytes(void)
@@ -101,6 +120,9 @@ esp_err_t board_sd_mount(void)
 
 static esp_err_t mount_locked(void)
 {
+    if (s_lent) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (s_card) {
         return ESP_OK;
     }
@@ -154,7 +176,7 @@ static esp_err_t mount_locked(void)
         }
     }
     if (err == ESP_ERR_TIMEOUT) {
-        /* A card another firmware left in SPI mode ignores SD-mode init until it
+        /* A card another app left in SPI mode ignores SD-mode init until it
          * is power cycled, and there is no switch on its supply. Talk SPI to it. */
         err = mount_spi(&mc);
         if (err == ESP_OK) {
@@ -167,7 +189,7 @@ static esp_err_t mount_locked(void)
 void board_sd_unmount(void)
 {
     sd_lock();
-    if (s_card) {
+    if (s_card && !s_lent) {
         esp_vfs_fat_sdcard_unmount(BOARD_SD_MOUNT, s_card);
         s_card = NULL;
         if (s_spi) {
@@ -176,4 +198,30 @@ void board_sd_unmount(void)
         }
     }
     xSemaphoreGive(s_sd_lock);
+}
+
+/*
+ * What esp_vfs_fat_sdcard_unmount() does, less the end: FAT leaves /sdcard and its drive
+ * number, but the card stays powered, initialised and in its bus mode (SD or SPI), for a
+ * USB host to use whole. Nothing here mounts it again: a second writer on the same FAT
+ * would corrupt it. The restart that ends the loan is the way back.
+ */
+void *board_sd_lend(void)
+{
+    sd_lock();
+    sdmmc_card_t *card = NULL;
+    if (s_card && !s_lent) {
+        BYTE pdrv = ff_diskio_get_pdrv_card(s_card);
+        if (pdrv != 0xFF) {
+            char drv[3] = {(char)('0' + pdrv), ':', 0};
+            f_mount(NULL, drv, 0);
+            ff_diskio_unregister(pdrv);
+            esp_vfs_fat_unregister_path(BOARD_SD_MOUNT);
+            s_lent = true;
+            card = s_card;
+            ESP_LOGI(TAG, "lent whole (FAT unmounted)");
+        }
+    }
+    xSemaphoreGive(s_sd_lock);
+    return card;
 }
