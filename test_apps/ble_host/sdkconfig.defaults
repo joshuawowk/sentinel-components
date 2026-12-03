@@ -65,6 +65,9 @@ CONFIG_BT_CLASSIC_ENABLED=n
 CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y
 CONFIG_BT_BLE_50_FEATURES_SUPPORTED=n
 CONFIG_BT_GATTC_ENABLE=y
+# A HID device with five input reports and a battery level needs six notification
+# registrations; the default (5) silently drops the last one (the keyboard).
+CONFIG_BT_GATTC_NOTIF_REG_MAX=16
 CONFIG_BT_BLE_SMP_ENABLE=y
 CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y
 CONFIG_BT_BLE_DYNAMIC_ENV_MEMORY=y

@@ -46,7 +46,9 @@ can take the same place with `usbhid_set_sink()`.
   opens it; it also opens by itself while nothing is bonded. The Tab5 shows a six-digit passkey
   (`blehid_status()`) that is typed on the computer: LE Secure Connections with MITM protection,
   bonded. A pairing attempt outside the window is refused and the link dropped. Bonded computers
-  reconnect without a window; `blehid_forget()` removes every bond.
+  reconnect without a window; `blehid_forget()` removes every bond. A bonded computer that starts
+  pairing again (it forgot the Tab5) loses its old bond here too (Bluedroid drops it), so open
+  the window to pair it again.
 - **Advertising** only while Bluetooth is on, nothing is connected, and the window is open or a
   computer is bonded.
 - The app shows the state and the passkey; `blehid_set_notify()` calls back on every change.
@@ -54,7 +56,9 @@ can take the same place with `usbhid_set_sink()`.
   ESP-IDF's `esp_hid` headers clash with TinyUSB's `class/hid/hid_device.h`, so `sapp_blehid`
   carries the report descriptors as bytes rather than including TinyUSB.
 - `test_apps/ble_host` is a BLE HID host for device tests: a second Tab5 plays the computer
-  (`hscan`, `hopen`, `hpass`, `hrep`, `hleds`; see its `main.c`).
+  (`hscan`, `hopen`, `hpass`, `hrep`, `hleds`; see its `main.c`). The Macro deck's
+  `tests/device/test_bluetooth.py` drives both. An ESP32 host needs
+  `CONFIG_BT_GATTC_NOTIF_REG_MAX` of 6 or more: the default 5 silently drops the keyboard.
 
 History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
 the apps release with today) and **v6.1** (where every repo is moving; see the launcher's
