@@ -11,6 +11,7 @@
 #include "board.h"
 #include "sapp_console.h"
 #include "gfx.h"
+#include "gfx_kbd.h"
 
 static const char *TAG = "gfx";
 
@@ -786,6 +787,7 @@ esp_err_t gfx_init(void)
     lv_indev_set_display(s_indev, s_disp);
 
     console_register("perf", "perf [reset|frames]: display refresh timing", cmd_perf);
+    gfx_kbd_init(s_disp);
 
     /* Not pinned: pinning the UI to core 1 made other Tab5 firmware visibly less smooth. */
     s_ui_running = xTaskCreate(ui_task, "ui", 16384, NULL, 5, NULL) == pdPASS;

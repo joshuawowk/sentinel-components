@@ -8,11 +8,19 @@ its `EXTRA_COMPONENT_DIRS` at it.
 |---|---|
 | `tab5_board/` | Tab5 board support: IO expanders, panel, touch, keyboard, SD, battery, RTC |
 | `sapp_core/` | App lifecycle, console, settings, app password, crash log, SD-card settings import |
-| `sapp_gfx/` | LVGL on the Tab5 panel; screenshot and input-injection commands |
+| `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, screenshot and input-injection commands |
 | `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, network console, mDNS |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
+
+## Rules for apps
+
+- **The Tab5 Keyboard (A164) works in every app** (Josh, 2026-12-03). sapp_gfx starts it with
+  `gfx_init()`: typing into text fields, arrows / Tab / Enter / Esc navigation, on-screen
+  keyboards hidden while it is attached (`gfx.h` has the details). An app does not read
+  `board_kbd_get()` itself while LVGL runs; it marks each dialog's way out with
+  `gfx_kbd_mark_escape()`. Check typing into the app's text fields on a device before a release.
 
 History preserved from the original `sentinel-apps` monorepo. Built with ESP-IDF **v5.4.1**.
 

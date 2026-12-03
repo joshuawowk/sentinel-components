@@ -74,6 +74,41 @@ lv_display_t *gfx_display(void);
 /* Register shot, tap, drag, touch2, hold, holddrag, touch, rot, settle and bl on the console. */
 void gfx_register_cmds(void);
 
+/*
+ * The Tab5 Keyboard (A164). gfx_init() starts it for every app; nothing else is needed for it
+ * to work. Every Sentinel app must take full keyboard input, so do not read board_kbd_get()
+ * while LVGL runs: it would take the keys from this. (While gfx_pause(true) holds, this reads
+ * nothing, so a view that owns the panel can read the keyboard itself.)
+ *
+ * With the keyboard attached, the controls of the front-most dialog (the last visible child of
+ * lv_layer_top()) or else of the screen form a focus group, outlined when a key is pressed:
+ *   - arrows move to the nearest control in that direction, Tab / Shift+Tab step through them,
+ *     Enter or Space presses the focused one, Page Up / Down scroll, a letter or digit jumps
+ *     to the next control whose label starts with it;
+ *   - Esc presses the control marked with gfx_kbd_mark_escape() (a dialog's Cancel, a page's
+ *     Back);
+ *   - a text field takes the keys (held keys repeat); on a one-line field Enter is its
+ *     on-screen keyboard's Ready (LV_EVENT_READY, to the lv_keyboard bound to it, else to the
+ *     field) and Esc its Cancel; a dialog opens with its first text field focused;
+ *   - on-screen keyboards (lv_keyboard) are hidden while the keyboard is attached.
+ * A control is a text field, a slider, or a clickable object with a CLICKED, SHORT_CLICKED or
+ * PRESSED handler. The calls below refine this; all of them on the UI task or with gfx_lock
+ * held, except gfx_kbd_inject().
+ */
+void gfx_kbd_mark_escape(lv_obj_t *obj);
+/* Any key presses `obj` (LV_EVENT_PRESSED) and is used up, e.g. to stop a countdown. */
+void gfx_kbd_mark_any_key(lv_obj_t *obj);
+/* Give `obj` the keyboard focus (a text field the app has just opened, say). */
+void gfx_kbd_focus(lv_obj_t *obj);
+bool gfx_kbd_present(void);
+/* Queue an LVGL key (LV_KEY_* or a character, UTF-8 bytes packed in memory order) for the
+ * focused control as if typed, bypassing the navigation above. Any task; test automation. */
+bool gfx_kbd_inject(uint32_t lv_key);
+/* Offer, once each time the keyboard is attached, to turn the screen to face it (rotation 1).
+ * on_turn(quarter_turns) runs after turning, to save the setting. Off unless called. */
+void gfx_kbd_offer_rotation(void (*on_turn)(int quarter_turns));
+lv_group_t *gfx_kbd_group(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,943 @@
+/*
+ * The Tab5 Keyboard (A164) for every app on sapp_gfx: an LVGL keypad input device fed
+ * from tab5_board's event queue, a focus group that follows the front-most dialog (or
+ * the screen), and the console command "kbd". Moved here from Sentinel Bootloader's
+ * launcher (firmware/main/kbd.c), where it started. Behaviour: the on-screen keyboard
+ * stays hidden while the physical one is attached, arrows navigate, Enter activates,
+ * Esc leaves, and, if the app asks (gfx_kbd_offer_rotation), an attached keyboard
+ * offers to turn the screen to face it. See gfx.h.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <ctype.h>
+#include <string.h>
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "lvgl_private.h"           /* event descriptor filters */
+#include "board.h"
+#include "sapp_console.h"
+#include "gfx.h"
+#include "gfx_kbd.h"
+
+#define MAX_CANDS     256     /* more than the longest list (200 SD entries) plus the page's own controls */
+#define REPEAT_DELAY  450000        /* us before a held key repeats */
+#define REPEAT_EVERY  60000
+#define KBD_ROTATION  1             /* the landscape orientation that faces the keyboard (LVGL's 90 degrees) */
+
+/* HID usage ids */
+enum {
+    K_ENTER = 0x28, K_ESC = 0x29, K_BKSP = 0x2A, K_TAB = 0x2B, K_SPACE = 0x2C, K_HOME = 0x4A,
+    K_PGUP = 0x4B, K_DEL = 0x4C, K_END = 0x4D, K_PGDN = 0x4E, K_RIGHT = 0x4F, K_LEFT = 0x50,
+    K_DOWN = 0x51, K_UP = 0x52, K_KP_ENTER = 0x58,
+};
+#define MOD_CTRL  0x11
+#define MOD_SHIFT 0x22
+#define MOD_ALT   0x44
+
+static lv_indev_t *s_indev;
+static lv_group_t *s_group;
+static lv_style_t s_focus_style;
+static bool s_ring_hidden;          /* the screen was touched since the last key */
+static lv_obj_t *s_scope;               /* what the group covers */
+static lv_obj_t *s_cands[MAX_CANDS];    /* the group's members, compared by address only */
+static int s_ncands;
+static bool s_dirty = true;
+static bool s_connected;                /* as the UI last saw it */
+static uint32_t s_out_key;              /* LVGL key being delivered (press, then release) */
+static bool s_out_release;
+static board_kbd_event_t s_rep;         /* key held down, for repeat */
+static int64_t s_rep_at;
+static lv_obj_t *s_page_focus;          /* focus on the page while a dialog is open over it */
+static lv_obj_t *s_prompt;              /* "turn the screen?" */
+static bool s_offered;
+static void (*s_on_turn)(int);          /* gfx_kbd_offer_rotation(); NULL: never ask */
+static QueueHandle_t s_injected;        /* gfx_kbd_inject(): LVGL keys, delivered as they are */
+
+/* ------------------------------------------------------------ markers */
+
+/* An event descriptor marks an object without claiming its user data or a flag. */
+static void escape_marker(lv_event_t *e) { (void)e; }
+static void anykey_marker(lv_event_t *e) { (void)e; }
+static void styled_marker(lv_event_t *e) { (void)e; }
+static void hidden_marker(lv_event_t *e) { (void)e; }
+
+/* LVGL moves the focus on by itself when the focused control is deleted (a page
+ * rebuilt, a list reloaded); the next sync puts it on the default instead. */
+static bool s_focus_lost;
+static void focus_watch(lv_event_t *e)
+{
+    if (s_group && lv_event_get_target(e) == lv_group_get_focused(s_group)) {
+        s_focus_lost = true;
+    }
+}
+
+static bool has_marker(lv_obj_t *o, lv_event_cb_t cb)
+{
+    uint32_t n = lv_obj_get_event_count(o);
+    for (uint32_t i = 0; i < n; i++) {
+        if (lv_event_dsc_get_cb(lv_obj_get_event_dsc(o, i)) == cb) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void add_marker(lv_obj_t *o, lv_event_cb_t cb)
+{
+    if (o && !has_marker(o, cb)) {
+        lv_obj_add_event_cb(o, cb, LV_EVENT_DELETE, NULL);
+    }
+}
+
+static void on_focus(lv_group_t *g)
+{
+    add_marker(lv_group_get_focused(g), focus_watch);
+}
+
+void gfx_kbd_mark_escape(lv_obj_t *obj) { add_marker(obj, escape_marker); }
+void gfx_kbd_mark_any_key(lv_obj_t *obj) { add_marker(obj, anykey_marker); }
+
+/* ------------------------------------------------------------ focus targets */
+
+static lv_obj_t *front_scope(void)
+{
+    lv_obj_t *top = lv_layer_top();
+    for (int32_t i = (int32_t)lv_obj_get_child_count(top) - 1; i >= 0; i--) {
+        lv_obj_t *c = lv_obj_get_child(top, i);
+        if (!lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) {
+            return c;
+        }
+    }
+    return lv_screen_active();
+}
+
+static bool usable(lv_obj_t *o)
+{
+    for (lv_obj_t *p = o; p; p = lv_obj_get_parent(p)) {
+        if (lv_obj_has_flag(p, LV_OBJ_FLAG_HIDDEN) || lv_obj_has_state(p, LV_STATE_DISABLED)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A control: something that does something when pressed, or takes keys itself.
+ * (Every LVGL object is clickable by default, containers included.) */
+static bool is_control(lv_obj_t *o)
+{
+    if (lv_obj_check_type(o, &lv_textarea_class) || lv_obj_check_type(o, &lv_slider_class)) {
+        return true;
+    }
+    if (!lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE)) {
+        return false;
+    }
+    uint32_t n = lv_obj_get_event_count(o);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t f = lv_obj_get_event_dsc(o, i)->filter & 0xFF;
+        if (f == LV_EVENT_CLICKED || f == LV_EVENT_SHORT_CLICKED || f == LV_EVENT_PRESSED) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void collect(lv_obj_t *o, lv_obj_t *scope, lv_obj_t **out, int *n)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) || lv_obj_check_type(o, &lv_keyboard_class)) {
+        return;
+    }
+    if (o != scope && *n < MAX_CANDS && !lv_obj_has_state(o, LV_STATE_DISABLED) && is_control(o)) {
+        out[(*n)++] = o;
+    }
+    uint32_t c = lv_obj_get_child_count(o);
+    for (uint32_t i = 0; i < c; i++) {
+        collect(lv_obj_get_child(o, i), scope, out, n);
+    }
+}
+
+static lv_obj_t *find_marked(lv_obj_t *o, lv_event_cb_t marker)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
+        return NULL;
+    }
+    if (has_marker(o, marker)) {
+        return o;
+    }
+    for (int32_t i = (int32_t)lv_obj_get_child_count(o) - 1; i >= 0; i--) {
+        lv_obj_t *m = find_marked(lv_obj_get_child(o, i), marker);
+        if (m) {
+            return m;
+        }
+    }
+    return NULL;
+}
+
+static void focus(lv_obj_t *o)
+{
+    if (!o) {
+        return;
+    }
+    if (lv_obj_get_group(o) != s_group) {
+        lv_group_add_obj(s_group, o);
+    }
+    lv_group_focus_obj(o);
+    lv_obj_scroll_to_view_recursive(o, LV_ANIM_ON);
+}
+
+/* Where focus goes when a dialog opens or the focused control disappears: a text
+ * field, else the way out (Cancel: a confirmation is never answered by a stray
+ * Enter), else the top-left control. A dialog without a way out (an install in
+ * progress, whose one button cancels it) starts with nothing focused, unless an
+ * arrow key asks for a starting point. */
+static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked)
+{
+    for (int i = 0; i < n; i++) {
+        if (lv_obj_check_type(c[i], &lv_textarea_class)) {
+            return c[i];
+        }
+    }
+    if (scope != lv_screen_active()) {
+        lv_obj_t *esc = find_marked(scope, escape_marker);
+        if (esc && usable(esc)) {
+            return esc;
+        }
+        if (!asked) {
+            return NULL;
+        }
+    }
+    lv_obj_t *best = NULL;
+    lv_area_t bb = {0};
+    for (int i = 0; i < n; i++) {
+        lv_area_t a;
+        lv_obj_get_coords(c[i], &a);
+        if (!best || a.y1 < bb.y1 || (a.y1 == bb.y1 && a.x1 < bb.x1)) {
+            best = c[i];
+            bb = a;
+        }
+    }
+    return best;
+}
+
+/* Keep the group equal to the controls of the front-most scope. */
+static void sync_group(void)
+{
+    static lv_obj_t *now[MAX_CANDS];
+    lv_obj_t *scope = front_scope();
+    int n = 0;
+    lv_obj_update_layout(scope);
+    collect(scope, scope, now, &n);
+    bool same = !s_dirty && scope == s_scope && n == s_ncands && !memcmp(now, s_cands, sizeof(lv_obj_t *) * (size_t)n);
+    if (same) {
+        return;
+    }
+    bool new_scope = scope != s_scope;
+    lv_obj_t *keep = lv_group_get_focused(s_group);
+    if (new_scope && s_scope == lv_screen_active()) {
+        s_page_focus = s_focus_lost ? NULL : keep;      /* a dialog opens over the page */
+    }
+    lv_obj_t *back_to = NULL;
+    if (new_scope && scope == lv_screen_active()) {
+        back_to = s_page_focus;                         /* ... and closes: back where we were */
+        s_page_focus = NULL;
+    }
+    lv_group_remove_all_objs(s_group);
+    for (int i = 0; i < n; i++) {
+        lv_group_add_obj(s_group, now[i]);
+        if (!has_marker(now[i], styled_marker)) {
+            lv_obj_add_style(now[i], &s_focus_style, LV_STATE_FOCUSED);
+            /* A touch must not take the keyboard focus: LVGL scrolls a newly focused
+             * control into view, which would jerk a list just as a drag starts. A text
+             * field is the exception: the one tapped is the one typed into. */
+            if (!lv_obj_check_type(now[i], &lv_textarea_class)) {
+                lv_obj_remove_flag(now[i], LV_OBJ_FLAG_CLICK_FOCUSABLE);
+            }
+            add_marker(now[i], styled_marker);
+        }
+    }
+    bool kept = false;
+    for (int i = 0; i < n && keep && !new_scope && !s_focus_lost; i++) {
+        kept |= now[i] == keep;
+    }
+    for (int i = 0; i < n && back_to && !kept; i++) {
+        if (now[i] == back_to) {
+            keep = back_to;
+            kept = true;
+        }
+    }
+    s_focus_lost = false;
+    lv_obj_t *f = kept ? keep : default_focus(scope, now, n, false);
+    if (f) {
+        lv_group_focus_obj(f);
+    }
+    memcpy(s_cands, now, sizeof(lv_obj_t *) * (size_t)n);
+    s_ncands = n;
+    s_scope = scope;
+    s_dirty = false;
+}
+
+/* Arrow keys: the nearest control in that direction, preferring ones in line. */
+static void move(lv_dir_t dir)
+{
+    static lv_obj_t *c[MAX_CANDS];
+    lv_obj_t *scope = front_scope();
+    lv_obj_t *from = lv_group_get_focused(s_group);
+    int n = 0;
+    collect(scope, scope, c, &n);
+    if (!from) {
+        focus(default_focus(scope, c, n, true));
+        return;
+    }
+    lv_area_t a;
+    lv_obj_get_coords(from, &a);
+    lv_obj_t *best = NULL;
+    int64_t best_d = INT64_MAX;
+    for (int i = 0; i < n; i++) {
+        if (c[i] == from) {
+            continue;
+        }
+        lv_area_t b;
+        lv_obj_get_coords(c[i], &b);
+        int64_t dx = (int64_t)b.x1 + b.x2 - a.x1 - a.x2, dy = (int64_t)b.y1 + b.y2 - a.y1 - a.y2;
+        int64_t fwd = dir == LV_DIR_RIGHT ? dx : dir == LV_DIR_LEFT ? -dx : dir == LV_DIR_BOTTOM ? dy : -dy;
+        int64_t cross = (dir == LV_DIR_LEFT || dir == LV_DIR_RIGHT) ? dy : dx;
+        if (fwd <= 0) {
+            continue;
+        }
+        int64_t d = fwd * fwd + 4 * cross * cross;
+        if (d < best_d) {
+            best_d = d;
+            best = c[i];
+        }
+    }
+    focus(best);
+}
+
+static bool scrolls_vertically(lv_obj_t *o)
+{
+    return lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE) && (lv_obj_get_scroll_dir(o) & LV_DIR_VER) &&
+           lv_obj_get_scroll_top(o) + lv_obj_get_scroll_bottom(o) > 0;
+}
+
+/* The first object under `o` that has something to scroll, depth first. */
+static lv_obj_t *find_scrollable(lv_obj_t *o, int depth)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
+        return NULL;
+    }
+    if (scrolls_vertically(o)) {
+        return o;
+    }
+    uint32_t n = depth < 4 ? lv_obj_get_child_count(o) : 0;
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *s = find_scrollable(lv_obj_get_child(o, i), depth + 1);
+        if (s) {
+            return s;
+        }
+    }
+    return NULL;
+}
+
+static void page_scroll(int sign)
+{
+    /* The list the focused control is in; with the focus elsewhere (the rail, a header
+     * button) the page or dialog in front. */
+    lv_obj_t *f = lv_group_get_focused(s_group), *target = NULL;
+    for (lv_obj_t *p = f ? lv_obj_get_parent(f) : NULL; p && !target; p = lv_obj_get_parent(p)) {
+        if (scrolls_vertically(p)) {
+            target = p;
+        }
+    }
+    if (!target) {
+        target = find_scrollable(front_scope(), 0);
+    }
+    if (target) {
+        /* A positive dy moves the content down, towards the top of the page. */
+        lv_obj_scroll_by_bounded(target, 0, sign * lv_obj_get_height(target) * 4 / 5, LV_ANIM_ON);
+    }
+}
+
+/* The on-screen keyboard that types into `ta`, if there is one. */
+static lv_obj_t *bound_keyboard(lv_obj_t *ta)
+{
+    lv_obj_t *parent = lv_obj_get_parent(ta);
+    uint32_t n = parent ? lv_obj_get_child_count(parent) : 0;
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *c = lv_obj_get_child(parent, i);
+        if (lv_obj_check_type(c, &lv_keyboard_class) && lv_keyboard_get_textarea(c) == ta) {
+            return c;
+        }
+    }
+    return NULL;
+}
+
+static void escape(void)
+{
+    lv_obj_t *esc = find_marked(front_scope(), escape_marker);
+    if (esc && usable(esc)) {
+        lv_obj_send_event(esc, LV_EVENT_CLICKED, NULL);
+    }
+}
+
+/* ------------------------------------------------------------ keys */
+
+static char ascii(uint8_t code, bool shift)
+{
+    static const char plain[] = "abcdefghijklmnopqrstuvwxyz1234567890";
+    static const char shifted[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()";
+    static const char sym[] = " -=[]\\\\;'`,./";        /* 0x2C .. 0x38 */
+    static const char sym_s[] = " _+{}||:\"~<>?";
+    if (code >= 0x04 && code <= 0x27) {
+        return shift ? shifted[code - 0x04] : plain[code - 0x04];
+    }
+    if (code >= K_SPACE && code <= 0x38) {
+        return shift ? sym_s[code - K_SPACE] : sym[code - K_SPACE];
+    }
+    return 0;
+}
+
+static bool repeats(uint8_t code)
+{
+    return code == K_BKSP || code == K_DEL || (code >= K_RIGHT && code <= K_UP) || ascii(code, false);
+}
+
+/* What a control is known by: its first label that is a word, not an icon or initials. */
+static const char *known_as(lv_obj_t *o, int depth)
+{
+    if (lv_obj_check_type(o, &lv_label_class)) {
+        const char *t = lv_label_get_text(o);
+        return t && strlen(t) > 2 && isalnum((unsigned char)t[0]) ? t : NULL;
+    }
+    uint32_t n = depth < 4 ? lv_obj_get_child_count(o) : 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const char *t = known_as(lv_obj_get_child(o, i), depth + 1);
+        if (t) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+/* A letter or digit typed outside a text field: focus the next control whose name starts
+ * with it. In a long list that is quicker than the arrow keys. */
+static void jump_to(char c)
+{
+    int n = (int)lv_group_get_obj_count(s_group), start = -1;
+    lv_obj_t *f = lv_group_get_focused(s_group);
+    for (int i = 0; i < n; i++) {
+        if (lv_group_get_obj_by_index(s_group, (uint32_t)i) == f) {
+            start = i;
+        }
+    }
+    for (int k = 1; k <= n; k++) {
+        lv_obj_t *o = lv_group_get_obj_by_index(s_group, (uint32_t)((start + k + n) % n));
+        const char *t = known_as(o, 0);
+        if (t && tolower((unsigned char)t[0]) == tolower((unsigned char)c)) {
+            lv_group_focus_obj(o);
+            lv_obj_scroll_to_view_recursive(o, LV_ANIM_ON);
+            return;
+        }
+    }
+}
+
+/*
+ * The outline says where the keyboard is, so it is drawn after a key and hidden when the
+ * screen is touched: a touch does not move the keyboard focus (below), and the outline would
+ * go on marking a control the user is not using, even the rail button of another page. The
+ * focus itself stays; the next key shows it where it was.
+ */
+static void ring_show(bool show)
+{
+    if (show != s_ring_hidden) {
+        return;
+    }
+    s_ring_hidden = !show;
+    lv_style_set_outline_opa(&s_focus_style, show ? LV_OPA_COVER : LV_OPA_TRANSP);
+    lv_obj_report_style_change(&s_focus_style);
+}
+
+static void on_touch(lv_event_t *e)
+{
+    (void)e;
+    ring_show(false);
+}
+
+/*
+ * One key press. Navigation is done here; keys LVGL itself should see (text,
+ * cursor, Enter on a control, Tab) are returned to be delivered through the indev.
+ * Anything done here may delete the scope: the group is rebuilt afterwards.
+ */
+static uint32_t handle(board_kbd_event_t ev)
+{
+    lv_display_trigger_activity(NULL);          /* an app's screen policy wakes it */
+    ring_show(true);
+    lv_obj_t *scope = front_scope();
+    lv_obj_t *any = find_marked(scope, anykey_marker);
+    if (any) {
+        lv_obj_send_event(any, LV_EVENT_PRESSED, NULL);
+        s_dirty = true;
+        return 0;
+    }
+    sync_group();
+    uint8_t k = ev.keycode;
+    /* These may open, close or rebuild what is on screen. */
+    s_dirty |= k == K_ENTER || k == K_KP_ENTER || k == K_SPACE || k == K_ESC;
+    bool shift = ev.modifier & MOD_SHIFT;
+    bool chord = ev.modifier & (MOD_CTRL | MOD_ALT);
+    lv_obj_t *f = lv_group_get_focused(s_group);
+
+    if (f && lv_obj_check_type(f, &lv_textarea_class)) {
+        bool one_line = lv_textarea_get_one_line(f);
+        switch (k) {
+        case K_ENTER:
+        case K_KP_ENTER:
+            if (!one_line) {
+                return LV_KEY_ENTER;
+            }
+            /* The dialog's OK: the on-screen keyboard's Ready is what the dialog listens to. */
+            lv_obj_send_event(bound_keyboard(f) ? bound_keyboard(f) : f, LV_EVENT_READY, NULL);
+            return 0;
+        case K_ESC: {
+            lv_obj_t *kb = bound_keyboard(f);
+            if (kb) {
+                lv_obj_send_event(kb, LV_EVENT_CANCEL, NULL);
+            } else {
+                escape();
+            }
+            return 0;
+        }
+        case K_TAB: return shift ? LV_KEY_PREV : LV_KEY_NEXT;
+        case K_BKSP: return LV_KEY_BACKSPACE;
+        case K_DEL: return LV_KEY_DEL;
+        case K_LEFT: return LV_KEY_LEFT;
+        case K_RIGHT: return LV_KEY_RIGHT;
+        case K_HOME: return LV_KEY_HOME;
+        case K_END: return LV_KEY_END;
+        case K_UP:
+        case K_DOWN:
+            if (!one_line) {
+                return k == K_UP ? LV_KEY_UP : LV_KEY_DOWN;
+            }
+            move(k == K_UP ? LV_DIR_TOP : LV_DIR_BOTTOM);
+            return 0;
+        default:
+            return chord ? 0 : (uint32_t)(uint8_t)ascii(k, shift);
+        }
+    }
+
+    switch (k) {
+    case K_ENTER:
+    case K_KP_ENTER:
+    case K_SPACE:
+        return f ? LV_KEY_ENTER : 0;            /* nothing focused: an arrow picks a start */
+    case K_ESC: escape(); return 0;
+    case K_TAB: return shift ? LV_KEY_PREV : LV_KEY_NEXT;
+    case K_LEFT:
+    case K_RIGHT:
+        if (f && lv_obj_check_type(f, &lv_slider_class)) {
+            /* A twentieth of the range per press, finished like a touch drag (the
+             * page saves the value on release). */
+            int32_t min = lv_slider_get_min_value(f), max = lv_slider_get_max_value(f);
+            int32_t step = (max - min) / 20 > 0 ? (max - min) / 20 : 1;
+            lv_slider_set_value(f, lv_slider_get_value(f) + (k == K_LEFT ? -step : step), LV_ANIM_OFF);
+            lv_obj_send_event(f, LV_EVENT_VALUE_CHANGED, NULL);
+            lv_obj_send_event(f, LV_EVENT_RELEASED, NULL);
+            return 0;
+        }
+        move(k == K_LEFT ? LV_DIR_LEFT : LV_DIR_RIGHT);
+        return 0;
+    case K_UP: move(LV_DIR_TOP); return 0;
+    case K_DOWN: move(LV_DIR_BOTTOM); return 0;
+    case K_PGUP: page_scroll(1); return 0;
+    case K_PGDN: page_scroll(-1); return 0;
+    default: {
+        char c = chord ? 0 : ascii(k, shift);
+        if (isalnum((unsigned char)c)) {
+            jump_to(c);
+        }
+        return 0;
+    }
+    }
+}
+
+/* Next press from the keyboard, or a repeat of the key still held down. */
+static bool next_press(board_kbd_event_t *ev)
+{
+    int64_t now = esp_timer_get_time();
+    while (board_kbd_get(ev)) {
+        if (ev->keycode == 0) {
+            s_rep.keycode = 0;                  /* released */
+            continue;
+        }
+        s_rep = *ev;
+        s_rep_at = now + REPEAT_DELAY;
+        return true;
+    }
+    if (s_rep.keycode && repeats(s_rep.keycode) && now >= s_rep_at && board_kbd_present()) {
+        s_rep_at = now + REPEAT_EVERY;
+        *ev = s_rep;
+        return true;
+    }
+    return false;
+}
+
+static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->key = s_out_key;
+    if (s_out_release) {
+        s_out_release = false;
+        data->state = LV_INDEV_STATE_RELEASED;
+        data->continue_reading = true;          /* there may be more queued */
+        return;
+    }
+    data->state = LV_INDEV_STATE_RELEASED;
+    uint32_t lk;
+    if (s_injected && xQueueReceive(s_injected, &lk, 0) == pdTRUE) {
+        ring_show(true);
+        s_out_key = lk;
+        s_out_release = true;
+        data->key = lk;
+        data->state = LV_INDEV_STATE_PRESSED;
+        data->continue_reading = true;
+        return;
+    }
+    board_kbd_event_t ev;
+    while (next_press(&ev)) {
+        uint32_t key = handle(ev);
+        if (key) {
+            s_out_key = key;
+            s_out_release = true;
+            data->key = key;
+            data->state = LV_INDEV_STATE_PRESSED;
+            data->continue_reading = true;
+            return;
+        }
+    }
+}
+
+/* ------------------------------------------------------------ rotation */
+
+static void prompt_close(void)
+{
+    if (s_prompt) {
+        lv_obj_delete_async(s_prompt);
+        s_prompt = NULL;
+    }
+}
+
+static void on_prompt_no(lv_event_t *e)
+{
+    (void)e;
+    prompt_close();
+}
+
+static void on_prompt_yes(lv_event_t *e)
+{
+    (void)e;
+    gfx_set_rotation(KBD_ROTATION);
+    if (s_on_turn) {
+        s_on_turn(KBD_ROTATION);
+    }
+    prompt_close();
+}
+
+static lv_obj_t *prompt_button(lv_obj_t *parent, const char *text, bool accent, lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_style_pad_hor(b, 28, 0);
+    lv_obj_set_style_pad_ver(b, 14, 0);
+    lv_obj_set_style_radius(b, 10, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(accent ? 0x3B82F6 : 0x2A3340), 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0);
+    return b;
+}
+
+/* The keyboard attaches along one long edge; offer once each time it is attached to turn the
+ * screen to face it. No and Esc decline. */
+static void prompt_open(void)
+{
+    s_prompt = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_prompt);
+    lv_obj_set_size(s_prompt, GFX_W, GFX_H);
+    lv_obj_set_style_bg_color(s_prompt, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(s_prompt, LV_OPA_60, 0);
+    lv_obj_add_flag(s_prompt, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *card = lv_obj_create(s_prompt);
+    lv_obj_set_size(card, 640, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(card, lv_color_hex(0x161B22), 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(0x30363D), 0);
+    lv_obj_set_style_border_width(card, 1, 0);
+    lv_obj_set_style_radius(card, 20, 0);
+    lv_obj_set_style_pad_all(card, 32, 0);
+    lv_obj_set_style_pad_row(card, 20, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_center(card);
+    lv_obj_t *h = lv_label_create(card);
+    lv_label_set_text(h, "Keyboard connected");
+    lv_obj_set_style_text_color(h, lv_color_hex(0xE6EDF3), 0);
+    lv_obj_t *t = lv_label_create(card);
+    lv_label_set_text(t, "Turn the screen around so it faces the keyboard?");
+    lv_obj_set_style_text_color(t, lv_color_hex(0x8B949E), 0);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(t, lv_pct(100));
+    lv_obj_t *bar = lv_obj_create(card);
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_size(bar, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(bar, 16, 0);
+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    gfx_kbd_mark_escape(prompt_button(bar, "No", false, on_prompt_no));
+    prompt_button(bar, "Turn around", true, on_prompt_yes);
+}
+
+/* ------------------------------------------------------------ tick */
+
+static void show_onscreen_keyboards(lv_obj_t *o, bool show)
+{
+    if (lv_obj_check_type(o, &lv_keyboard_class)) {
+        if (!show && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+            add_marker(o, hidden_marker);
+        } else if (show && has_marker(o, hidden_marker)) {
+            lv_obj_remove_event_cb(o, hidden_marker);
+            lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    uint32_t n = lv_obj_get_child_count(o);
+    for (uint32_t i = 0; i < n; i++) {
+        show_onscreen_keyboards(lv_obj_get_child(o, i), show);
+    }
+}
+
+static void tick(lv_timer_t *t)
+{
+    (void)t;
+    bool present = board_kbd_present();
+    if (present != s_connected) {
+        s_connected = present;
+        if (!present) {
+            lv_group_remove_all_objs(s_group);      /* no focus outlines without a keyboard */
+            s_ncands = 0;
+            s_scope = NULL;
+            s_rep.keycode = 0;
+            prompt_close();
+            s_offered = false;
+            show_onscreen_keyboards(lv_layer_top(), true);
+            show_onscreen_keyboards(lv_screen_active(), true);
+        }
+    }
+    if (!present) {
+        return;
+    }
+    show_onscreen_keyboards(lv_layer_top(), false);
+    show_onscreen_keyboards(lv_screen_active(), false);
+    if (!s_offered && s_on_turn) {
+        if (gfx_rotation() == KBD_ROTATION) {
+            s_offered = true;                       /* already facing it: nothing to ask */
+        } else if (lv_obj_get_child_count(lv_layer_top()) == 0) {
+            s_offered = true;                       /* not over another dialog; asked once each time it is attached */
+            prompt_open();
+        }
+    }
+    sync_group();
+}
+
+/* ------------------------------------------------------------ console */
+
+static const char *key_name(const board_kbd_event_t *e, char *buf, size_t n)
+{
+    static const struct { uint8_t code; const char *name; } names[] = {
+        {K_ENTER, "enter"}, {K_ESC, "esc"}, {K_BKSP, "backspace"}, {K_TAB, "tab"}, {K_SPACE, "space"},
+        {K_DEL, "del"}, {K_LEFT, "left"}, {K_RIGHT, "right"}, {K_UP, "up"}, {K_DOWN, "down"},
+        {K_HOME, "home"}, {K_END, "end"}, {K_PGUP, "pgup"}, {K_PGDN, "pgdn"},
+    };
+    if (e->keycode == 0) {
+        return "release";
+    }
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (names[i].code == e->keycode) {
+            return names[i].name;
+        }
+    }
+    char c = ascii(e->keycode, e->modifier & MOD_SHIFT);
+    snprintf(buf, n, c ? "'%c'" : "?", c);
+    return buf;
+}
+
+/* The text of the first label with words in it, after any icon in front of them. */
+static const char *first_words(lv_obj_t *o, int depth)
+{
+    if (lv_obj_check_type(o, &lv_label_class)) {
+        for (const char *t = lv_label_get_text(o); t && *t; t++) {
+            if ((*t >= 'A' && *t <= 'Z') || (*t >= 'a' && *t <= 'z') || (*t >= '0' && *t <= '9')) {
+                return t;
+            }
+        }
+    }
+    for (uint32_t i = 0; depth < 3 && i < lv_obj_get_child_count(o); i++) {
+        const char *t = first_words(lv_obj_get_child(o, i), depth + 1);
+        if (t) {
+            return t;
+        }
+    }
+    return NULL;
+}
+
+/* kbd                state and the last keys received
+ * kbd scan           addresses answering on the keyboard's I2C bus
+ * kbd regs           its registers (mode, queue length; 0x30 reads FF FF when empty)
+ * kbd key <code> [m] inject a key press (HID usage id, modifier bits)
+ * kbd type "<text>"  inject the keys that type <text> */
+static void cmd_kbd(int argc, char **argv)
+{
+    if (argc > 1 && !strcmp(argv[1], "scan")) {
+        uint8_t found[16];
+        int n = board_kbd_scan(found, 16);
+        if (n < 0) {
+            console_err("keyboard bus not started");
+            return;
+        }
+        char buf[16 * 3 + 1] = "";
+        for (int i = 0; i < n; i++) {
+            snprintf(buf + strlen(buf), sizeof(buf) - strlen(buf), " %02x", found[i]);
+        }
+        console_ok("kbd bus (SDA 0, SCL 1):%s", n ? buf : " nothing answers");
+        return;
+    }
+    if (argc > 1 && !strcmp(argv[1], "regs")) {
+        uint8_t sys[4], mode[2], hid[2];
+        if (board_kbd_regs(sys, mode, hid) < 0) {
+            console_err("keyboard not present");
+            return;
+        }
+        console_ok("kbd int_cfg %02x int_status %02x events %u brightness %u mode %u rgb_mode %u hid %02x %02x", sys[0],
+                   sys[1], sys[2], sys[3], mode[0], mode[1], hid[0], hid[1]);
+        return;
+    }
+    if (argc > 2 && !strcmp(argv[1], "key")) {
+        /* kbd key <hid code> [modifier]: as if pressed and released (test automation) */
+        board_kbd_event_t ev = {.modifier = argc > 3 ? (uint8_t)strtol(argv[3], NULL, 0) : 0,
+                                .keycode = (uint8_t)strtol(argv[2], NULL, 0)};
+        board_kbd_inject(&ev);
+        console_ok("kbd key 0x%02x", ev.keycode);
+        return;
+    }
+    if (argc > 2 && !strcmp(argv[1], "type")) {
+        /* kbd type "<text>": letters, digits, space and - = [ ] ; ' ` , . / */
+        int n = 0;
+        for (const char *p = argv[2]; *p; p++) {
+            for (uint8_t code = 0x04; code <= 0x38; code++) {
+                bool shift = ascii(code, true) == *p && ascii(code, false) != *p;
+                if (ascii(code, false) == *p || shift) {
+                    board_kbd_event_t ev = {.modifier = shift ? 0x02 : 0, .keycode = code};
+                    board_kbd_inject(&ev);
+                    n++;
+                    break;
+                }
+            }
+        }
+        console_ok("kbd typed %d", n);
+        return;
+    }
+    gfx_lock();
+    lv_obj_t *f = s_group ? lv_group_get_focused(s_group) : NULL;
+    int members = s_group ? (int)lv_group_get_obj_count(s_group) : 0;
+    char what[96] = "none focused";
+    if (f) {
+        lv_area_t a;
+        lv_obj_get_coords(f, &a);
+        /* the first words inside tell which control it is */
+        const char *text = lv_obj_check_type(f, &lv_textarea_class) ? lv_textarea_get_text(f) : first_words(f, 0);
+        text = text ? text : "";
+        snprintf(what, sizeof(what), "focused %s at %d,%d %dx%d \"%.40s\"",
+                 lv_obj_check_type(f, &lv_textarea_class) ? "text field" : "control", (int)a.x1, (int)a.y1,
+                 (int)lv_area_get_width(&a), (int)lv_area_get_height(&a), text);
+    }
+    gfx_unlock();
+    board_kbd_event_t ev[8];
+    uint32_t age[8];
+    int n = board_kbd_history(ev, age, 8);
+    for (int i = 0; i < n; i++) {
+        char nb[8];
+        console_line("key %-9s code 0x%02x mod 0x%02x %u ms ago", key_name(&ev[i], nb, sizeof(nb)), ev[i].keycode,
+                     ev[i].modifier, (unsigned)age[i]);
+    }
+    console_line("focus %d controls, %s, outline %s", members, what, s_ring_hidden ? "hidden" : "shown");
+    console_ok("kbd %s firmware 0x%02x found_in_mode %u connects %u events %u",
+               board_kbd_present() ? "present" : "absent", board_kbd_version(), board_kbd_mode_found(),
+               (unsigned)board_kbd_connects(), (unsigned)board_kbd_events());
+}
+
+/* ------------------------------------------------------------ API */
+
+bool gfx_kbd_present(void)
+{
+    return board_kbd_present();
+}
+
+void gfx_kbd_focus(lv_obj_t *obj)
+{
+    if (!s_group || !obj) {
+        return;
+    }
+    if (lv_obj_get_group(obj) == s_group && lv_group_get_focused(s_group) == obj) {
+        return;     /* refocusing would send FOCUSED again, and a handler that calls this would recurse */
+    }
+    focus(obj);
+}
+
+bool gfx_kbd_inject(uint32_t lv_key)
+{
+    return s_injected && xQueueSend(s_injected, &lv_key, pdMS_TO_TICKS(50)) == pdTRUE;
+}
+
+void gfx_kbd_offer_rotation(void (*on_turn)(int quarter_turns))
+{
+    s_on_turn = on_turn;
+}
+
+lv_group_t *gfx_kbd_group(void)
+{
+    return s_group;
+}
+
+/* ------------------------------------------------------------ init */
+
+/* From gfx_init(), before the UI task starts. */
+void gfx_kbd_init(lv_display_t *disp)
+{
+    if (s_group) {
+        return;
+    }
+    /* Drawn inside the control's edge: outside it, rows and button bars that are
+     * exactly as tall as their children clip it. Light, so it shows on accent
+     * buttons too. */
+    lv_style_init(&s_focus_style);
+    lv_style_set_outline_width(&s_focus_style, 3);
+    lv_style_set_outline_pad(&s_focus_style, -3);
+    lv_style_set_outline_color(&s_focus_style, lv_color_hex(0xE6EDF3));
+    lv_style_set_outline_opa(&s_focus_style, LV_OPA_COVER);
+
+    s_injected = xQueueCreate(48, sizeof(uint32_t));
+    s_group = lv_group_create();
+    lv_group_set_focus_cb(s_group, on_focus);
+    s_indev = lv_indev_create();
+    lv_indev_set_type(s_indev, LV_INDEV_TYPE_KEYPAD);
+    lv_indev_set_read_cb(s_indev, read_cb);
+    lv_indev_set_display(s_indev, disp);
+    lv_indev_set_group(s_indev, s_group);
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i)) {
+        if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER) {
+            lv_indev_add_event_cb(i, on_touch, LV_EVENT_PRESSED, NULL);
+        }
+    }
+    lv_timer_create(tick, 100, NULL);
+    console_register("kbd", "kbd [scan | regs | key <code> [mod] | type <text>]: Tab5 Keyboard", cmd_kbd);
+    board_kbd_start();
+}
