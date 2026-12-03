@@ -18,18 +18,20 @@ int64_t kbd_nav_cost(const kbd_rect_t *a, const kbd_rect_t *b, kbd_dir_t dir)
     /* Centres, doubled to stay in integers. */
     int64_t dx = (int64_t)b->x1 + b->x2 - a->x1 - a->x2;
     int64_t dy = (int64_t)b->y1 + b->y2 - a->y1 - a->y2;
-    int64_t fwd, cross;
+    int64_t fwd, cross, off;
     switch (dir) {
-    case KBD_RIGHT: fwd = dx; cross = gap(a->y1, a->y2, b->y1, b->y2); break;
-    case KBD_LEFT: fwd = -dx; cross = gap(a->y1, a->y2, b->y1, b->y2); break;
-    case KBD_DOWN: fwd = dy; cross = gap(a->x1, a->x2, b->x1, b->x2); break;
-    default: fwd = -dy; cross = gap(a->x1, a->x2, b->x1, b->x2); break;
+    case KBD_RIGHT: fwd = dx; cross = gap(a->y1, a->y2, b->y1, b->y2); off = dy; break;
+    case KBD_LEFT: fwd = -dx; cross = gap(a->y1, a->y2, b->y1, b->y2); off = dy; break;
+    case KBD_DOWN: fwd = dy; cross = gap(a->x1, a->x2, b->x1, b->x2); off = dx; break;
+    default: fwd = -dy; cross = gap(a->x1, a->x2, b->x1, b->x2); off = dx; break;
     }
     if (fwd <= 0) {
         return -1;
     }
     fwd /= 2;
-    return fwd * fwd + 4 * cross * cross;
+    /* The offset of the centres only breaks ties: of two controls in line at the same
+     * distance, the one centred on a wins. */
+    return fwd * fwd + 4 * cross * cross + (off < 0 ? -off : off) / 2;
 }
 
 bool kbd_nav_btnm_edge(const kbd_rect_t *areas, const bool *skip, uint32_t n, uint32_t sel, kbd_dir_t dir)

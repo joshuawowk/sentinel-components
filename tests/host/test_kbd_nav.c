@@ -56,6 +56,15 @@ static void test_wide_controls_in_line(void)
     CHECK(best(c[0], c, 4, KBD_DOWN) == -1);
 }
 
+/* Right from the jiggler's Pause button: two matrices overlap its rows at the same
+ * distance; the one centred on it wins. */
+static void test_tie_centred(void)
+{
+    kbd_rect_t pause = R(44, 285, 320, 122);
+    kbd_rect_t c[] = {R(642, 158, 588, 128), R(642, 330, 588, 64)};
+    CHECK(best(pause, c, 2, KBD_RIGHT) == 1);
+}
+
 /* A grid: in line beats diagonal, near beats far. */
 static void test_grid(void)
 {
@@ -112,6 +121,7 @@ int main(void)
 {
     test_direction();
     test_wide_controls_in_line();
+    test_tie_centred();
     test_grid();
     test_nothing_in_line();
     test_btnm_edge();
