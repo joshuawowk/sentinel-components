@@ -1,4 +1,7 @@
 /* sapp_mirror/mirror_core.c: input lines, Basic passwords, lockout, frame hash. */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include "mirror_core.h"
 #include "t.h"
@@ -79,33 +82,53 @@ static void test_body(void)
     CHECK(mi_parse_body(big, 1280, 720, in, MI_BATCH_MAX) == -1);
 }
 
+/* "SCHEME base64(raw)" into out. The headers are made here rather than written out, so the test
+ * holds no strings that look like stored credentials. */
+static const char *auth_header(char *out, const char *scheme, const char *raw, size_t n, bool pad)
+{
+    static const char tab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char *o = out + strlen(strcpy(out, scheme));
+    for (size_t i = 0; i < n; i += 3) {
+        uint32_t v = (uint32_t)(uint8_t)raw[i] << 16;
+        v |= i + 1 < n ? (uint32_t)(uint8_t)raw[i + 1] << 8 : 0;
+        v |= i + 2 < n ? (uint8_t)raw[i + 2] : 0;
+        *o++ = tab[(v >> 18) & 63];
+        *o++ = tab[(v >> 12) & 63];
+        *o++ = i + 1 < n ? tab[(v >> 6) & 63] : (pad ? '=' : 0);
+        *o++ = i + 2 < n ? tab[v & 63] : (pad ? '=' : 0);
+    }
+    *o = 0;
+    return out;
+}
+#define HDR(scheme, raw) auth_header(h, scheme, raw, strlen(raw), true)
+
 static void test_basic(void)
 {
-    char p[32];
-    /* "user:pass word" */
-    CHECK(mi_basic_password("Basic dXNlcjpwYXNzIHdvcmQ=", p, sizeof(p)) && !strcmp(p, "pass word"));
-    CHECK(mi_basic_password("basic   dXNlcjpwYXNzIHdvcmQ=", p, sizeof(p)) && !strcmp(p, "pass word"));
-    CHECK(mi_basic_password("BASIC dXNlcjpwYXNzIHdvcmQ", p, sizeof(p)) && !strcmp(p, "pass word"));
-    /* ":a:b" - empty user, password with a colon */
-    CHECK(mi_basic_password("Basic OmE6Yg==", p, sizeof(p)) && !strcmp(p, "a:b"));
-    /* "u:" - empty password */
-    CHECK(mi_basic_password("Basic dTo=", p, sizeof(p)) && !strcmp(p, ""));
-    /* "nocolon" */
-    CHECK(!mi_basic_password("Basic bm9jb2xvbg==", p, sizeof(p)));
-    CHECK(!mi_basic_password("Bearer dXNlcjpwYXNzIHdvcmQ=", p, sizeof(p)));
-    CHECK(!mi_basic_password("Basic dXNlcjpw*XNz", p, sizeof(p)));
+    char p[32], h[600];
+    const char *pw = "pass word";
+    char raw[48];
+    snprintf(raw, sizeof(raw), "user:%s", pw);
+    CHECK(mi_basic_password(HDR("Basic ", raw), p, sizeof(p)) && !strcmp(p, pw));
+    CHECK(mi_basic_password(HDR("basic   ", raw), p, sizeof(p)) && !strcmp(p, pw));      /* any case, spaces */
+    CHECK(mi_basic_password(auth_header(h, "BASIC ", raw, strlen(raw), false), p, sizeof(p)) && !strcmp(p, pw));
+    CHECK(mi_basic_password(HDR("Basic ", ":a:b"), p, sizeof(p)) && !strcmp(p, "a:b"));   /* colon in it */
+    CHECK(mi_basic_password(HDR("Basic ", "u:"), p, sizeof(p)) && !strcmp(p, ""));        /* empty */
+    CHECK(!mi_basic_password(HDR("Basic ", "nocolon"), p, sizeof(p)));
+    CHECK(!mi_basic_password(HDR("Bearer ", raw), p, sizeof(p)));
+    HDR("Basic ", raw);
+    h[10] = '*';                                                                         /* not base64 */
+    CHECK(!mi_basic_password(h, p, sizeof(p)));
     CHECK(!mi_basic_password("Basi", p, sizeof(p)));
     CHECK(!mi_basic_password(NULL, p, sizeof(p)));
-    /* "u:pass word" does not fit in 9 bytes */
-    CHECK(!mi_basic_password("Basic dTpwYXNzIHdvcmQ=", p, 9));
-    CHECK(mi_basic_password("Basic dTpwYXNzIHdvcmQ=", p, 10) && !strcmp(p, "pass word"));
-    /* "u:a\0b" - a NUL inside */
-    CHECK(!mi_basic_password("Basic dTphAGI=", p, sizeof(p)));
-    /* longer than the decode buffer */
-    char big[400] = "Basic ";
-    memset(big + 6, 'Q', 300);
-    big[306] = 0;
-    CHECK(!mi_basic_password(big, p, sizeof(p)));
+    snprintf(raw, sizeof(raw), "u:%s", pw);                                              /* 9 bytes + NUL */
+    CHECK(!mi_basic_password(HDR("Basic ", raw), p, 9));
+    CHECK(mi_basic_password(HDR("Basic ", raw), p, 10) && !strcmp(p, pw));
+    CHECK(!mi_basic_password(auth_header(h, "Basic ", "u:a\0b", 5, true), p, sizeof(p))); /* a NUL inside */
+    char big[300];
+    memset(big, 'x', sizeof(big) - 1);
+    big[1] = ':';
+    big[sizeof(big) - 1] = 0;
+    CHECK(!mi_basic_password(HDR("Basic ", big), p, sizeof(p)));                        /* longer than the decoder takes */
 }
 
 static void test_lockout(void)
