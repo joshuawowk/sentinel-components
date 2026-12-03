@@ -12,7 +12,14 @@
 #include "sdkconfig.h"
 #include "modes.h"
 
+#if CONFIG_C5R_MODE_WIFI
+extern const c5r_mode_t c5r_mode_wifi;
+#endif
+
 const c5r_mode_t *const c5r_modes[] = {
+#if CONFIG_C5R_MODE_WIFI
+    &c5r_mode_wifi,
+#endif
     NULL,
 };
 
