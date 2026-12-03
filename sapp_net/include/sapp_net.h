@@ -8,6 +8,10 @@
 #include <stdint.h>
 #include "esp_err.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct {
     char ssid[33];
     int8_t rssi;
@@ -95,3 +99,7 @@ uint32_t net_tcp_kicks(void);
  * 0 = off). A connection must send "auth <password>" (the app password) first.
  */
 void netcon_start(void);
+
+#ifdef __cplusplus
+}
+#endif

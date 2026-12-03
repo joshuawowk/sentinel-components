@@ -336,6 +336,13 @@ esp_err_t board_init(void)
     ina_init();
     if (board_i2c_add(0x32, 400000, &s_rtc) != ESP_OK) {
         s_rtc = NULL;
+    } else {
+        /* Control 0 bit 6 (STOP) freezes the clock; nothing here sets it, but firmware run
+         * before this app may have. */
+        uint8_t c0 = 0;
+        if (rd(s_rtc, 0x1E, &c0, 1) == ESP_OK && (c0 & 0x40)) {
+            wr8(s_rtc, 0x1E, (uint8_t)(c0 & ~0x40));
+        }
     }
     return ESP_OK;
 }

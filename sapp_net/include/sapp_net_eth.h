@@ -17,6 +17,10 @@
 #include "esp_err.h"
 #include "usb/usb_types_ch9.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef enum {
     NET_ETH_NONE = 0,   /* no adapter */
     NET_ETH_NO_LINK,    /* adapter attached, no cable or no link partner */
@@ -42,3 +46,7 @@ int net_eth_mbps(void);
 
 /* Register the "eth" console command. */
 void net_eth_register_cmds(void);
+
+#ifdef __cplusplus
+}
+#endif

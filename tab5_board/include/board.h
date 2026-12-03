@@ -139,6 +139,14 @@ void board_kbd_release(void);               /* leave it as it powers up; called 
 /* ---- microSD ---- */
 #define BOARD_SD_MOUNT "/sdcard"
 esp_err_t board_sd_mount(void);     /* ESP_ERR_TIMEOUT: no card; ESP_FAIL: not FAT/exFAT */
+/* Files open at once on the card; 6 unless set. Takes effect at the next mount. */
+void board_sd_set_max_files(int n);
+/*
+ * True while the card is mounted over SPI. A card leaves SPI mode only on a power cycle, and
+ * a launcher that mounted it over SPI leaves it so: SD-mode init then gets no answer and the
+ * mount falls back to SPI (slower, but the same files).
+ */
+bool board_sd_is_spi(void);
 void board_sd_unmount(void);
 bool board_sd_mounted(void);
 uint64_t board_sd_size_bytes(void);
