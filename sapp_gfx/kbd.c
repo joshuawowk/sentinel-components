@@ -122,11 +122,27 @@ static bool usable(lv_obj_t *o)
     return true;
 }
 
+/* An object that reads keys itself: a text field, or one with an LV_EVENT_KEY handler (a PIN
+ * pad, say). It gets the keys a text field gets, Esc included, instead of navigation. */
+static bool takes_keys(lv_obj_t *o)
+{
+    if (lv_obj_check_type(o, &lv_textarea_class)) {
+        return true;
+    }
+    uint32_t n = lv_obj_get_event_count(o);
+    for (uint32_t i = 0; i < n; i++) {
+        if ((lv_obj_get_event_dsc(o, i)->filter & 0xFF) == LV_EVENT_KEY) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* A control: something that does something when pressed, or takes keys itself.
  * (Every LVGL object is clickable by default, containers included.) */
 static bool is_control(lv_obj_t *o)
 {
-    if (lv_obj_check_type(o, &lv_textarea_class) || lv_obj_check_type(o, &lv_slider_class)) {
+    if (lv_obj_check_type(o, &lv_slider_class) || takes_keys(o)) {
         return true;
     }
     if (!lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE)) {
@@ -147,7 +163,8 @@ static void collect(lv_obj_t *o, lv_obj_t *scope, lv_obj_t **out, int *n)
     if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) || lv_obj_check_type(o, &lv_keyboard_class)) {
         return;
     }
-    if (o != scope && *n < MAX_CANDS && !lv_obj_has_state(o, LV_STATE_DISABLED) && is_control(o)) {
+    /* The scope itself counts only when it reads keys (a full-screen PIN pad). */
+    if ((o != scope || takes_keys(o)) && *n < MAX_CANDS && !lv_obj_has_state(o, LV_STATE_DISABLED) && is_control(o)) {
         out[(*n)++] = o;
     }
     uint32_t c = lv_obj_get_child_count(o);
@@ -194,6 +211,11 @@ static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked)
 {
     for (int i = 0; i < n; i++) {
         if (lv_obj_check_type(c[i], &lv_textarea_class)) {
+            return c[i];
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (takes_keys(c[i])) {
             return c[i];
         }
     }
@@ -249,7 +271,7 @@ static void sync_group(void)
             /* A touch must not take the keyboard focus: LVGL scrolls a newly focused
              * control into view, which would jerk a list just as a drag starts. A text
              * field is the exception: the one tapped is the one typed into. */
-            if (!lv_obj_check_type(now[i], &lv_textarea_class)) {
+            if (!takes_keys(now[i])) {
                 lv_obj_remove_flag(now[i], LV_OBJ_FLAG_CLICK_FOCUSABLE);
             }
             add_marker(now[i], styled_marker);
@@ -485,6 +507,24 @@ static uint32_t handle(board_kbd_event_t ev)
     bool shift = ev.modifier & MOD_SHIFT;
     bool chord = ev.modifier & (MOD_CTRL | MOD_ALT);
     lv_obj_t *f = lv_group_get_focused(s_group);
+
+    if (f && takes_keys(f) && !lv_obj_check_type(f, &lv_textarea_class)) {
+        switch (k) {
+        case K_ENTER:
+        case K_KP_ENTER: return LV_KEY_ENTER;
+        case K_ESC: return LV_KEY_ESC;
+        case K_TAB: return shift ? LV_KEY_PREV : LV_KEY_NEXT;
+        case K_BKSP: return LV_KEY_BACKSPACE;
+        case K_DEL: return LV_KEY_DEL;
+        case K_LEFT: return LV_KEY_LEFT;
+        case K_RIGHT: return LV_KEY_RIGHT;
+        case K_UP: return LV_KEY_UP;
+        case K_DOWN: return LV_KEY_DOWN;
+        case K_HOME: return LV_KEY_HOME;
+        case K_END: return LV_KEY_END;
+        default: return chord ? 0 : (uint32_t)(uint8_t)ascii(k, shift);
+        }
+    }
 
     if (f && lv_obj_check_type(f, &lv_textarea_class)) {
         bool one_line = lv_textarea_get_one_line(f);

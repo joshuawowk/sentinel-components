@@ -91,8 +91,10 @@ void gfx_register_cmds(void);
  *     on-screen keyboard's Ready (LV_EVENT_READY, to the lv_keyboard bound to it, else to the
  *     field) and Esc its Cancel; a dialog opens with its first text field focused;
  *   - on-screen keyboards (lv_keyboard) are hidden while the keyboard is attached.
- * A control is a text field, a slider, or a clickable object with a CLICKED, SHORT_CLICKED or
- * PRESSED handler. The calls below refine this; all of them on the UI task or with gfx_lock
+ * An object with an LV_EVENT_KEY handler (a PIN pad, say) gets the keys as a text field does,
+ * Esc included, and is focused first when nothing else takes keys; it may be the dialog
+ * itself. A control is a text field, a key reader, a slider, or a clickable object with a
+ * CLICKED, SHORT_CLICKED or PRESSED handler. The calls below refine this; all of them on the UI task or with gfx_lock
  * held, except gfx_kbd_inject().
  */
 void gfx_kbd_mark_escape(lv_obj_t *obj);
