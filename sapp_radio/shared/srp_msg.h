@@ -78,6 +78,49 @@ enum {
  *   0x14 154_STATS    req: empty. reply: srp_154_stats_t, 22 bytes: u32 frames sent to the
  *                     Tab5, u32 dropped (queue full), u32 bad FCS, u32 frames sent, u32 send
  *                     failures, u8 channel, u8 receiving.
+ *
+ * Wi-Fi mode (SRP_MODE_WIFI), 0x20-0x29. Types, structs and codecs: srp_wifi.h. The C5 joins
+ * one network either with its own IP stack ("local") or as a bridge that passes Ethernet frames
+ * to the Tab5 ("bridge"). IP addresses are 4 bytes in network order.
+ *
+ *   0x20 SCAN       req: u8 bands (1 2.4 GHz, 2 5 GHz, 0 both), u8 flags (1 passive, 2 hidden
+ *                   too), u16 dwell ms per channel (0 default), u8 channel (0 all). reply: empty.
+ *                   event when done: u16 networks found, u8 status (0 done, 1 failed).
+ *   0x21 SCAN_GET   req: u16 offset, u8 max (0 as many as fit). reply: u16 total, u8 n, then n
+ *                   52-byte records: bssid[6], u8 ssid length, ssid[32], u8 channel, u8 second
+ *                   (0 none, 1 above, 2 below), i8 RSSI, u8 authmode, u8 pairwise cipher, u8
+ *                   group cipher, u8 PHY bits, u8 bandwidth, u8 caps (1 WPS, 2 FTM responder,
+ *                   4 FTM initiator, 8 DPP), char country[2], u8 BSS color, u8 centre channel.
+ *   0x22 CONNECT    req, 106 bytes: u8 flags (1 BSSID only, 2 bridge, 4 5 GHz only, 8 2.4 GHz
+ *                   only, 0x10 802.11k/v, 0x20 802.11r, 0x40 PMF required), u8 channel hint,
+ *                   bssid[6], u8 ssid length, ssid[32], u8 passphrase length (0, 8-64),
+ *                   passphrase[64]. reply: empty; progress comes as STATE events.
+ *   0x23 DISCONNECT req: empty. reply: empty.
+ *   0x24 STATE      req: empty. reply and event (on every change, roams included), 74 bytes:
+ *                   u8 state (0 idle, 1 connecting, 2 connected, 3 got IP, 4 disconnected), u8
+ *                   reason, u8 flags (1 bridge, 2 802.11k, 4 802.11v, 8 802.11r asked for, 0x10 PMF), u8
+ *                   channel, u8 second, i8 RSSI, u8 PHY bits, u8 bandwidth, u8 authmode,
+ *                   bssid[6], u8 ssid length, ssid[32], ip[4], netmask[4], gateway[4], dns[4],
+ *                   u32 ms since boot when this state began, mac[6] (the C5's station MAC).
+ *   0x25 DATA       bridge mode. req: one Ethernet II frame, 14-1514 bytes, no FCS. reply:
+ *                   empty, or SRP_ERR_BUSY when the C5 could not queue it. event: one frame
+ *                   received from the network for the Tab5.
+ *   0x26 FTM        req: bssid[6], u8 channel, u8 frames (8-64, 0 for 32), u8 burst period
+ *                   (100 ms units, 0 for 2). reply: empty. event: bssid[6], u8 status (0 ok,
+ *                   1 unsupported, 2 rejected, 3 no response, 4 failed), u8 entries, u32 raw
+ *                   RTT ns, u32 estimated RTT ns, u32 distance cm.
+ *   0x27 CSI        req: u8 on, u8 LTFs (1 legacy, 2 HT, 4 HE SU; 0 legacy), u16 rate Hz (local
+ *                   mode pings the gateway this often; 0 none). reply: empty. event per frame
+ *                   from the joined AP: u32 timestamp us, i8 RSSI, i8 noise floor, u8 channel,
+ *                   u8 second, u8 rate, u8 flags (1 first four bytes invalid), u16 length, then
+ *                   int8 imaginary/real pairs.
+ *   0x28 PING       local mode. req: target[4] (0.0.0.0 the gateway), u16 interval ms (0
+ *                   stops), u16 payload bytes, u16 count (0 until stopped), u16 timeout ms (0
+ *                   for 1000). reply: empty. event per probe: u16 seq, u8 status (0 reply,
+ *                   1 timeout, 2 send failed), u8 TTL, u32 RTT us, i8 RSSI, u8 channel.
+ *   0x29 CONFIG     req: i8 max tx dBm (2-20, 0 for the C5's cap), u8 flags (1 allow power save),
+ *                   char[2] ignored.
+ *                   reply: the same as applied, with the country code in use.
  */
 
 typedef enum {
