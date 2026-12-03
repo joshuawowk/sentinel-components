@@ -124,7 +124,10 @@ static err_t do_teardown(struct tcpip_api_call_data *call)
     }
     netif_set_down(&s_nif);
     wireguardif_shutdown(&s_nif);
+    void *dev = s_nif.state;
+    s_nif.state = NULL;                 /* esp_netif must not see the device: see do_build() */
     netif_remove(&s_nif);
+    s_nif.state = dev;
     if (s_nif.state) {
         crypto_zero(s_nif.state, sizeof(struct wireguard_device));     /* the private key */
     }
@@ -148,11 +151,21 @@ static err_t do_build(struct tcpip_api_call_data *call)
     ip4_addr_set_zero(&gw);
     struct wireguardif_init_data init = {.private_key = c->priv, .listen_port = 0, .bind_netif = bind};
     memset(&s_nif, 0, sizeof(s_nif));
-    if (!netif_add(&s_nif, &ip, &mask, &gw, &init, wireguardif_init, ip_input)) {
+    if (!netif_add(&s_nif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4, &init, wireguardif_init, ip_input)) {
         m->what = "the private key was refused";
         return ERR_IF;
     }
     s_added = true;
+    /*
+     * When an interface's IPv4 address changes, ESP-IDF's esp_netif takes netif->state for its
+     * own handle (unless PPP or a bridge is built in), but wireguardif keeps its device there:
+     * the address is set while state is out of the way, or esp_netif reads the device as its
+     * own and crashes.
+     */
+    void *dev = s_nif.state;
+    s_nif.state = NULL;
+    netif_set_addr(&s_nif, &ip, &mask, &gw);
+    s_nif.state = dev;
     netif_set_up(&s_nif);
 
     struct wireguardif_peer p;
