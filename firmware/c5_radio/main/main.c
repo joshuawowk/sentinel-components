@@ -198,7 +198,8 @@ void app_main(void)
         .unlock = pf_unlock,
         .max_baud = LINK_MAX_BAUD,
     };
-    esp_efuse_mac_get_default(pf.mac);
+    /* Not esp_efuse_mac_get_default(): on the C5 (802.15.4) it writes an 8-byte EUI-64. */
+    esp_read_mac(pf.mac, ESP_MAC_BASE);
     strncpy(pf.fw_version, esp_app_get_description()->version, sizeof(pf.fw_version) - 1);
     svc_init(&s_svc, &pf);
     s_svc.pf.caps = c5r_modes_init(&s_svc);     /* probes the SPI modules */

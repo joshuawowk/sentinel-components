@@ -113,7 +113,9 @@ class Link:
         self.ser.write(encode(0, mtype, self.seq, payload))
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            for flags, t, seq, pl in self.parser.feed(self.ser.read(4096)):
+            # Read what has arrived, or wait for one byte: read(4096) would wait out the timeout.
+            data = self.ser.read(max(1, self.ser.in_waiting))
+            for flags, t, seq, pl in self.parser.feed(data):
                 if flags & F_EVENT:
                     self.events.append((t, pl))
                 elif flags & F_REPLY and t == mtype and seq == self.seq:
