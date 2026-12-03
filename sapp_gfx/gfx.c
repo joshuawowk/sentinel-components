@@ -480,15 +480,25 @@ void gfx_set_rotation(int quarter_turns)
  */
 #define SCROLL_SETTLE_US 400000
 
-/* Between refreshes, on the UI task: internal bands while scrolling, PSRAM otherwise. */
+static volatile bool s_live;            /* gfx_live_view(): an image is redrawn every frame */
+
+void gfx_live_view(bool on)
+{
+    s_live = on;
+}
+
+/* Between refreshes, on the UI task: internal bands while scrolling or showing a live picture,
+ * PSRAM otherwise. */
 static void bands_update(void)
 {
     bool scrolling = s_indev && lv_indev_get_scroll_obj(s_indev);
     int64_t now = esp_timer_get_time();
     if (scrolling) {
         s_scroll_seen_us = now;
+    }
+    if (scrolling || s_live) {
         if (!s_bands_internal[0] && !s_scroll_tried && s_two_buffers) {
-            s_scroll_tried = true;          /* once per scroll: memory will not appear mid-gesture */
+            s_scroll_tried = true;          /* once per scroll or live view: memory will not appear mid-gesture */
             size_t n = (size_t)GFX_W * BAND_LINES_INTERNAL * 2;
             void *a = heap_caps_aligned_alloc(64, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
             void *b = a ? heap_caps_aligned_alloc(64, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA) : NULL;
