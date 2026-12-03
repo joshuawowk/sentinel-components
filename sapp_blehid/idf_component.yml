@@ -1,0 +1,6 @@
+dependencies:
+  idf: ">=5.4"
+  # The BLE controller is the on-board ESP32-C6's (esp_hosted slave 2.12.x, HCI over SDIO):
+  # the same host versions as sapp_net, so an app may use both.
+  espressif/esp_hosted: "2.12.13"
+  espressif/esp_wifi_remote: "1.6.5"

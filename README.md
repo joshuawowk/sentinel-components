@@ -11,6 +11,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, screenshot and input-injection commands |
 | `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, network console, mDNS |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
+| `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
 
@@ -29,6 +30,31 @@ its `EXTRA_COMPONENT_DIRS` at it.
   I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before
   2026-12-03 an app that did so first took controller 1 and the keyboard stayed dead with nothing
   in the log; now that app's own bus fails to open instead, and `board_kbd_start()` logs why.
+
+## Bluetooth keyboard and mouse
+
+`sapp_blehid` makes the Tab5 a Bluetooth LE keyboard, mouse and media remote through the
+ESP32-C6 (esp-hosted HCI over SDIO; the C6 does BLE 4.2, Bluedroid runs on the P4). An app that
+sends keys with `sapp_usbhid` calls `blehid_init()` after `usbhid_init()` and gets Bluetooth as
+well: while Bluetooth is on, everything sapp_usbhid sends (keys, typing, mouse, media keys, the
+jiggler) goes over Bluetooth instead of USB-C, and USB-C stays the console. Another transport
+can take the same place with `usbhid_set_sink()`.
+
+- **Off by default.** `blehid_set_on(true)` (setting `ble`, console `ble on`) starts the C6 link
+  and Bluedroid; about 2.6 s on a Tab5. The C6 link is not started before that.
+- **Pairing only in a window.** `blehid_pair(seconds)` (console `ble pair`, 120 s by default)
+  opens it; it also opens by itself while nothing is bonded. The Tab5 shows a six-digit passkey
+  (`blehid_status()`) that is typed on the computer: LE Secure Connections with MITM protection,
+  bonded. A pairing attempt outside the window is refused and the link dropped. Bonded computers
+  reconnect without a window; `blehid_forget()` removes every bond.
+- **Advertising** only while Bluetooth is on, nothing is connected, and the window is open or a
+  computer is bonded.
+- The app shows the state and the passkey; `blehid_set_notify()` calls back on every change.
+- Settings for an app: the Bluetooth block in `test_apps/build_all/sdkconfig.defaults`.
+  ESP-IDF's `esp_hid` headers clash with TinyUSB's `class/hid/hid_device.h`, so `sapp_blehid`
+  carries the report descriptors as bytes rather than including TinyUSB.
+- `test_apps/ble_host` is a BLE HID host for device tests: a second Tab5 plays the computer
+  (`hscan`, `hopen`, `hpass`, `hrep`, `hleds`; see its `main.c`).
 
 History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
 the apps release with today) and **v6.1** (where every repo is moving; see the launcher's

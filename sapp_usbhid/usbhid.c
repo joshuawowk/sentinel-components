@@ -133,6 +133,8 @@ static volatile bool s_mounted, s_suspended, s_rwake;
 static volatile uint8_t s_leds;
 static volatile uint32_t s_reports, s_dropped;
 static void (*s_led_cb)(uint8_t);
+/* Another way out (Bluetooth): while set, every report goes to it instead of USB-C. */
+static const hid_sink_t *volatile s_sink;
 
 static esp_timer_handle_t s_deadman;
 static int64_t s_deadman_end_us;
@@ -267,9 +269,20 @@ static uint8_t s_buttons;
  * a paste must survive the user switching windows. Compared as 16 bits: only equality matters. */
 static uint32_t s_release_gen;
 
-/* Wait until the endpoint can take a report; false if the device is gone. */
+/* The output's link is up: the sink's, else USB-C configured by the host. */
+static bool link_up(void)
+{
+    const hid_sink_t *k = s_sink;
+    return k ? k->ready() : s_mounted;
+}
+
+/* Wait until the endpoint can take a report; false if the device is gone. A sink paces itself. */
 static bool wait_ready(uint8_t inst)
 {
+    const hid_sink_t *k = s_sink;
+    if (k) {
+        return k->ready();
+    }
     for (int i = 0; i < 100; i++) {
         if (!s_mounted) {
             return false;
@@ -284,29 +297,55 @@ static bool wait_ready(uint8_t inst)
 
 static void wake_if_needed(void)
 {
-    if (s_suspended && s_rwake) {
+    if (!s_sink && s_suspended && s_rwake) {
         tud_remote_wakeup();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 
-static void send_kbd(void)
+/* One keyboard report (keys NULL = none held) to the sink or USB-C. */
+static void kbd_report(uint8_t mods, const uint8_t *keys)
 {
+    const hid_sink_t *k = s_sink;
     if (!wait_ready(0)) {
         s_dropped++;
         return;
     }
-    tud_hid_n_keyboard_report(0, 0, s_kbd.mods, s_kbd.keys);
+    if (k) {
+        uint8_t r[8] = {mods};
+        if (keys) {
+            memcpy(r + 2, keys, 6);
+        }
+        if (!k->send(HID_OUT_KBD, r, sizeof(r))) {
+            s_dropped++;
+            return;
+        }
+    } else {
+        tud_hid_n_keyboard_report(0, 0, mods, keys);
+    }
     s_reports++;
 }
 
-static void send_ptr(uint8_t inst, uint8_t rid, const void *data, uint16_t len)
+static void send_kbd(void)
 {
+    kbd_report(s_kbd.mods, s_kbd.keys);
+}
+
+static void send_ptr(hid_out_t what, uint8_t inst, uint8_t rid, const void *data, uint16_t len)
+{
+    const hid_sink_t *k = s_sink;
     if (!wait_ready(inst)) {
         s_dropped++;
         return;
     }
-    tud_hid_n_report(inst, rid, data, len);
+    if (k) {
+        if (!k->send(what, data, len)) {
+            s_dropped++;
+            return;
+        }
+    } else {
+        tud_hid_n_report(inst, rid, data, len);
+    }
     s_reports++;
 }
 
@@ -320,14 +359,8 @@ static void type_step(uint8_t usage, uint8_t mods)
     } else {
         keys[0] = usage;
     }
-    if (wait_ready(0)) {
-        tud_hid_n_keyboard_report(0, 0, (uint8_t)(s_kbd.mods | mods), keys);
-        s_reports++;
-    }
-    if (wait_ready(0)) {
-        tud_hid_n_keyboard_report(0, 0, s_kbd.mods, NULL);
-        s_reports++;
-    }
+    kbd_report((uint8_t)(s_kbd.mods | mods), keys);
+    kbd_report(s_kbd.mods, NULL);
 }
 
 static void type_char(char c)
@@ -341,7 +374,7 @@ static void type_char(char c)
 /* True while the typing event queued at generation `gen` should go on. */
 static bool typing_goes_on(uint16_t gen)
 {
-    return s_mounted && (uint16_t)__atomic_load_n(&s_release_gen, __ATOMIC_RELAXED) == gen;
+    return link_up() && (uint16_t)__atomic_load_n(&s_release_gen, __ATOMIC_RELAXED) == gen;
 }
 
 /*
@@ -389,9 +422,9 @@ static void nudge_send(int px)
 {
     uint32_t before = s_reports;
     uint8_t r[5] = {s_buttons, (uint8_t)(int8_t)px, 0, 0, 0};
-    send_ptr(s_inst_rel, s_rid_rel, r, sizeof(r));
+    send_ptr(HID_OUT_REL, s_inst_rel, s_rid_rel, r, sizeof(r));
     r[1] = (uint8_t)(int8_t)-px;
-    send_ptr(s_inst_rel, s_rid_rel, r, sizeof(r));
+    send_ptr(HID_OUT_REL, s_inst_rel, s_rid_rel, r, sizeof(r));
     __atomic_store_n(&s_last_nudge_ms, now_ms(), __ATOMIC_RELAXED);
     if (s_reports - before == 2) {
         __atomic_fetch_add(&s_nudges, 1, __ATOMIC_RELAXED);
@@ -404,7 +437,8 @@ static void nudge_send(int px)
 static void jiggle_tick(void)
 {
     int secs = usbdev_jiggle_s();
-    if (!secs || s_mode != USBC_HID || !s_mounted || s_suspended) {
+    const hid_sink_t *k = s_sink;
+    if (!secs || (k ? !k->ready() : (s_mode != USBC_HID || !s_mounted || s_suspended))) {
         return;
     }
     uint32_t now = now_ms(), limit = (uint32_t)secs * 1000u;
@@ -424,7 +458,7 @@ static void hid_task(void *arg)
             jiggle_tick();
             continue;
         }
-        if (!s_mounted) {
+        if (!link_up()) {
             if (ev.type == EV_TYPE || ev.type == EV_KEYS) {
                 free(ev.text);
             }
@@ -460,7 +494,7 @@ static void hid_task(void *arg)
             if (s_buttons) {
                 s_buttons = 0;
                 uint8_t r[5] = {0};
-                send_ptr(s_inst_rel, s_rid_rel, r, sizeof(r));
+                send_ptr(HID_OUT_REL, s_inst_rel, s_rid_rel, r, sizeof(r));
             }
             break;
         }
@@ -471,7 +505,7 @@ static void hid_task(void *arg)
             s_buttons = ev.a;
             uint8_t r[7] = {ev.a, (uint8_t)ev.x, (uint8_t)((uint16_t)ev.x >> 8), (uint8_t)ev.y,
                             (uint8_t)((uint16_t)ev.y >> 8), (uint8_t)ev.wheel, (uint8_t)ev.pan};
-            send_ptr(s_inst_abs, RID_ABS, r, sizeof(r));
+            send_ptr(HID_OUT_ABS, s_inst_abs, RID_ABS, r, sizeof(r));
             break;
         }
         case EV_REL: {
@@ -487,7 +521,7 @@ static void hid_task(void *arg)
                 int sy = dy > 127 ? 127 : dy < -127 ? -127 : dy;
                 uint8_t r[5] = {ev.a, (uint8_t)(int8_t)sx, (uint8_t)(int8_t)sy, (uint8_t)(first ? ev.wheel : 0),
                                 (uint8_t)(first ? ev.pan : 0)};
-                send_ptr(s_inst_rel, s_rid_rel, r, sizeof(r));
+                send_ptr(HID_OUT_REL, s_inst_rel, s_rid_rel, r, sizeof(r));
                 dx -= sx;
                 dy -= sy;
                 first = false;
@@ -497,8 +531,8 @@ static void hid_task(void *arg)
         case EV_CONSUMER: {
             wake_if_needed();
             uint16_t u = ev.u16, z = 0;
-            send_ptr(s_inst_abs, RID_CONSUMER, &u, 2);
-            send_ptr(s_inst_abs, RID_CONSUMER, &z, 2);
+            send_ptr(HID_OUT_CONSUMER, s_inst_abs, RID_CONSUMER, &u, 2);
+            send_ptr(HID_OUT_CONSUMER, s_inst_abs, RID_CONSUMER, &z, 2);
             break;
         }
         case EV_SYSTEM: {
@@ -506,8 +540,8 @@ static void hid_task(void *arg)
             if (u == 0x83) {
                 wake_if_needed();
             }
-            send_ptr(s_inst_abs, RID_SYSTEM, &u, 1);
-            send_ptr(s_inst_abs, RID_SYSTEM, &z, 1);
+            send_ptr(HID_OUT_SYSTEM, s_inst_abs, RID_SYSTEM, &u, 1);
+            send_ptr(HID_OUT_SYSTEM, s_inst_abs, RID_SYSTEM, &z, 1);
             break;
         }
         case EV_TYPE:
@@ -526,7 +560,7 @@ static void hid_task(void *arg)
             break;
         case EV_NUDGE:
             /* not input: a suspended host is left asleep, and the idle time goes on */
-            if (!s_suspended) {
+            if (s_sink || !s_suspended) {
                 nudge_send(ev.x);
             }
             continue;
@@ -636,6 +670,30 @@ bool usbhid_nudge(int px)
 void hid_set_led_callback(void (*cb)(uint8_t leds))
 {
     s_led_cb = cb;
+}
+
+void usbhid_set_sink(const hid_sink_t *sink)
+{
+    if (sink == s_sink) {
+        return;
+    }
+    s_sink = sink;
+    /* Held keys and buttons belonged to the old link: start the new one with nothing held.
+     * Queued behind anything already waiting, so it goes to the new link too. */
+    hid_release_all();
+}
+
+bool usbhid_sink_active(void)
+{
+    return s_sink != NULL;
+}
+
+void usbhid_sink_leds(uint8_t leds)
+{
+    s_leds = leds;
+    if (s_led_cb) {
+        s_led_cb(leds);
+    }
 }
 
 /* ------------------------------------------------------------ modes */
@@ -799,6 +857,7 @@ void usbdev_status(usbdev_status_t *st)
     st->leds = s_leds;
     st->reports = s_reports;
     st->dropped = s_dropped;
+    st->sink = s_sink != NULL;
     int64_t left = s_deadman_end_us ? s_deadman_end_us - esp_timer_get_time() : 0;
     st->deadman_s = left > 0 ? (int)(left / 1000000) + 1 : 0;
 }
@@ -866,9 +925,9 @@ static void cmd_usb(int argc, char **argv)
     }
     usbdev_status_t st;
     usbdev_status(&st);
-    console_ok("usb %s mounted %d suspended %d remote_wakeup %d leds 0x%02x reports %u dropped %u deadman %d",
+    console_ok("usb %s mounted %d suspended %d remote_wakeup %d leds 0x%02x reports %u dropped %u deadman %d out %s",
                st.mode == USBC_HID ? "hid" : "console", st.mounted, st.suspended, st.remote_wakeup, st.leds,
-               (unsigned)st.reports, (unsigned)st.dropped, st.deadman_s);
+               (unsigned)st.reports, (unsigned)st.dropped, st.deadman_s, st.sink ? "sink" : "usb");
 }
 
 static uint8_t buttons_by_name(const char *s)

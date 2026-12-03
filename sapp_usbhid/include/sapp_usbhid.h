@@ -60,6 +60,7 @@ typedef struct {
     uint32_t reports;       /* HID reports sent */
     uint32_t dropped;       /* events dropped (not mounted or queue full) */
     int deadman_s;          /* seconds left before reverting to console, 0 = none */
+    bool sink;              /* HID output goes to a sink (Bluetooth), not USB-C */
 } usbdev_status_t;
 
 /* Call early in app_main (after sapp_init): the start-up grace period counts from here. */
@@ -109,6 +110,28 @@ int hid_type(const char *text);
 int hid_keys(const uint8_t *steps, int n);
 /* Called with the keyboard LED state whenever the host changes it. */
 void hid_set_led_callback(void (*cb)(uint8_t leds));
+
+/* ---- Another way out: a sink (sapp_blehid, Bluetooth) ----
+ * While a sink is set, every hid_* call above, typing and the jiggler go to it instead of USB-C,
+ * as the same reports (no report ID byte):
+ *   HID_OUT_KBD       8 bytes: modifiers, 0, six key usages
+ *   HID_OUT_REL       5 bytes: buttons, dx, dy, wheel, pan (signed 8-bit)
+ *   HID_OUT_ABS       7 bytes: buttons, x (LE16, 0..32767), y (LE16), wheel, pan
+ *   HID_OUT_CONSUMER  2 bytes: Consumer page usage (LE16), then 0 to release
+ *   HID_OUT_SYSTEM    1 byte:  0x81 power, 0x82 sleep, 0x83 wake (2-bit array index 1-3), then 0
+ * ready() says whether the link takes reports now (events are dropped and counted when it does
+ * not); send() may block to pace the link and returns false when the report was lost. Both run
+ * on the HID task. USB-C keeps whatever mode it is in. NULL gives the output back to USB-C;
+ * either way nothing stays held across the switch. */
+typedef enum { HID_OUT_KBD, HID_OUT_REL, HID_OUT_ABS, HID_OUT_CONSUMER, HID_OUT_SYSTEM } hid_out_t;
+typedef struct {
+    bool (*ready)(void);
+    bool (*send)(hid_out_t what, const uint8_t *report, uint16_t len);
+} hid_sink_t;
+void usbhid_set_sink(const hid_sink_t *sink);
+bool usbhid_sink_active(void);
+/* A sink passes on the keyboard LEDs its host sets (1 num, 2 caps, 4 scroll). */
+void usbhid_sink_leds(uint8_t leds);
 
 #ifdef __cplusplus
 }
