@@ -293,12 +293,13 @@ uint32_t srp_cc_tx_ms(const srp_cc_cfg_t *c, uint16_t len, uint16_t repeat, uint
  * Laboratory: any frequency in the chip's bands, any power, no timing rule. The Radio region task
  * may tighten these.
  *
- * Why the minimum: 15.231(e) limits the average field strength at 433.92 MHz to
- * 1250 + (433.92 - 260) * (5000 - 1250) / (470 - 260) = 4356 uV/m, about 4.4 mV/m, at 3 m.
- * EIRP = (E * d)^2 / 30 = (0.004356 * 3)^2 / 30 = 5.7 uW, about -22.4 dBm. FSK has a constant
- * envelope, so it gets no duty-cycle averaging, and the chip's -30 dBm setting through the
- * E07-433M20S's PA (about -20 dBm) plus any antenna gain is already over that. PATABLE 0x00 is
- * below every setting the datasheet lists. A bench measurement can raise this limit later. */
+ * Why the minimum: 15.231(e) limits the average field strength over 260-470 MHz to 1,500 to
+ * 5,000 uV/m at 3 m, so at 433.92 MHz 1500 + (433.92 - 260) * (5000 - 1500) / (470 - 260) =
+ * 4399 uV/m, about 4.4 mV/m. EIRP = (E * d)^2 / 30 = (0.004399 * 3)^2 / 30 = 5.8 uW, about
+ * -22.4 dBm. FSK has a constant envelope, so it gets no duty-cycle averaging, and the chip's
+ * -30 dBm setting through the E07-433M20S's PA (about -20 dBm) plus any antenna gain is already
+ * over that. PATABLE 0x00 is below every setting the datasheet lists. A bench measurement can
+ * raise this limit later. */
 #define SRP_CC_TX_MIN       (-128)                  /* tx_dbm for the chip's minimum output */
 #define SRP_CC_USCA_LO_HZ   433050000u
 #define SRP_CC_USCA_HI_HZ   434790000u
