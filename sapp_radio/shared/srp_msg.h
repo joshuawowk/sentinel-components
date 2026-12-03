@@ -1,0 +1,146 @@
+/*
+ * Sentinel radio protocol: message types and payloads (framing in srp.h).
+ *
+ * Every request from the Tab5 gets exactly one reply with the same type and seq: SRP_F_REPLY
+ * with the payload below, or SRP_F_REPLY | SRP_F_ERROR with an error payload (srp_err_t, then
+ * optional text). A payload may grow at the end in a later minor version: a reader accepts a
+ * payload longer than it knows and ignores the rest, and rejects a shorter one.
+ *
+ * Type ranges: 0x01-0x0F link and service; 0x10-0x1F IEEE 802.15.4; 0x20-0x2F Wi-Fi;
+ * 0x30-0x3F BLE; 0x40-0x4F ESP-NOW; 0x50-0x6F the SPI modules (CC1101, nRF24, LoRa);
+ * 0x70-0x7F service events. The C5 runs one 2.4 GHz job at a time (SRP_T_SET_MODE): Wi-Fi
+ * traffic makes it drop 802.15.4 frames.
+ */
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "srp.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SRP_PROTO_MAJOR 1u
+#define SRP_PROTO_MINOR 0u
+
+/* The link rate both ends start at, after a restart and after a failed rate change. */
+#define SRP_BOOT_BAUD        115200u
+/* After a rate change the C5 goes back to the old rate unless a good frame arrives this soon. */
+#define SRP_BAUD_CONFIRM_MS  1000u
+/* Off the boot rate, the C5 goes back to it after this long without a good frame, so an app
+ * that starts later (each app opens the link anew) finds it there. The Tab5 keeps a faster link
+ * busy with a ping when it has sent nothing for SRP_KEEPALIVE_MS. */
+#define SRP_IDLE_REVERT_MS   3000u
+#define SRP_KEEPALIVE_MS     1000u
+
+enum {
+    /* request: empty, or u8 major, u8 minor of the Tab5's side. reply: srp_hello_t.
+     * Also sent by the C5 as an event when it starts, so the Tab5 sees a restart. */
+    SRP_T_HELLO      = 0x01,
+    /* request: any bytes. reply: the same bytes. */
+    SRP_T_PING       = 0x02,
+    /* request: empty. reply: srp_status_t. */
+    SRP_T_STATUS     = 0x03,
+    /* request: u32 baud, u8 flags (SRP_BAUD_RTSCTS). reply: empty, at the old rate; both ends
+     * then switch, and the C5 reverts unless a good frame arrives within SRP_BAUD_CONFIRM_MS. */
+    SRP_T_SET_BAUD   = 0x04,
+    /* request: empty. reply: empty, then the C5 restarts and sends a hello event. */
+    SRP_T_REBOOT     = 0x05,
+    /* request: u8 region (srp_region_t), u8 flags (SRP_REGION_SOLD). reply: u8 region now.
+     * Licensed Laboratory is refused with SRP_ERR_DENIED when the flags mark a sold unit. */
+    SRP_T_SET_REGION = 0x06,
+    /* request: u8 mode (srp_mode_t). reply: u8 mode now. Stops the previous mode first. */
+    SRP_T_SET_MODE   = 0x07,
+    /* event: u8 level (1 error, 2 warning, 3 info), then text. */
+    SRP_T_LOG        = 0x7F,
+};
+
+typedef enum {
+    SRP_OK              = 0,
+    SRP_ERR_UNKNOWN     = 1,    /* the C5 does not know this message type */
+    SRP_ERR_BAD_PAYLOAD = 2,    /* payload too short or a value out of range */
+    SRP_ERR_BUSY        = 3,
+    SRP_ERR_DENIED      = 4,    /* not allowed in this region or on this unit */
+    SRP_ERR_UNSUPPORTED = 5,    /* known, but not built into this C5 firmware */
+    SRP_ERR_NO_MODULE   = 6,    /* the module it needs is not fitted */
+    SRP_ERR_INTERNAL    = 7,
+} srp_err_t;
+
+/* Failures on the Tab5's side of the link (negative, never sent). */
+#define SRP_E_TIMEOUT   (-1)    /* no reply in time */
+#define SRP_E_IO        (-2)    /* the transport failed */
+#define SRP_E_TOO_BIG   (-3)    /* request longer than SRP_MAX_PAYLOAD */
+#define SRP_E_REPLY     (-4)    /* reply too short to decode */
+#define SRP_E_BAUD      (-5)    /* the new rate did not work; the link is back on the old one */
+#define SRP_E_BUSY      (-6)    /* called from an event callback, or the link is not open */
+
+typedef enum {
+    SRP_REGION_NONE    = 0,
+    SRP_REGION_US_CA   = 1,     /* default: FCC Part 15 and ISED limits */
+    SRP_REGION_LAB     = 2,     /* Licensed Laboratory: no power limits; never on a sold unit */
+} srp_region_t;
+#define SRP_REGION_SOLD 0x01u   /* SET_REGION flag: the unit was prepared for sale */
+
+typedef enum {
+    SRP_MODE_IDLE   = 0,
+    SRP_MODE_802154 = 1,        /* raw IEEE 802.15.4: energy scan, frame capture */
+    SRP_MODE_OT_RCP = 2,        /* OpenThread radio co-processor (Spinel) */
+    SRP_MODE_WIFI   = 3,
+    SRP_MODE_BLE    = 4,
+    SRP_MODE_ESPNOW = 5,
+} srp_mode_t;
+
+#define SRP_BAUD_RTSCTS 0x01u
+
+/* What the C5 firmware can do (srp_hello_t.caps). */
+#define SRP_CAP_802154  (1u << 0)
+#define SRP_CAP_OT_RCP  (1u << 1)
+#define SRP_CAP_WIFI    (1u << 2)
+#define SRP_CAP_BLE     (1u << 3)
+#define SRP_CAP_ESPNOW  (1u << 4)
+#define SRP_CAP_PPP     (1u << 5)
+#define SRP_CAP_CC1101  (1u << 8)   /* fitted and answering */
+#define SRP_CAP_NRF24   (1u << 9)
+#define SRP_CAP_SX1262  (1u << 10)
+#define SRP_CAP_LR2021  (1u << 11)
+
+typedef struct {
+    uint8_t proto_major;
+    uint8_t proto_minor;
+    uint8_t mac[6];             /* the C5's base MAC */
+    uint32_t caps;
+    uint16_t max_payload;
+    uint32_t max_baud;
+    uint8_t region;
+    uint8_t mode;
+    char fw_version[32];        /* NUL-terminated */
+} srp_hello_t;
+#define SRP_HELLO_LEN 52u
+
+typedef struct {
+    uint32_t uptime_ms;
+    uint32_t free_heap;
+    uint32_t min_free_heap;
+    uint32_t rx_frames;         /* good frames the C5 received */
+    uint32_t rx_bad;            /* bad headers and CRCs */
+    uint32_t rx_skipped;        /* bytes it dropped looking for frames */
+    uint32_t baud;
+    uint8_t mode;
+    uint8_t region;
+    uint8_t reset_reason;       /* ESP-IDF esp_reset_reason_t */
+} srp_status_t;
+#define SRP_STATUS_LEN 31u
+
+size_t srp_hello_put(uint8_t *out, size_t cap, const srp_hello_t *h);
+bool srp_hello_get(const uint8_t *in, size_t len, srp_hello_t *h);
+size_t srp_status_put(uint8_t *out, size_t cap, const srp_status_t *s);
+bool srp_status_get(const uint8_t *in, size_t len, srp_status_t *s);
+
+const char *srp_err_str(int code);      /* also the client's negative codes (srp_client.h) */
+const char *srp_mode_str(uint8_t mode);
+const char *srp_region_str(uint8_t region);
+
+#ifdef __cplusplus
+}
+#endif

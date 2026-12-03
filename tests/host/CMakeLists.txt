@@ -49,3 +49,13 @@ add_executable(test_wg_handshake test_wg_handshake.c ${WG}/wireguard/wireguard.c
 target_include_directories(test_wg_handshake PRIVATE ${WG}/wireguard ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_compile_definitions(test_wg_handshake PRIVATE CONFIG_WIREGUARD_MAX_SRC_IPS=8)
 add_test(NAME test_wg_handshake COMMAND test_wg_handshake)
+
+set(SRP ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/shared)
+set(C5SVC ${CMAKE_CURRENT_LIST_DIR}/../../firmware/c5_radio/main)
+add_executable(test_srp test_srp.c ${SRP}/srp.c ${SRP}/srp_msg.c)
+target_include_directories(test_srp PRIVATE ${SRP})
+add_test(NAME test_srp COMMAND test_srp)
+
+add_executable(test_radio_link test_radio_link.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_client.c ${C5SVC}/svc.c)
+target_include_directories(test_radio_link PRIVATE ${SRP} ${C5SVC})
+add_test(NAME test_radio_link COMMAND test_radio_link)

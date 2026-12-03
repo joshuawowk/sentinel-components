@@ -1,0 +1,40 @@
+menu "Sentinel radio (C5 radio service)"
+
+    config SAPP_RADIO_UART_PORT
+        int "Tab5 UART for the link to the C5"
+        range 0 4
+        default 1
+
+    config SAPP_RADIO_TX_GPIO
+        int "Tab5 TX pin, to the C5's RX (-1: not set)"
+        range -1 54
+        default -1
+        help
+            radio_init() refuses to start until the TX and RX pins are set.
+
+    config SAPP_RADIO_RX_GPIO
+        int "Tab5 RX pin, from the C5's TX (-1: not set)"
+        range -1 54
+        default -1
+
+    config SAPP_RADIO_RTS_GPIO
+        int "Tab5 RTS pin, to the C5's CTS (-1: not wired)"
+        range -1 54
+        default -1
+
+    config SAPP_RADIO_CTS_GPIO
+        int "Tab5 CTS pin, from the C5's RTS (-1: not wired)"
+        range -1 54
+        default -1
+        help
+            With both RTS and CTS wired the link uses hardware flow control.
+
+    config SAPP_RADIO_BAUD
+        int "Link rate after the hello (bit/s)"
+        range 115200 5000000
+        default 2000000
+        help
+            Both ends start at 115200 bit/s and move to this rate once the C5 answers. If the
+            rate does not work on the wiring, the link stays at 115200 bit/s.
+
+endmenu

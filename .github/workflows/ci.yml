@@ -16,6 +16,8 @@ jobs:
           cmake -S tests/host -B build/host
           cmake --build build/host -j
           UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/host --output-on-failure
+      - name: Radio protocol tool self-test
+        run: python3 tools/srp.py selftest
 
   build-all:
     name: Build every component (ESP-IDF v5.4.1, esp32p4)
@@ -46,3 +48,18 @@ jobs:
           target: esp32p4
           path: test_apps/build_all
           command: idf.py -B build-idf61 build
+
+  c5-radio:
+    name: C5 radio service (ESP-IDF v6.1, esp32c5)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the firmware and its bench variant
+        shell: bash
+        working-directory: firmware/c5_radio
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py build
+          idf.py -B build-bench -D SDKCONFIG=build-bench/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build

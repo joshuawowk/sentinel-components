@@ -8,6 +8,7 @@
 #include "sapp_mirror.h"
 #include "sapp_tls.h"
 #include "sapp_net.h"
+#include "sapp_radio.h"
 #include "sapp_usbhid.h"
 #include "sapp_wg.h"
 #include "tc358743.h"
@@ -25,6 +26,7 @@ static const void *const used[] = {
     (const void *)gfx_kbd_remote_key, /* sapp_gfx: keys from elsewhere */
     (const void *)wg_init,          /* sapp_wg */
     (const void *)wg_panel_create,  /* sapp_wg: settings panel */
+    (const void *)radio_init,       /* sapp_radio */
     (const void *)board_init,       /* tab5_board */
     (const void *)tc358743_probe,   /* tc358743 */
     (const void *)uvc_host_install, /* usb_host_uvc */
