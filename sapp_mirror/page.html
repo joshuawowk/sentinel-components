@@ -109,7 +109,7 @@ async function loop() {
   }
 }
 
-/* Input goes out one request at a time, in order. */
+/* Input goes out one request at a time, in order; the Tab5 serves one request at a time. */
 const queue = [];
 let sending = false;
 function send(line) {
@@ -121,9 +121,13 @@ async function pump() {
   if (sending) return;
   sending = true;
   while (queue.length) {
-    const line = queue.shift();
+    /* Keys typed while a request was out go together (one request, a line each). */
+    const lines = [queue.shift()];
+    while (lines[0].startsWith('key ') && queue.length && queue[0].startsWith('key ') && lines.length < 16) {
+      lines.push(queue.shift());
+    }
     try {
-      const r = await fetch('input', {method: 'POST', body: line,
+      const r = await fetch('input', {method: 'POST', body: lines.join('\n'),
         headers: {'X-Requested-With': 'sentinel-mirror', 'Content-Type': 'text/plain'}});
       if (r.status === 401) {
         location.reload();

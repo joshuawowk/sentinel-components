@@ -103,6 +103,38 @@ bool mi_parse(const char *line, int w, int h, mi_input_t *out)
     return false;
 }
 
+int mi_parse_body(const char *body, int w, int h, mi_input_t *out, int max)
+{
+    if (!body || !out || max < 1) {
+        return -1;
+    }
+    size_t len = strlen(body);
+    if (len == 0 || len > MI_BODY_MAX) {
+        return -1;
+    }
+    int n = 0, gestures = 0;
+    const char *p = body;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t l = nl ? (size_t)(nl - p) : strlen(p);
+        if (l == 0 || l > MI_LINE_MAX || n >= max || n >= MI_BATCH_MAX) {
+            return -1;
+        }
+        char line[MI_LINE_MAX + 1];
+        memcpy(line, p, l);
+        line[l] = 0;
+        if (!mi_parse(line, w, h, &out[n])) {
+            return -1;
+        }
+        if (out[n].kind != MI_KEY && ++gestures > 1) {
+            return -1;
+        }
+        n++;
+        p = nl ? nl + 1 : p + l;
+    }
+    return n;
+}
+
 /* ---- login ---- */
 
 static int b64_value(char c)

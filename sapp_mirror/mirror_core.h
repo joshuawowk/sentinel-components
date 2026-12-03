@@ -34,6 +34,17 @@ typedef struct {
  */
 bool mi_parse(const char *line, int w, int h, mi_input_t *out);
 
+#define MI_BATCH_MAX 16     /* lines in one request */
+#define MI_BODY_MAX 512     /* bytes in one request */
+
+/*
+ * A request body: up to MI_BATCH_MAX lines as above, "\n" between them and optionally at the
+ * end, at most MI_BODY_MAX bytes; at most one tap or drag (a second would cut the first short),
+ * any number of keys. Returns how many inputs went into out (in order), or -1 when anything is
+ * wrong, and then none of them is to be used.
+ */
+int mi_parse_body(const char *body, int w, int h, mi_input_t *out, int max);
+
 /* ---- login ---- */
 
 /* The password from "Basic <base64 of user:password>" (scheme in any case; the user name is

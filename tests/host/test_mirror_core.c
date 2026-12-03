@@ -51,6 +51,34 @@ static void test_parse(void)
     CHECK(!mi_parse("swipe 1 2 3 4 5", 1280, 720, &in));
 }
 
+static void test_body(void)
+{
+    mi_input_t in[MI_BATCH_MAX];
+    CHECK(mi_parse_body("key 4 0", 1280, 720, in, MI_BATCH_MAX) == 1 && in[0].usage == 4);
+    CHECK(mi_parse_body("key 4 0\nkey 5 2\n", 1280, 720, in, MI_BATCH_MAX) == 2 && in[1].usage == 5 &&
+          in[1].mods == 2);
+    CHECK(mi_parse_body("key 4 0\ntap 1 2 50\nkey 6 0", 1280, 720, in, MI_BATCH_MAX) == 3 && in[1].kind == MI_TAP);
+    CHECK(mi_parse_body("tap 1 2 50\ndrag 1 2 3 4 50", 1280, 720, in, MI_BATCH_MAX) == -1);  /* two gestures */
+    CHECK(mi_parse_body("key 4 0\n\nkey 5 0", 1280, 720, in, MI_BATCH_MAX) == -1);           /* empty line */
+    CHECK(mi_parse_body("key 4 0\nkey 3 0", 1280, 720, in, MI_BATCH_MAX) == -1);              /* one bad line */
+    CHECK(mi_parse_body("key 4 0\r\n", 1280, 720, in, MI_BATCH_MAX) == -1);
+    CHECK(mi_parse_body("", 1280, 720, in, MI_BATCH_MAX) == -1);
+    CHECK(mi_parse_body("\n", 1280, 720, in, MI_BATCH_MAX) == -1);
+    CHECK(mi_parse_body(NULL, 1280, 720, in, MI_BATCH_MAX) == -1);
+    CHECK(mi_parse_body("key 4 0\nkey 5 0", 1280, 720, in, 1) == -1);                        /* more than max */
+    char many[17 * 8 + 1] = "";
+    for (int i = 0; i < 17; i++) {
+        strcat(many, "key 4 0\n");
+    }
+    CHECK(mi_parse_body(many, 1280, 720, in, MI_BATCH_MAX) == -1);                            /* 17 lines */
+    many[16 * 8] = 0;
+    CHECK(mi_parse_body(many, 1280, 720, in, MI_BATCH_MAX) == 16);
+    char big[MI_BODY_MAX + 2];
+    memset(big, 'k', sizeof(big) - 1);
+    big[sizeof(big) - 1] = 0;
+    CHECK(mi_parse_body(big, 1280, 720, in, MI_BATCH_MAX) == -1);
+}
+
 static void test_basic(void)
 {
     char p[32];
@@ -123,6 +151,7 @@ static void test_hash(void)
 int main(void)
 {
     test_parse();
+    test_body();
     test_basic();
     test_lockout();
     test_hash();

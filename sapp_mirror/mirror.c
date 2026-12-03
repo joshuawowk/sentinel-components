@@ -6,8 +6,9 @@
  *                        orientation, with X-Hash (its hash) and X-Rot (the UI's rotation in
  *                        quarter turns; the page turns the picture upright). 204 when the
  *                        frame's hash is still HASH.
- *   POST /input          one line: "tap X Y MS", "drag X0 Y0 X1 Y1 MS" or "key USAGE MODS"
- *                        (mirror_core.h), in the UI's logical coordinates. Needs the header
+ *   POST /input          lines of "tap X Y MS", "drag X0 Y0 X1 Y1 MS" or "key USAGE MODS"
+ *                        (mirror_core.h), in the UI's logical coordinates; keys typed quickly
+ *                        come together. Needs the header
  *                        X-Requested-With: sentinel-mirror, which a page on another site
  *                        cannot send without the Tab5's consent (it gives none).
  *
@@ -278,10 +279,10 @@ static esp_err_t h_input(httpd_req_t *req)
         strcmp(xr, "sentinel-mirror")) {
         return fail(req, "403 Forbidden", "input only from the mirror page");
     }
-    if (req->content_len == 0 || req->content_len > MI_LINE_MAX + 1) {
+    if (req->content_len == 0 || req->content_len > MI_BODY_MAX) {
         return fail(req, "400 Bad Request", "bad input");
     }
-    char body[MI_LINE_MAX + 2];
+    char body[MI_BODY_MAX + 1];
     size_t got = 0;
     int waits = 0;
     while (got < req->content_len) {
@@ -300,27 +301,30 @@ static esp_err_t h_input(httpd_req_t *req)
     }
     int rot = gfx_rotation();
     int w = rot & 1 ? GFX_W : GFX_H, h = rot & 1 ? GFX_H : GFX_W;
-    mi_input_t in;
-    if (!mi_parse(body, w, h, &in)) {
+    mi_input_t in[MI_BATCH_MAX];
+    int n = mi_parse_body(body, w, h, in, MI_BATCH_MAX);
+    if (n < 1) {
         return fail(req, "400 Bad Request", "bad input");
     }
-    switch (in.kind) {
-    case MI_TAP: {
-        gfx_finger_t f = {in.x0, in.y0, in.x0, in.y0, 0};
-        gfx_inject_play(&f, 1, in.ms, 0, false);
-        break;
-    }
-    case MI_DRAG:
-        gfx_inject_start(in.x0, in.y0, in.x1, in.y1, in.ms);
-        break;
-    case MI_KEY:
-        gfx_kbd_remote_key(in.usage, in.mods);
-        break;
-    default:
-        break;
+    for (int i = 0; i < n; i++) {
+        switch (in[i].kind) {
+        case MI_TAP: {
+            gfx_finger_t f = {in[i].x0, in[i].y0, in[i].x0, in[i].y0, 0};
+            gfx_inject_play(&f, 1, in[i].ms, 0, false);
+            break;
+        }
+        case MI_DRAG:
+            gfx_inject_start(in[i].x0, in[i].y0, in[i].x1, in[i].y1, in[i].ms);
+            break;
+        case MI_KEY:
+            gfx_kbd_remote_key(in[i].usage, in[i].mods);
+            break;
+        default:
+            break;
+        }
     }
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    s_st.inputs++;
+    s_st.inputs += (uint32_t)n;
     xSemaphoreGive(s_mtx);
     common_headers(req);
     httpd_resp_set_status(req, "204 No Content");
