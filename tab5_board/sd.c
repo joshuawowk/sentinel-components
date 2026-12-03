@@ -26,10 +26,17 @@ static const char *TAG = "sd";
 
 static sdmmc_card_t *s_card;
 static bool s_spi;
+static int s_max_files = 6;
 static sd_pwr_ctrl_handle_t s_pwr;
 static bool s_lent;             /* handed over whole (board_sd_lend): no mounting until restart */
 
 bool board_sd_mounted(void) { return s_card != NULL && !s_lent; }
+bool board_sd_is_spi(void) { return board_sd_mounted() && s_spi; }
+
+void board_sd_set_max_files(int n)
+{
+    s_max_files = n < 1 ? 1 : n;
+}
 
 static bool s_io_psram;     /* test hook: as if internal RAM had no block left */
 
@@ -137,7 +144,7 @@ static esp_err_t mount_locked(void)
     /* Never reformat someone's card behind their back. */
     esp_vfs_fat_sdmmc_mount_config_t mc = {
         .format_if_mount_failed = false,
-        .max_files = 6,
+        .max_files = s_max_files,
         .allocation_unit_size = 16 * 1024,
     };
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
