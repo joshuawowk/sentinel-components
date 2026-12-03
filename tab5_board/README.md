@@ -10,6 +10,8 @@ on that date (the launcher's fixes plus this copy's multi-touch API), and from t
 here first. The launcher consumes it through the sentinel-components submodule, like the apps.
 
 - Builds on ESP-IDF v5.4.1 and v6.1 (the display code is guarded where 6.1 renamed the DPI API).
+- `tools/gen_panel_tables.py` regenerates `panel_tables.c` from M5Stack's M5Tab5-UserDemo; the
+  generated file is committed.
 - Hardware facts and their sources are in the tab5-re research notes,
   `docs/research/hardware-from-source.md` (not public).
 - `sapp_core` vendors `sentinel_log.h` and `sn_logring.c` from the launcher's sentinel_core at
