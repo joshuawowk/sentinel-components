@@ -2,13 +2,59 @@
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_partition.h"
 #include "nvs.h"
 #include "sapp_settings.h"
+#include "sn_shared.h"
 
 #define NS "sapp"
 
+static const char *TAG = "cfg";
 static nvs_handle_t s_nvs;
 static SemaphoreHandle_t s_lock;
+static uint8_t *s_shared;           /* the launcher's shared settings block, or NULL */
+static size_t s_shared_len;
+
+/*
+ * The launcher's shared settings (sn_shared.h): read once, kept for the app's lifetime. An app
+ * that does not run under Sentinel, or under a launcher from before shared settings, has no
+ * such partition and simply has its own settings only.
+ */
+static void shared_load(void)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
+                                                        SN_SHARED_LABEL);
+    uint8_t hdr[SN_SHARED_HDR];
+    if (!p || p->size < SN_SHARED_HDR || esp_partition_read(p, 0, hdr, sizeof(hdr)) != ESP_OK) {
+        return;
+    }
+    size_t len = sn_shared_block_len(hdr, sizeof(hdr));
+    if (!len || len > p->size) {
+        return;
+    }
+    uint8_t *b = heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!b) {
+        b = malloc(len);
+    }
+    if (!b) {
+        return;
+    }
+    if (esp_partition_read(p, 0, b, len) != ESP_OK || !sn_shared_valid(b, len)) {
+        ESP_LOGW(TAG, "the launcher's shared settings are unreadable: ignored");
+        free(b);
+        return;
+    }
+    s_shared = b;
+    s_shared_len = len;
+    size_t pos = 0;
+    int n = 0;
+    while (sn_shared_next(b, len, &pos, NULL, NULL)) {
+        n++;
+    }
+    ESP_LOGI(TAG, "%d shared settings from the launcher", n);
+}
 
 esp_err_t cfg_init(void)
 {
@@ -16,7 +62,43 @@ esp_err_t cfg_init(void)
         return ESP_OK;
     }
     s_lock = xSemaphoreCreateMutex();
+    shared_load();
     return nvs_open(NS, NVS_READWRITE, &s_nvs);
+}
+
+
+static bool own_has(const char *key)
+{
+    size_t n = 0;
+    if (!s_nvs) {
+        return false;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    esp_err_t e = nvs_get_str(s_nvs, key, NULL, &n);
+    xSemaphoreGive(s_lock);
+    return e == ESP_OK;
+}
+
+static bool shared_has(const char *key)
+{
+    size_t pos = 0;
+    const char *k;
+    while (sn_shared_next(s_shared, s_shared_len, &pos, &k, NULL)) {
+        if (!strcmp(k, key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool cfg_get_shared(const char *key, char *out, size_t len)
+{
+    return out ? sn_shared_get(s_shared, s_shared_len, key, out, len) : shared_has(key);
+}
+
+bool cfg_is_shared(const char *key)
+{
+    return shared_has(key) && !own_has(key);
 }
 
 bool cfg_is_secret(const char *key)
@@ -37,17 +119,21 @@ bool cfg_get_str(const char *key, char *out, size_t len)
     if (len) {
         out[0] = 0;
     }
-    if (!s_nvs) {
-        return false;
+    esp_err_t e = ESP_ERR_NVS_NOT_FOUND;
+    if (s_nvs) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        size_t n = len;
+        e = nvs_get_str(s_nvs, key, out, &n);
+        xSemaphoreGive(s_lock);
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    size_t n = len;
-    esp_err_t e = nvs_get_str(s_nvs, key, out, &n);
-    xSemaphoreGive(s_lock);
-    if (e != ESP_OK && len) {
+    if (e == ESP_OK) {
+        return true;
+    }
+    if (len) {
         out[0] = 0;
     }
-    return e == ESP_OK;
+    /* Not stored by the app (or its NVS is unavailable): the launcher's value, if it shares one. */
+    return e == ESP_ERR_NVS_NOT_FOUND && cfg_get_shared(key, out, len);
 }
 
 int32_t cfg_get_int(const char *key, int32_t def)
@@ -99,10 +185,21 @@ esp_err_t cfg_erase(const char *key)
     return e;
 }
 
+void cfg_foreach_shared(cfg_iter_fn_t fn, void *arg)
+{
+    size_t pos = 0;
+    const char *k, *v;
+    while (sn_shared_next(s_shared, s_shared_len, &pos, &k, &v)) {
+        if (!own_has(k)) {
+            fn(k, v, arg);
+        }
+    }
+}
+
 void cfg_foreach(cfg_iter_fn_t fn, void *arg)
 {
     nvs_iterator_t it = NULL;
-    if (nvs_entry_find(NVS_DEFAULT_PART_NAME, NS, NVS_TYPE_STR, &it) != ESP_OK) {
+    if (!s_nvs || nvs_entry_find(NVS_DEFAULT_PART_NAME, NS, NVS_TYPE_STR, &it) != ESP_OK) {
         return;
     }
     do {

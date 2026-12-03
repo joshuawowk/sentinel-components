@@ -1,4 +1,7 @@
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -168,6 +171,25 @@ const char *sapp_reset_reason_str(void)
 void cmds_core_register(void);
 void crashlog_persist(void);
 
+/* The time zone, when the app or the launcher (a shared setting) sets tz_h: whole hours from UTC.
+ * An app that sets TZ itself afterwards overrides this. */
+static void apply_tz(void)
+{
+    char v[8];
+    if (!cfg_get_str("tz_h", v, sizeof(v)) || !v[0]) {
+        return;
+    }
+    char *end;
+    long h = strtol(v, &end, 10);
+    if (*end || h < -12 || h > 14) {
+        return;
+    }
+    char tz[12];
+    snprintf(tz, sizeof(tz), "UTC%+ld", -h);     /* POSIX counts the other way: UTC+5 is 5 h behind */
+    setenv("TZ", tz, 1);
+    tzset();
+}
+
 esp_err_t sapp_init(const sapp_info_t *info)
 {
     s_info = info;
@@ -185,6 +207,7 @@ esp_err_t sapp_init(const sapp_info_t *info)
         err = cfg_init();
         crashlog_persist();
     }
+    apply_tz();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "settings unavailable: %s", esp_err_to_name(err));
     }

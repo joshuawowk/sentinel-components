@@ -284,12 +284,24 @@ static void on_retry(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
+/* The saved network's password. It goes with the network: the launcher's shared password only
+ * with the launcher's shared network, never with one the app saved itself, and the reverse. */
+static void saved_pass(char *pass, size_t n)
+{
+    pass[0] = 0;
+    if (cfg_is_shared("wifi_ssid")) {
+        cfg_get_shared("wifi_pass", pass, n);
+    } else if (!cfg_is_shared("wifi_pass")) {
+        cfg_get_str("wifi_pass", pass, n);
+    }
+}
+
 /* Rejoin the saved network, if there is one. For after a scan or a failed switch. */
 static void rejoin_saved(void)
 {
     char ssid[33], pass[65] = "";
     if (cfg_get_str("wifi_ssid", ssid, sizeof(ssid)) && ssid[0]) {
-        cfg_get_str("wifi_pass", pass, sizeof(pass));
+        saved_pass(pass, sizeof(pass));
         join(ssid, pass);
     }
 }
@@ -421,7 +433,7 @@ static void bringup_task(void *arg)
             ESP_LOGI(TAG, "Ethernet is up: not joining \"%s\" for now", ssid);
             s_park_rejoin = true;       /* it would have joined: do so when Ethernet goes */
         } else {
-            cfg_get_str("wifi_pass", pass, sizeof(pass));
+            saved_pass(pass, sizeof(pass));
             join(ssid, pass);
         }
     }
@@ -512,7 +524,13 @@ bool net_has_saved(void)
 
 void net_forget(void)
 {
-    cfg_erase("wifi_ssid");
+    /* With the launcher sharing its network, an erased wifi_ssid would read as the launcher's:
+     * an empty one is this app's "no network" (cfg -d wifi_ssid shares the launcher's again). */
+    if (cfg_get_shared("wifi_ssid", NULL, 0)) {
+        cfg_set_str("wifi_ssid", "");
+    } else {
+        cfg_erase("wifi_ssid");
+    }
     cfg_erase("wifi_pass");
     s_want = false;
     s_ssid[0] = 0;
