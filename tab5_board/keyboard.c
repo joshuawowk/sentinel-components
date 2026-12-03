@@ -147,12 +147,17 @@ static void kb_task(void *arg)
     }
 }
 
-esp_err_t board_kbd_start(void)
+/*
+ * I2C controller 1 belongs to the keyboard connector (GPIO0/1). board_init() claims it first
+ * thing, so an app that opens another bus with i2c_port = -1 (auto) cannot take controller 1 and
+ * leave the keyboard dead with nothing in the log (a draft app did, 2026-12-03). The P4 has two
+ * HP I2C controllers and tab5_board holds both: an app needing Port.A I2C bit-bangs it.
+ */
+esp_err_t board_kbd_claim_bus(void)
 {
-    if (s_bus) {
+    if (s_dev) {
         return ESP_OK;
     }
-    /* Controller 0 is the system bus (GPIO31/32). */
     i2c_master_bus_config_t cfg = {
         .i2c_port = 1,
         .sda_io_num = KB_SDA,
@@ -161,8 +166,11 @@ esp_err_t board_kbd_start(void)
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    esp_err_t err = i2c_new_master_bus(&cfg, &s_bus);
+    esp_err_t err = s_bus ? ESP_OK : i2c_new_master_bus(&cfg, &s_bus);
     if (err != ESP_OK) {
+        s_bus = NULL;
+        ESP_LOGE(TAG, "keyboard bus (I2C1, GPIO%d/%d): %s. Another bus already holds controller 1, "
+                 "so the Tab5 Keyboard will not work", KB_SDA, KB_SCL, esp_err_to_name(err));
         return err;
     }
     i2c_device_config_t dev = {
@@ -171,10 +179,28 @@ esp_err_t board_kbd_start(void)
         .scl_speed_hz = KB_HZ,
     };
     err = i2c_master_bus_add_device(s_bus, &dev, &s_dev);
+    if (err != ESP_OK) {
+        s_dev = NULL;
+        ESP_LOGE(TAG, "keyboard device: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+esp_err_t board_kbd_start(void)
+{
+    if (s_task) {
+        return ESP_OK;
+    }
+    esp_err_t err = board_kbd_claim_bus();
     if (err == ESP_OK) {
-        s_lock = xSemaphoreCreateMutex();
-        s_queue = xQueueCreate(32, sizeof(board_kbd_event_t));
+        if (!s_lock) {
+            s_lock = xSemaphoreCreateMutex();
+        }
+        if (!s_queue) {
+            s_queue = xQueueCreate(32, sizeof(board_kbd_event_t));
+        }
         if (!s_lock || !s_queue || xTaskCreate(kb_task, "keyboard", 3072, NULL, 3, &s_task) != pdPASS) {
+            s_task = NULL;
             err = ESP_ERR_NO_MEM;
         }
     }
@@ -233,7 +259,7 @@ int board_kbd_history(board_kbd_event_t *out, uint32_t *age_ms, int max)
 
 int board_kbd_scan(uint8_t *found, int max)
 {
-    if (!s_bus) {
+    if (!s_bus || !s_lock) {
         return -1;
     }
     int n = 0;
@@ -259,17 +285,24 @@ void board_kbd_release(void)
     if (!s_bus) {
         return;
     }
-    s_stop = true;
-    for (int i = 0; i < 20 && !s_parked; i++) {
-        vTaskDelay(pdMS_TO_TICKS(5));
-    }
-    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(100)) == pdTRUE) {
-        if (s_present) {
+    bool held = true;
+    if (s_task) {
+        s_stop = true;
+        for (int i = 0; i < 20 && !s_parked; i++) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        held = xSemaphoreTake(s_lock, pdMS_TO_TICKS(100)) == pdTRUE;
+        if (held && s_present) {
             wr(REG_MODE, MODE_NORMAL);              /* a mode change clears the FIFO */
             wr(REG_EVENTS, 0);
             wr(REG_INT_CFG, 0);
         }
-        i2c_master_bus_rm_device(s_dev);
+    }
+    if (held) {
+        if (s_dev) {
+            i2c_master_bus_rm_device(s_dev);
+            s_dev = NULL;
+        }
         i2c_del_master_bus(s_bus);
         s_bus = NULL;
         gpio_reset_pin(KB_SDA);

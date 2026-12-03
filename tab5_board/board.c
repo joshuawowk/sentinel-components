@@ -330,6 +330,7 @@ esp_err_t board_init(void)
         .flags.enable_internal_pullup = true,
     };
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_bus), TAG, "i2c bus");
+    board_kbd_claim_bus();      /* controller 1 is the keyboard's, before any app bus (keyboard.c) */
     ESP_RETURN_ON_ERROR(board_i2c_add(0x43, 400000, &s_e1), TAG, "E1");
     ESP_RETURN_ON_ERROR(board_i2c_add(0x44, 400000, &s_e2), TAG, "E2");
     ESP_RETURN_ON_ERROR(expanders_init(), TAG, "expanders");
