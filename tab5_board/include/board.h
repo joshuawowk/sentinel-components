@@ -121,6 +121,9 @@ typedef struct {
     uint8_t modifier;       /* HID modifier bits: 0x01/0x10 Ctrl, 0x02/0x20 Shift, 0x04/0x40 Alt */
     uint8_t keycode;        /* HID usage; 0 = the key was released */
 } board_kbd_event_t;
+/* Claims I2C controller 1 (GPIO0/1) for the keyboard; board_init() calls it. An app never opens
+ * a bus on controller 1 or with i2c_port = -1: tab5_board holds both HP I2C controllers. */
+esp_err_t board_kbd_claim_bus(void);
 esp_err_t board_kbd_start(void);            /* polls in the background; hot-plug */
 bool board_kbd_present(void);
 uint8_t board_kbd_mode_found(void);         /* mode it was in when found: 0 = as powered up */

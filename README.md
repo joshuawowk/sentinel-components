@@ -24,6 +24,11 @@ its `EXTRA_COMPONENT_DIRS` at it.
   A terminal that needs every key (Ctrl chords, Tab, Esc, function keys) registers its view with
   `gfx_kbd_set_raw()` and hands one key back as its way out, which then presses the control
   marked with `gfx_kbd_mark_escape()` as usual.
+- **tab5_board holds both I2C controllers**: controller 0 is the system bus (GPIO31/32) and
+  controller 1 the keyboard connector (GPIO0/1), claimed in `board_init()`. An app never opens an
+  I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before
+  2026-12-03 an app that did so first took controller 1 and the keyboard stayed dead with nothing
+  in the log; now that app's own bus fails to open instead, and `board_kbd_start()` logs why.
 
 History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
 the apps release with today) and **v6.1** (where every repo is moving; see the launcher's
