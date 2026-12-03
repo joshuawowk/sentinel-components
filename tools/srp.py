@@ -32,6 +32,10 @@ VERSION = 1
 F_REPLY, F_ERROR, F_EVENT = 0x1, 0x2, 0x4
 MAX_PAYLOAD = 2048
 T_HELLO, T_PING, T_STATUS, T_SET_BAUD, T_REBOOT, T_SET_REGION, T_SET_MODE, T_LOG = 1, 2, 3, 4, 5, 6, 7, 0x7F
+T_154_CONFIG, T_154_RX, T_154_ED_SCAN, T_154_TX, T_154_STATS = 0x10, 0x11, 0x12, 0x13, 0x14
+CH_MIN, CH_MAX = 11, 26
+TX_RESULTS = ["sent", "no ack", "channel busy", "aborted", "timeout"]
+LINKTYPE_IEEE802_15_4_WITHFCS = 195
 ERRORS = {1: "unknown message", 2: "bad request", 3: "busy", 4: "not allowed", 5: "not in this C5 firmware",
           6: "module not fitted", 7: "C5 internal error", 8: "radio mode not running"}
 MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now"]
@@ -120,24 +124,33 @@ class Link:
         self.ser.write(encode(0, mtype, self.seq, payload))
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            for flags, t, seq, pl in self.parser.feed(self.ser.read(4096)):
+            reply = None
+            # Read what has arrived, or wait for one byte: read(4096) would wait out the timeout.
+            data = self.ser.read(max(1, self.ser.in_waiting))
+            # take the whole batch: an event can follow the reply in the same read
+            for flags, t, seq, pl in self.parser.feed(data):
                 if flags & F_EVENT:
                     self.events.append((t, pl))
                 elif flags & F_REPLY and t == mtype and seq == self.seq:
-                    if flags & F_ERROR:
-                        code = pl[0] if pl else 7
-                        text = pl[1:].decode(errors="replace")
-                        raise RadioError(ERRORS.get(code, "error %d" % code) + (": " + text if text else ""))
-                    return pl
+                    reply = (flags, pl)
+            if reply:
+                flags, pl = reply
+                if flags & F_ERROR:
+                    code = pl[0] if pl else 7
+                    text = pl[1:].decode(errors="replace")
+                    raise RadioError(ERRORS.get(code, "error %d" % code) + (": " + text if text else ""))
+                return pl
         raise RadioError("no answer from the C5")
 
-    def watch(self, seconds):
-        """Collect events for a while (and those that came with replies)."""
+    def pump(self, seconds):
+        """Read for `seconds`; returns the events (type, payload) that came, calls' included."""
         end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            for flags, t, seq, pl in self.parser.feed(self.ser.read(4096)):
+        while True:
+            for flags, t, seq, pl in self.parser.feed(self.ser.read(max(1, self.ser.in_waiting))):
                 if flags & F_EVENT:
                     self.events.append((t, pl))
+            if time.monotonic() >= end:
+                break
         out, self.events = self.events, []
         return out
 
@@ -218,9 +231,209 @@ def cc_command(link, args):
         secs = num(1, 10)
     else:
         raise RadioError("cc: info, sweep, rssi, pulses, packets or stop")
-    for t, pl in link.watch(secs):
+    for t, pl in link.pump(secs):
         show_cc_event(t, pl)
     link.call(T_CC_STOP)
+
+
+def fcs(data):
+    """The IEEE 802.15.4 FCS: CRC-16/KERMIT (reflected 0x8408, init 0), sent low byte first."""
+    c = 0
+    for b in data:
+        c ^= b
+        for _ in range(8):
+            c = (c >> 1) ^ 0x8408 if c & 1 else c >> 1
+    return c
+
+
+def build_154_config(channel, dbm, flags=0, pan_id=0xFFFF, short_addr=0xFFFF):
+    return struct.pack("<BbBBHH", channel, dbm, flags, 0, pan_id, short_addr)
+
+
+def parse_154_config(pl):
+    if len(pl) < 8:
+        raise RadioError("config reply too short")
+    channel, dbm, flags, _, pan_id, short_addr = struct.unpack_from("<BbBBHH", pl, 0)
+    return dict(channel=channel, tx_dbm=dbm, flags=flags, pan_id="0x%04x" % pan_id, short_addr="0x%04x" % short_addr)
+
+
+def parse_154_frame(pl):
+    """A 154_RX event: the C5's microsecond clock, RSSI, LQI, channel, flags and the PSDU."""
+    if len(pl) < 9 or pl[8] == 0 or pl[8] > 127 or len(pl) < 9 + pl[8]:
+        raise RadioError("frame event too short")
+    ts, rssi, lqi, channel, flags, n = struct.unpack_from("<IbBBBB", pl, 0)
+    return dict(ts=ts, rssi=rssi, lqi=lqi, channel=channel, flags=flags, psdu=bytes(pl[9:9 + n]))
+
+
+def build_154_ed_req(mask, dwell_ms):
+    return struct.pack("<IH", mask, dwell_ms)
+
+
+def parse_154_ed(pl):
+    """A 154_ED_SCAN event: a list of (channel, dBm)."""
+    if len(pl) < 1 or pl[0] > 16 or len(pl) < 1 + 2 * pl[0]:
+        raise RadioError("scan event too short")
+    out = []
+    for i in range(pl[0]):
+        ch, dbm = struct.unpack_from("<Bb", pl, 1 + 2 * i)
+        if not CH_MIN <= ch <= CH_MAX:
+            raise RadioError("scan event names channel %d" % ch)
+        out.append((ch, dbm))
+    return out
+
+
+def parse_154_stats(pl):
+    if len(pl) < 22:
+        raise RadioError("stats reply too short")
+    keys = ("rx_frames", "rx_dropped", "rx_bad_fcs", "tx_frames", "tx_failed", "channel", "receiving")
+    return dict(zip(keys, struct.unpack_from("<5IBB", pl, 0)))
+
+
+def parse_channels(spec):
+    """'11-26', '15' or '11,15,20-22' -> the channel mask (bit n = channel n)."""
+    mask = 0
+    for part in spec.split(","):
+        lo, _, hi = part.partition("-")
+        lo, hi = int(lo), int(hi or lo)
+        if not CH_MIN <= lo <= hi <= CH_MAX:
+            raise ValueError("channels are %d-%d" % (CH_MIN, CH_MAX))
+        for ch in range(lo, hi + 1):
+            mask |= 1 << ch
+    return mask
+
+
+def pcap_header():
+    return struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, LINKTYPE_IEEE802_15_4_WITHFCS)
+
+
+def pcap_record(t_us, data):
+    return struct.pack("<IIII", t_us // 1000000, t_us % 1000000, len(data), len(data)) + data
+
+
+class Clock:
+    """The C5's u32 microsecond clock (it wraps after about 71 minutes) as one rising time."""
+
+    def __init__(self):
+        self.last = None
+        self.wraps = 0
+        self.first = None
+
+    def unwrap(self, ts):
+        if self.last is not None and ts < self.last and self.last - ts > 0x80000000:
+            self.wraps += 1
+        self.last = ts
+        us = ts + (self.wraps << 32)
+        if self.first is None:
+            self.first = us
+        return us - self.first      # microseconds since the first frame
+
+
+class RxLog:
+    """Prints captured frames, one line each, and writes them to a PCAP when asked."""
+
+    def __init__(self, pcap_path):
+        self.clock = Clock()
+        self.count = 0
+        self.wall0 = None
+        self.out = open(pcap_path, "wb") if pcap_path else None
+        if self.out:
+            self.out.write(pcap_header())
+
+    def add(self, events):
+        for t, pl in events:
+            if t != T_154_RX:
+                continue
+            try:
+                f = parse_154_frame(pl)
+            except RadioError as e:
+                print("bad frame event:", e)
+                continue
+            rel = self.clock.unwrap(f["ts"])
+            if self.wall0 is None:
+                self.wall0 = time.time()        # the first frame is taken to have just arrived
+            print("%10.6f  rssi %4d  lqi %3d  len %3d  %s" % (rel / 1e6, f["rssi"], f["lqi"], len(f["psdu"]),
+                                                              f["psdu"].hex()))
+            if self.out:
+                self.out.write(pcap_record(int(self.wall0 * 1e6) + rel, f["psdu"]))
+            self.count += 1
+
+    def close(self):
+        if self.out:
+            self.out.close()
+
+
+def in_mode(link, mode):
+    """Switch the C5 into `mode` unless it is there already (a restart would drop its settings)."""
+    if parse_status(link.call(T_STATUS))["mode"] != MODES[mode]:
+        link.call(T_SET_MODE, bytes([mode]), timeout=2.0)
+
+
+def set_154(link, channel, power):
+    in_mode(link, 1)
+    applied = parse_154_config(link.call(T_154_CONFIG, build_154_config(channel, power)))
+    if applied["tx_dbm"] != power:
+        print("power: asked for %d dBm, the C5 applies %d dBm" % (power, applied["tx_dbm"]))
+    return applied
+
+
+def run_154(link, a):
+    if a.cmd in ("154-config", "154-rx", "154-tx") and a.channel is None:
+        raise RadioError("--channel is needed")
+    if a.cmd == "154-config":
+        for k, v in set_154(link, a.channel, a.power).items():
+            print("%-12s %s" % (k, v))
+    elif a.cmd == "154-scan":
+        try:
+            mask = parse_channels(a.channels)
+        except ValueError as e:
+            raise RadioError(str(e))
+        in_mode(link, 1)
+        link.call(T_154_ED_SCAN, build_154_ed_req(mask, a.dwell))
+        wait = bin(mask).count("1") * a.dwell / 1000.0 + 3.0
+        end = time.monotonic() + wait
+        found = None
+        while found is None and time.monotonic() < end:
+            for t, pl in link.pump(0.1):
+                if t == T_154_ED_SCAN:
+                    found = parse_154_ed(pl)
+        if found is None:
+            raise RadioError("the scan did not finish in %.0f s" % wait)
+        print("channel  dBm")
+        for ch, dbm in found:
+            print("%7d  %s" % (ch, "-" if dbm == -128 else dbm))
+    elif a.cmd == "154-rx":
+        set_154(link, a.channel, a.power)
+        log = RxLog(a.pcap)
+        try:
+            link.call(T_154_RX, bytes([1]))
+            end = time.monotonic() + a.seconds
+            while time.monotonic() < end:
+                log.add(link.pump(0.1))
+            link.call(T_154_RX, bytes([0]))
+            log.add(link.pump(0.1))
+        finally:
+            log.close()
+        print("%d frames%s" % (log.count, " -> " + a.pcap if a.pcap else ""))
+    elif a.cmd == "154-tx":
+        if len(a.args) != 1:
+            raise RadioError("154-tx needs the frame as hex")
+        try:
+            frame = bytes.fromhex(a.args[0])
+        except ValueError:
+            raise RadioError("the frame is not hex")
+        if not 3 <= len(frame) <= 125:
+            raise RadioError("the frame is 3-125 bytes, without its FCS")
+        set_154(link, a.channel, a.power)
+        res = link.call(T_154_TX, bytes([1 if a.cca else 0]) + frame)
+        code = res[0] if res else 4
+        print("tx: %s (FCS %04x added by the radio)" % (TX_RESULTS[code] if code < len(TX_RESULTS) else code,
+                                                       fcs(frame)))
+        return 0 if code == 0 else 1
+    elif a.cmd == "154-stats":
+        in_mode(link, 1)
+        for k, v in parse_154_stats(link.call(T_154_STATS)).items():
+            print("%-12s %s" % (k, v))
+    return 0
 
 
 def selftest():
@@ -246,6 +459,53 @@ def selftest():
         frames += p.feed(stream[i:i + 7])
     check([f[1] for f in frames] == [T_HELLO, T_PING], "parser frames")
     check(frames[1][3] == b"x" * MAX_PAYLOAD, "parser payload")
+    # the 802.15.4 payloads: bytes from the C codecs (sapp_radio/shared/srp_154.c)
+    check(fcs(b"123456789") == 0x2189, "fcs check value")
+    check(fcs(bytes.fromhex("03085affffffff07")) == 0x4057, "fcs beacon request")
+    check(build_154_config(26, -12, 1, 0xBEEF, 0x1234).hex() == "1af40100efbe3412", "154 config bytes")
+    check(parse_154_config(bytes.fromhex("1af40100efbe3412")) ==
+          dict(channel=26, tx_dbm=-12, flags=1, pan_id="0xbeef", short_addr="0x1234"), "154 config parse")
+    fr = parse_154_frame(bytes.fromhex("98badcfeb7c80f000a03085affffffff075740") + b"\x99")
+    check(fr["ts"] == 0xFEDCBA98 and fr["rssi"] == -73 and fr["lqi"] == 200 and fr["channel"] == 15 and
+          fr["flags"] == 0 and fr["psdu"].hex() == "03085affffffff075740", "154 frame parse")
+    check(fcs(fr["psdu"]) == 0, "frame from the C5 ends in a good FCS")
+    for bad in ("98badcfeb7c80f000a03085affffffff0757", "98badcfeb7c80f00", "98badcfeb7c80f0000",
+                "98badcfeb7c80f0080" + "00" * 128):
+        try:
+            parse_154_frame(bytes.fromhex(bad))
+            check(False, "short frame event " + bad)
+        except RadioError:
+            pass
+    check(build_154_ed_req(0x07FFF800, 100).hex() == "00f8ff076400", "154 scan request bytes")
+    check(parse_154_ed(bytes.fromhex("030ba10fc41aa8")) == [(11, -95), (15, -60), (26, -88)], "154 scan parse")
+    for bad in ("", "0b", "030ba10fc41a", "010a00", "011b00", "11" + "0b00" * 17):
+        try:
+            parse_154_ed(bytes.fromhex(bad))
+            check(False, "bad scan event " + bad)
+        except RadioError:
+            pass
+    st = parse_154_stats(bytes.fromhex("e8030000020000000000000005000000010000000f01"))
+    check(st == dict(rx_frames=1000, rx_dropped=2, rx_bad_fcs=0, tx_frames=5, tx_failed=1, channel=15, receiving=1),
+          "154 stats parse")
+    try:
+        parse_154_stats(bytes(21))
+        check(False, "short stats")
+    except RadioError:
+        pass
+    check(parse_channels("11-26") == 0x07FFF800 and parse_channels("15") == 1 << 15 and
+          parse_channels("11,15,20-22") == (1 << 11) | (1 << 15) | (7 << 20), "channel list")
+    for bad in ("10", "27", "26-11", "x"):
+        try:
+            parse_channels(bad)
+            check(False, "channel list " + bad)
+        except ValueError:
+            pass
+    # the clock wraps at 2^32 us; the PCAP header and a record
+    c = Clock()
+    check([c.unwrap(t) for t in (4294967000, 100, 600)] == [0, 396, 896], "clock unwrap")
+    check(pcap_header().hex() == "d4c3b2a1020004000000000000000000ffff0000c3000000", "pcap header")
+    check(pcap_record(1700000000123456, b"\x01\x02\x03").hex() ==
+          "00f1536540e2010003000000030000000102" "03", "pcap record")
     print("selftest: %s" % ("ok" if fails == 0 else "%d failed" % fails))
     return 1 if fails else 0
 
@@ -254,9 +514,17 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="serial port of the C5 (bench build: its USB port)")
     ap.add_argument("--baud", type=int, default=115200)
-    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "selftest"])
+    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "selftest",
+                                    "154-config", "154-scan", "154-rx", "154-tx", "154-stats"])
     ap.add_argument("args", nargs="*")
     ap.add_argument("--sold", action="store_true", help="region: mark the unit as sold")
+    ap.add_argument("--channel", type=int, help="154-*: channel 11-26")
+    ap.add_argument("--power", type=int, default=0, help="154-*: transmit power in dBm (the C5 caps it); default 0")
+    ap.add_argument("--channels", default="11-26", help="154-scan: e.g. 11-26 or 11,15,20-22")
+    ap.add_argument("--dwell", type=int, default=100, help="154-scan: ms per channel, 1-1000")
+    ap.add_argument("--seconds", type=float, default=10, help="154-rx: how long to capture")
+    ap.add_argument("--pcap", help="154-rx: also write the frames to this PCAP file")
+    ap.add_argument("--cca", action="store_true", help="154-tx: listen first, give up if the channel is busy")
     a = ap.parse_args()
     if a.cmd == "selftest":
         return selftest()
@@ -287,14 +555,19 @@ def main():
             now = link.call(T_SET_REGION, bytes([region, 1 if a.sold else 0]))
             print("region:", REGIONS.get(now[0], "?"))
         elif a.cmd == "mode":
-            now = link.call(T_SET_MODE, bytes([MODES.index(a.args[0])]), timeout=2.0)
-            print("mode:", MODES[now[0]])
+            name = a.args[0]
+            mode = int(name) if name.isdigit() else MODES.index(name)
+            now = link.call(T_SET_MODE, bytes([mode]), timeout=2.0)
+            print("mode:", MODES[now[0]] if now[0] < len(MODES) else now[0])
         elif a.cmd == "reboot":
             link.call(T_REBOOT)
             print("restarting")
         elif a.cmd == "cc":
             cc_command(link, a.args)
-    except RadioError as e:
+        elif a.cmd.startswith("154-"):
+            link.events = []
+            return run_154(link, a)
+    except (RadioError, ValueError) as e:
         print("error:", e)
         return 1
     for t, pl in link.events:

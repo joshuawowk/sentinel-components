@@ -1,0 +1,39 @@
+# The raw IEEE 802.15.4 radio mode (mode_802154.c): capture, energy scan and single-frame send.
+
+config C5R_MODE_802154
+    bool "Raw IEEE 802.15.4 mode"
+    depends on SOC_IEEE802154_SUPPORTED
+    select IEEE802154_ENABLED
+    default y
+    help
+        Lets the Tab5 capture every 802.15.4 frame on one channel (Zigbee, Thread and Matter
+        traffic), scan the 2.4 GHz channels for energy and send single frames. Left out, the
+        C5 answers these requests as not built in.
+
+config C5R_154_CHANNEL
+    int "Channel the mode starts on (11-26)"
+    depends on C5R_MODE_802154
+    range 11 26
+    default 15
+    help
+        The Tab5 can change it at any time. Channel 15 is a common Zigbee channel that sits clear
+        of the busiest Wi-Fi channels (1, 6 and 11).
+
+config C5R_154_MAX_TX_DBM
+    int "Highest transmit power outside Licensed Laboratory (dBm)"
+    depends on C5R_MODE_802154
+    range -24 20
+    default 10
+    help
+        The most power the C5 sends at when the region is anything but Licensed Laboratory
+        (which allows up to 20 dBm). The Tab5's request is lowered to this limit, and the reply
+        says what was applied. The radio itself may offer less.
+
+config C5R_154_RX_QUEUE
+    int "Received frames held for the link"
+    depends on C5R_MODE_802154
+    range 8 64
+    default 32
+    help
+        How many captured frames wait in RAM while the link to the Tab5 is busy. Each takes
+        about 135 bytes. When the queue is full, further frames are dropped and counted.
