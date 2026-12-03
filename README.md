@@ -10,13 +10,15 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_core/` | App lifecycle, console, settings, app password, crash log, SD-card settings import |
 | `sapp_gfx/` | LVGL on the Tab5 panel; screenshot and input-injection commands |
 | `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, network console, mDNS |
+| `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
 
 History preserved from the original `sentinel-apps` monorepo. Built with ESP-IDF **v5.4.1**.
 
 CI builds every component into one Tab5 image (`test_apps/build_all`, the apps' shared settings)
-on each pull request. Locally: `cd test_apps/build_all && idf.py build`.
+and runs the host unit tests (`tests/host`) on each pull request. Locally: `cd test_apps/build_all && idf.py build`;
+`cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-dir build/host`.
 
 ## License
 

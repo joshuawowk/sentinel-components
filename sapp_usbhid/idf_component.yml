@@ -1,0 +1,5 @@
+dependencies:
+  idf: ">=5.4"
+  # USB-C as a keyboard, mouse and console to the host (TinyUSB on the OTG FS controller).
+  # Same pin as sentinel-kvm.
+  espressif/esp_tinyusb: "2.4.0"

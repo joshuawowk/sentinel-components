@@ -5,6 +5,7 @@
 #include "gfx.h"
 #include "sapp.h"
 #include "sapp_net.h"
+#include "sapp_usbhid.h"
 #include "tc358743.h"
 #include "usb/uvc_host.h"
 
@@ -12,6 +13,7 @@ static const void *const used[] = {
     (const void *)sapp_init,        /* sapp_core */
     (const void *)gfx_init,         /* sapp_gfx */
     (const void *)net_start,        /* sapp_net */
+    (const void *)usbhid_init,      /* sapp_usbhid */
     (const void *)board_init,       /* tab5_board */
     (const void *)tc358743_probe,   /* tc358743 */
     (const void *)uvc_host_install, /* usb_host_uvc */
