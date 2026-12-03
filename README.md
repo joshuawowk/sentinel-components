@@ -127,7 +127,8 @@ not yet run on hardware, because no C5 is wired to a Tab5 yet.
   without a good frame, and `sapp_radio` pings once a second to keep the rate, so the next app
   finds the C5 at 115200.
 - **Messages so far:** hello (firmware version, protocol, C5 MAC, capabilities, region, mode),
-  ping, status, link rate, restart, region and mode. There are no radio modes yet. 802.15.4,
+  ping, status, link rate, restart, region and mode, and the CC1101 module's (below). There are
+  no radio modes yet. 802.15.4,
   the Thread radio co-processor, Wi-Fi, BLE, ESP-NOW and the SPI modules each come with the task
   that needs them, as message types registered with `svc_register()`. The C5 runs one 2.4 GHz
   mode at a time.
@@ -139,6 +140,17 @@ not yet run on hardware, because no C5 is wired to a Tab5 yet.
   "C5 radio service" on the C5); the Grove route is UART1, TX GPIO53 and RX GPIO54. The C5's log
   goes to its USB port. The C5's EN and BOOT pins are not wired to the Tab5: it is reset and
   flashed over its own USB port.
+- **CC1101 module** (`shared/srp_cc1101.h`, `include/sapp_radio_cc1101.h`, the C5's
+  `mod_cc1101.c`): an Ebyte E07-433M20S on the C5's SPI bus, probed at boot (`SRP_CAP_CC1101`).
+  Sweeps (RSSI against frequency), packet receive and transmit with the app's settings (2-FSK,
+  GFSK, OOK, 4-FSK, MSK; up to 1024-byte packets on receive, 255 on transmit), on-off keying
+  capture as pulse and gap durations (for 433 MHz sensors), and an RSSI stream at one frequency.
+  Transmit follows the region: in US/Canada only 433.05 to 434.79 MHz, at the chip's minimum
+  output (PATABLE 0x00, `SRP_CC_TX_MIN`, until a bench measurement shows more stays under the
+  15.231(e) limit of about -22.4 dBm EIRP), at most 1 s per transmission with 30 times that (at least 10 s) of quiet
+  (FCC 15.231(e), ISED RSS-210); Licensed Laboratory lifts these. Wiring on today's board: CS
+  GPIO3, GDO0 GPIO4 (the nRF24's lines too, so one module at a time), GDO2 not wired. Console
+  `cc1101`; PC bench `tools/srp.py cc`. Not yet run on hardware.
 - **Console:** `radio`, `radio ping [COUNT] [BYTES]`, `radio stat`, `radio rate BIT/S [rtscts]`,
   `radio mode NAME`, `radio reboot`.
 - **Tests.** `tests/host/test_srp.c` covers the codec and the parser (noise, damage, every split

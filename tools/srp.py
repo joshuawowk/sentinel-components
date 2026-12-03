@@ -10,6 +10,12 @@ which carries the protocol on the C5's own USB port, then
     tools/srp.py --port /dev/ttyACM0 region us|lab [--sold]
     tools/srp.py --port /dev/ttyACM0 mode idle
     tools/srp.py --port /dev/ttyACM0 reboot
+    tools/srp.py --port /dev/ttyACM0 cc info                   # CC1101 module (srp_cc1101.h)
+    tools/srp.py --port /dev/ttyACM0 cc sweep 425e6 25e3 1001 [seconds]
+    tools/srp.py --port /dev/ttyACM0 cc rssi 433.92e6 [seconds]
+    tools/srp.py --port /dev/ttyACM0 cc pulses 433.92e6 [seconds]
+    tools/srp.py --port /dev/ttyACM0 cc packets [seconds]
+    tools/srp.py --port /dev/ttyACM0 cc stop
     tools/srp.py selftest            # codec checks against the C encoder's bytes; no device
 
 Wi-Fi mode (each command switches the C5 into Wi-Fi mode first when it is not in it; the C5 keeps
@@ -47,6 +53,7 @@ ERRORS = {1: "unknown message", 2: "bad request", 3: "busy", 4: "not allowed", 5
           6: "module not fitted", 7: "C5 internal error", 8: "radio mode not running"}
 MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now"]
 REGIONS = {0: "none", 1: "US/Canada", 2: "Licensed Laboratory"}
+T_CC_INFO, T_CC_CONFIG, T_CC_SWEEP, T_CC_PACKETS, T_CC_PULSES, T_CC_RSSI, T_CC_TX, T_CC_STOP = range(0x50, 0x58)
 
 
 def crc8(data):
@@ -193,6 +200,68 @@ def parse_status(pl):
     d.update(mode=MODES[vals[7]] if vals[7] < len(MODES) else "?", region=REGIONS.get(vals[8], "?"),
              reset_reason=vals[9])
     return d
+
+
+def show_cc_event(t, pl):
+    """One CC1101 event as a line (layouts in sapp_radio/shared/srp_cc1101.h)."""
+    if t == T_CC_SWEEP and len(pl) >= 16:
+        sweep, start, step, total, first, n = struct.unpack_from("<HIIHHH", pl)
+        v = struct.unpack_from("<%dh" % n, pl, 16)
+        peak = max(range(n), key=lambda i: v[i])
+        print("sweep %d: points %d-%d of %d, peak %.1f dBm at %.4f MHz, floor %.1f dBm" %
+              (sweep, first, first + n - 1, total, v[peak] / 2, (start + (first + peak) * step) / 1e6,
+               sorted(v)[n // 2] / 2))
+    elif t == T_CC_RSSI and len(pl) >= 12:
+        t_ms, freq, every, n = struct.unpack_from("<IIHH", pl)
+        v = struct.unpack_from("<%dh" % n, pl, 12)
+        print("rssi %.4f MHz: %s dBm" % (freq / 1e6, " ".join("%.1f" % (x / 2) for x in v)))
+    elif t == T_CC_PULSES and len(pl) >= 12:
+        t_ms, freq, rssi, n = struct.unpack_from("<IIhH", pl)
+        us = struct.unpack_from("<%dH" % n, pl, 12)
+        print("burst at %u ms, %.1f dBm, %d durations: %s%s" %
+              (t_ms, rssi / 2, n, " ".join(str(x) for x in us[:24]), " ..." if n > 24 else ""))
+    elif t == T_CC_PACKETS and len(pl) >= 10:
+        t_ms, rssi, lqi, crc, n = struct.unpack_from("<IhBBH", pl)
+        print("packet at %u ms, %.1f dBm, LQI %d, CRC %s: %s" %
+              (t_ms, rssi / 2, lqi, {0: "bad", 1: "good"}.get(crc, "-"), pl[10:10 + n].hex()))
+    elif t == T_CC_TX and len(pl) >= 8:
+        sent, n, air = struct.unpack_from("<HHI", pl)
+        print("sent %d x %d bytes in %d ms" % (sent, n, air))
+    else:
+        print("event 0x%02x, %d bytes" % (t, len(pl)))
+
+
+def cc_command(link, args):
+    sub = args[0] if args else "info"
+    num = lambda i, d: float(args[i]) if len(args) > i else d
+    if sub == "info":
+        pl = link.call(T_CC_INFO)
+        part, ver, job, marc, freq, lo, hi, pk, bu, tx = struct.unpack_from("<BBBBIIIIII", pl)
+        print("CC1101 partnum 0x%02x version 0x%02x, job 0x%02x, state %d, %.4f MHz, rated %.1f-%.1f MHz, "
+              "%d packets, %d bursts, %d sent" % (part, ver, job, marc, freq / 1e6, lo / 1e6, hi / 1e6, pk, bu, tx))
+        return
+    if sub == "stop":
+        link.call(T_CC_STOP)
+        print("stopped")
+        return
+    if sub == "sweep":
+        start, step, count = int(num(1, 425e6)), int(num(2, 25e3)), int(num(3, 1001))
+        link.call(T_CC_SWEEP, struct.pack("<IIHHIH", start, step, count, 0, 58000, 0))
+        secs = num(4, 5)
+    elif sub == "rssi":
+        link.call(T_CC_RSSI, struct.pack("<IIHH", int(num(1, 433.92e6)), 0, 50, 10))
+        secs = num(2, 5)
+    elif sub == "pulses":
+        link.call(T_CC_PULSES, struct.pack("<IIhHHH", int(num(1, 433.92e6)), 270000, 0, 0, 0, 0))
+        secs = num(2, 10)
+    elif sub == "packets":
+        link.call(T_CC_PACKETS, b"\x01")
+        secs = num(1, 10)
+    else:
+        raise RadioError("cc: info, sweep, rssi, pulses, packets or stop")
+    for t, pl in link.pump(secs):
+        show_cc_event(t, pl)
+    link.call(T_CC_STOP)
 
 
 def fcs(data):
@@ -890,7 +959,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="serial port of the C5 (bench build: its USB port)")
     ap.add_argument("--baud", type=int, default=115200)
-    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "selftest",
+    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "selftest",
                                     "154-config", "154-scan", "154-rx", "154-tx", "154-stats",
                                     "wifi-scan", "wifi-connect", "wifi-state", "wifi-ping", "wifi-ftm", "wifi-csi",
                                     "wifi-config", "wifi-disconnect"])
@@ -956,6 +1025,8 @@ def main():
         elif a.cmd == "reboot":
             link.call(T_REBOOT)
             print("restarting")
+        elif a.cmd == "cc":
+            cc_command(link, a.args)
         elif a.cmd.startswith("154-"):
             link.events = []
             return run_154(link, a)

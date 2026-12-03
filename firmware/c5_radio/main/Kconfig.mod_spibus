@@ -1,0 +1,31 @@
+menu "Module SPI bus"
+    depends on C5R_MOD_CC1101
+
+    config C5R_SPI_SCK_GPIO
+        int "SCK GPIO"
+        range 0 28
+        default 6
+        help
+            Sentinel's C5 build shares SPI2 between the C5's SD card and the radio modules:
+            SCK GPIO6, MOSI GPIO7, MISO GPIO2.
+
+    config C5R_SPI_MOSI_GPIO
+        int "MOSI GPIO"
+        range 0 28
+        default 7
+
+    config C5R_SPI_MISO_GPIO
+        int "MISO GPIO"
+        range 0 28
+        default 2
+
+    config C5R_SPI_SD_CS_GPIO
+        int "SD card CS GPIO (-1: no card on the bus)"
+        range -1 28
+        default 10
+        help
+            The C5's SD card sits on the same bus with its chip select on GPIO10. When this
+            firmware starts the bus, it holds that line high so the card ignores the modules'
+            traffic. Nothing else here uses the card.
+
+endmenu
