@@ -118,8 +118,10 @@ class Link:
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             reply = None
+            # Read what has arrived, or wait for one byte: read(4096) would wait out the timeout.
+            data = self.ser.read(max(1, self.ser.in_waiting))
             # take the whole batch: an event can follow the reply in the same read
-            for flags, t, seq, pl in self.parser.feed(self.ser.read(4096)):
+            for flags, t, seq, pl in self.parser.feed(data):
                 if flags & F_EVENT:
                     self.events.append((t, pl))
                 elif flags & F_REPLY and t == mtype and seq == self.seq:
@@ -138,7 +140,7 @@ class Link:
         """Read for `seconds`; returns the events (type, payload) that came, calls' included."""
         end = time.monotonic() + seconds
         while True:
-            for flags, t, seq, pl in self.parser.feed(self.ser.read(4096)):
+            for flags, t, seq, pl in self.parser.feed(self.ser.read(max(1, self.ser.in_waiting))):
                 if flags & F_EVENT:
                     self.events.append((t, pl))
             if time.monotonic() >= end:
