@@ -1,54 +1,54 @@
 # Licensing
 
-sentinel-components is **dual-licensed**. The commercial licence and the contributor terms are drafts
+sentinel-components is **dual-licensed**. The commercial license and the contributor terms are drafts
 (2026-12-02) awaiting an attorney's review.
 
-| You are | Your licence |
+| You are | Your license |
 |---|---|
 | Using it for yourself, a hobby, study, research, a school, a charity or another noncommercial purpose | [PolyForm Noncommercial 1.0.0](LICENSE), free |
 | The owner of a Sentinel device you bought | The [Sentinel Device Commercial License](COMMERCIAL-LICENSE.md) for that device |
-| Anyone else who wants commercial use | A commercial licence from Josh Wowk. For now, ask by opening an issue titled "Commercial licence request" at <https://github.com/joshuawowk/sentinel-components/issues> (interim contact; see the note below). |
+| Anyone else who wants commercial use | A commercial license from Josh Wowk. For now, ask by opening an issue titled "Commercial license request" at <https://github.com/joshuawowk/sentinel-components/issues> (interim contact; see the note below). |
 
 > **Interim contact.** A dedicated licensing email address will replace the GitHub Issues link
 > above. Issues are public, so leave confidential details out of the request; the reply will
 > move the conversation to a private channel.
 
-## The public licence
+## The public license
 
 [PolyForm Noncommercial 1.0.0](LICENSE): use, change and share the software for any
 noncommercial purpose. Commercial use is not allowed under it. Anyone who passes the software on
-must pass on the licence terms and this line:
+must pass on the license terms and this line:
 
     Required Notice: Copyright (c) 2026 Josh Wowk (https://github.com/joshuawowk)
 
-## The device licence
+## The device license
 
 Each Sentinel device bought from Josh Wowk, or a reseller he has authorized, comes with a
-commercial licence for its owner ([COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)).
+commercial license for its owner ([COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)).
 
 - **Allows:** commercial use, and changing the software in any way, on that device.
 - **Does not allow:** distributing, reselling or sublicensing the software or changed versions
   of it, or building competing products from it.
 - **One owner, one device:** it does not pass to a later owner of the device. Selling the device
-  itself is fine; the buyer gets the public licence.
+  itself is fine; the buyer gets the public license.
 
-## Parts under other licences
+## Parts under other licenses
 
-These parts are other people's work. They keep their own licences, and neither licence above
+These parts are other people's work. They keep their own licenses, and neither license above
 applies to them.
 
-| Path | Licence | From |
+| Path | License | From |
 |---|---|---|
 | `usb_host_uvc/` | Apache-2.0 (its `LICENSE`); the Sentinel changes are marked in the source | Espressif's esp-usb |
 | `tab5_board/panel_tables.c` | As its header says (Apache-2.0 / MIT) | M5Stack's M5Tab5-UserDemo |
 | `sapp_wg/wireguard/` | BSD-3-Clause (its `LICENSE`), and MIT for `crypto/refc/x25519.*`; the Sentinel changes are listed in its `PROVENANCE.md` and marked in the source | esphome-libs/wireguard and trombik/esp_wireguard |
-| Third-party code built into the firmware: ESP-IDF and the components fetched from the ESP Component Registry (see `dependencies.lock` or each `idf_component.yml`) | Their own licences, mostly Apache-2.0 and MIT | Espressif and others |
+| Third-party code built into the firmware: ESP-IDF and the components fetched from the ESP Component Registry (see `dependencies.lock` or each `idf_component.yml`) | Their own licenses, mostly Apache-2.0 and MIT | Espressif and others |
 
 ## Earlier versions
 
-Commits up to `6a4aaa5` were published on GitHub under the MIT licence on 2026-12-02. Anyone who got those versions keeps the MIT licence for them; this change applies to later versions.
+Commits up to `6a4aaa5` were published on GitHub under the MIT license on 2026-12-02. Anyone who got those versions keeps the MIT license for them; this change applies to later versions.
 
 ## Contributing
 
-Outside contributions need the contributor terms in [CLA.md](CLA.md), so that both licences can
+Outside contributions need the contributor terms in [CLA.md](CLA.md), so that both licenses can
 keep being offered.

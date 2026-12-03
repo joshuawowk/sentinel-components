@@ -5,7 +5,7 @@ power keys, and an optional CDC-ACM console. TinyUSB runs on the P4's OTG FS con
 `sapp_usb_c_to_otg()` (sapp_core) moves onto the USB-C PHY; going back to the USB-Serial-JTAG
 console is a restart of the app.
 
-From Sentinel KVM's `main/usb_dev.c` and `main/hid_keys.c` (same author and licence), so that every
+From Sentinel KVM's `main/usb_dev.c` and `main/hid_keys.c` (same author and license), so that every
 app that is a HID device uses one copy. Changes from KVM's version:
 
 - `kvm_*` calls are `hid_*`; `usbdev_init()` is `usbhid_init(const usbhid_cfg_t *)`.

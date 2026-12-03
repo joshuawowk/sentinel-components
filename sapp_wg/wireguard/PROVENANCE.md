@@ -1,9 +1,9 @@
 # Where the code in this folder comes from
 
-The WireGuard protocol code for `sapp_wg`. It is not under the repository's licence: each file
+The WireGuard protocol code for `sapp_wg`. It is not under the repository's license: each file
 keeps its own.
 
-| Files | Source | Licence |
+| Files | Source | License |
 |---|---|---|
 | `crypto.c`, `crypto.h`, `wireguard.c`, `wireguard.h`, `wireguardif.c`, `wireguardif.h`, `wireguard-platform.c`, `wireguard-platform.h`, `esp_wireguard_err.h`, `esp_wireguard_log.h`, `crypto/refc/blake2s.*`, `crypto/refc/chacha20.*`, `crypto/refc/chacha20poly1305.*`, `crypto/refc/poly1305-donna*` | [esphome-libs/wireguard](https://github.com/esphome-libs/wireguard) 0.4.8, commit `9b7660fed27151abdcbf32b43861044cf4a32497` (2026-10-06): a fork of trombik/esp_wireguard and droscy/esp_wireguard, which grew out of Daniel Hope's wireguard-lwip | BSD-3-Clause, [`LICENSE`](LICENSE) |
 | `crypto/refc/x25519.c`, `crypto/refc/x25519.h` | [trombik/esp_wireguard](https://github.com/trombik/esp_wireguard), commit `9217c5be0836e908005301ad2c2d42009e560c0e` (2024-10-10); originally from STROBE by Cryptography Research | MIT, [`crypto/refc/x25519-license.txt`](crypto/refc/x25519-license.txt) |
