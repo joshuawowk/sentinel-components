@@ -5,6 +5,10 @@
 #include "esp_err.h"
 #include "lvgl.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define GFX_W 1280      /* logical (landscape) resolution */
 #define GFX_H 720
 
@@ -69,3 +73,7 @@ lv_display_t *gfx_display(void);
 
 /* Register shot, tap, drag, touch2, hold, holddrag, touch, rot, settle and bl on the console. */
 void gfx_register_cmds(void);
+
+#ifdef __cplusplus
+}
+#endif
