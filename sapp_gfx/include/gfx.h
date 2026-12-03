@@ -131,7 +131,15 @@ void gfx_kbd_focus(lv_obj_t *obj);
  */
 typedef bool (*gfx_kbd_raw_fn_t)(lv_obj_t *obj, uint8_t usage, uint8_t modifier, void *arg);
 void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg);
+/* The A164 is attached, or a remote keyboard (gfx_kbd_remote_key) was used in the last minute. */
 bool gfx_kbd_present(void);
+/*
+ * A key from a keyboard elsewhere (a browser showing the screen, say): pressed and released as
+ * if typed on the A164, which need not be attached. For a minute after each such key the
+ * keyboard counts as attached (focus outlines, on-screen keyboards hidden), as for the A164.
+ * Any task.
+ */
+void gfx_kbd_remote_key(uint8_t usage, uint8_t modifier);
 /* Queue an LVGL key (LV_KEY_* or a character, UTF-8 bytes packed in memory order) for the
  * focused control as if typed, bypassing the navigation above. Any task; test automation. */
 bool gfx_kbd_inject(uint32_t lv_key);
