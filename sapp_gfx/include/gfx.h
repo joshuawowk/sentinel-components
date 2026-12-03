@@ -101,7 +101,12 @@ void gfx_register_cmds(void);
 void gfx_kbd_mark_escape(lv_obj_t *obj);
 /* Any key presses `obj` (LV_EVENT_PRESSED) and is used up, e.g. to stop a countdown. */
 void gfx_kbd_mark_any_key(lv_obj_t *obj);
-/* Give `obj` the keyboard focus (a text field the app has just opened, say). */
+/*
+ * Give `obj` the keyboard focus (a text field the app has just opened, say). This also holds
+ * across a dialog opening or closing: focus a dialog's control as it opens and Esc later comes
+ * back to the page's focused control; focus a page control as the dialog closes and it keeps
+ * the focus (by default the focus returns to where it was on the page).
+ */
 void gfx_kbd_focus(lv_obj_t *obj);
 /*
  * Raw keys, for a terminal. While `obj` has the keyboard focus every key press goes to `fn`
