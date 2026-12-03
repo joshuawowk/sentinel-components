@@ -29,6 +29,28 @@ static void *s_cb_ctx;
 static char s_err[64];
 static int s_fails;
 static uint32_t s_last_tx;
+static volatile int s_want;             /* tasks waiting for the lock: the link task steps aside */
+static TaskHandle_t s_holder;           /* who holds the lock (events run inside it) */
+
+static bool take_lock(TickType_t wait)
+{
+    if (s_holder == xTaskGetCurrentTaskHandle()) {
+        return false;                   /* from an event callback: it already holds the lock */
+    }
+    __atomic_add_fetch(&s_want, 1, __ATOMIC_SEQ_CST);
+    bool ok = xSemaphoreTake(s_lock, wait) == pdTRUE;
+    __atomic_sub_fetch(&s_want, 1, __ATOMIC_SEQ_CST);
+    if (ok) {
+        s_holder = xTaskGetCurrentTaskHandle();
+    }
+    return ok;
+}
+
+static void give_lock(void)
+{
+    s_holder = NULL;
+    xSemaphoreGive(s_lock);
+}
 
 static bool flow_wired(void)
 {
@@ -158,6 +180,7 @@ static void link_task(void *arg)
     uint32_t next_try = 0;
     for (;;) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
+        s_holder = xTaskGetCurrentTaskHandle();
         uint32_t now = io_now(NULL);
         if (s_restarted && s_up) {
             ESP_LOGW(TAG, "C5 restarted");
@@ -182,8 +205,12 @@ static void link_task(void *arg)
         } else {
             srp_pump(s_cl, 20);
         }
-        xSemaphoreGive(s_lock);
-        taskYIELD();
+        give_lock();
+        if (s_want) {
+            vTaskDelay(1);      /* a mutex is not handed over: let the waiting caller take it */
+        } else {
+            taskYIELD();
+        }
     }
 }
 
@@ -195,12 +222,11 @@ bool radio_ready(void)
 
 bool radio_info(srp_hello_t *out)
 {
-    if (!s_up) {
+    if (!s_up || !take_lock(pdMS_TO_TICKS(500))) {
         return false;
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
     *out = s_hello;
-    xSemaphoreGive(s_lock);
+    give_lock();
     return true;
 }
 
@@ -229,7 +255,7 @@ int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t 
     if (!s_cl || !s_up) {
         return SRP_E_BUSY;
     }
-    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(timeout_ms + LOCK_SLACK_MS)) != pdTRUE) {
+    if (!take_lock(pdMS_TO_TICKS(timeout_ms + LOCK_SLACK_MS))) {
         return SRP_E_BUSY;
     }
     int rc = srp_call(s_cl, type, req, req_len, rsp, rsp_cap, rsp_len, timeout_ms);
@@ -242,7 +268,7 @@ int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t 
     } else if (rc != SRP_E_TIMEOUT) {
         s_fails = 0;
     }
-    xSemaphoreGive(s_lock);
+    give_lock();
     return rc;
 }
 
@@ -365,6 +391,10 @@ static void cmd_radio(int argc, char **argv)
     } else if (strcmp(sub, "rate") == 0 && argc > 2) {
         uint32_t baud = (uint32_t)strtoul(argv[2], NULL, 10);
         bool rtscts = argc > 3 && strcmp(argv[3], "rtscts") == 0;
+        if (baud < SRP_BOOT_BAUD) {
+            console_err("radio rate: %u bit/s or more", (unsigned)SRP_BOOT_BAUD);
+            return;
+        }
         if (rtscts && !flow_wired()) {
             console_err("radio rate: RTS/CTS pins are not set");
             return;
@@ -373,9 +403,12 @@ static void cmd_radio(int argc, char **argv)
             console_err("radio rate: %s", srp_err_str(SRP_E_BUSY));
             return;
         }
-        xSemaphoreTake(s_lock, portMAX_DELAY);
+        if (!take_lock(portMAX_DELAY)) {
+            console_err("radio rate: %s", srp_err_str(SRP_E_BUSY));
+            return;
+        }
         int rc = srp_set_baud(s_cl, baud, rtscts);
-        xSemaphoreGive(s_lock);
+        give_lock();
         if (rc != SRP_OK) {
             console_err("radio rate: %s; at %u bit/s", srp_err_str(rc), (unsigned)radio_baud());
             return;
@@ -443,20 +476,31 @@ esp_err_t radio_init(const radio_cfg_t *cfg)
         return err;
     }
     srp_client_t *cl = heap_caps_calloc(1, sizeof(*cl), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    s_lock = xSemaphoreCreateMutex();
-    if (!cl || !s_lock) {
-        free(cl);
-        uart_driver_delete(s_cfg.uart_port);
-        return ESP_ERR_NO_MEM;
+    SemaphoreHandle_t lock = xSemaphoreCreateMutex();
+    if (!cl || !lock) {
+        goto no_mem;
     }
     const srp_io_t io = {
         .write = io_write, .read = io_read, .set_baud = io_set_baud, .now_ms = io_now, .sleep_ms = io_sleep,
     };
     srp_client_init(cl, &io, SRP_BOOT_BAUD, false);
     srp_client_on_event(cl, on_event, NULL);
+    s_lock = lock;
     s_cl = cl;
+    if (xTaskCreate(link_task, "radio", 4096, NULL, 5, NULL) != pdPASS) {
+        s_cl = NULL;
+        s_lock = NULL;
+        goto no_mem;
+    }
     console_register("radio", "radio [ping [COUNT] [BYTES] | stat | rate BIT/S [rtscts] | mode NAME | reboot]: "
                      "the C5 radio service", cmd_radio);
-    xTaskCreate(link_task, "radio", 4096, NULL, 5, NULL);
     return ESP_OK;
+
+no_mem:
+    if (lock) {
+        vSemaphoreDelete(lock);
+    }
+    free(cl);
+    uart_driver_delete(s_cfg.uart_port);
+    return ESP_ERR_NO_MEM;
 }

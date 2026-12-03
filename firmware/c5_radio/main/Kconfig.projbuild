@@ -27,8 +27,9 @@ menu "C5 radio service"
         range -1 28
         default -1
         help
-            -1 keeps the pin the UART already uses: UART0's default TX pin (U0TXD). UART1 has
-            no default pin, so it needs both TX and RX set here.
+            -1 keeps the pin the UART already uses: UART0's default pins, TX GPIO11 and RX
+            GPIO12 (XIAO ESP32-C5 pads D6 and D7), which Sentinel's C5 build wires to the Tab5.
+            UART1 has no default pin, so it needs both TX and RX set here.
 
     config C5R_UART_RX_GPIO
         int "RX GPIO (-1: the UART's default pin)"

@@ -40,6 +40,7 @@ typedef struct {
     srp_parser_t parser;
     uint8_t tx[SRP_MAX_FRAME];
     uint8_t scratch[SRP_MAX_PAYLOAD];   /* srp_ping's reply */
+    uint8_t rx[1024];
     uint8_t seq;
     uint32_t baud;
     bool rtscts;
@@ -77,8 +78,9 @@ int srp_set_mode(srp_client_t *c, uint8_t mode);
 int srp_reboot(srp_client_t *c);
 /*
  * Move both ends to a new link rate and check it with a ping. When the check fails, the Tab5
- * goes back to the old rate, waits for the C5 to do the same, and returns SRP_E_BAUD (or
- * SRP_E_TIMEOUT when the old rate no longer answers either).
+ * looks for the C5 where its rules put it (the old rate, the new one, then the boot rate) and
+ * returns SRP_E_BAUD with c->baud on the rate that answered, SRP_OK if the new rate answers after
+ * all, or SRP_E_TIMEOUT when none does. Takes up to about 6 s when the link is bad.
  */
 int srp_set_baud(srp_client_t *c, uint32_t baud, bool rtscts);
 

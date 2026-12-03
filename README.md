@@ -133,9 +133,12 @@ not yet run on hardware, because no C5 is wired to a Tab5 yet.
   mode at a time.
 - **Region.** The C5 starts in US/Canada. It accepts Licensed Laboratory unless the request
   marks the unit as sold (spec: Sentinel-Tab5 `docs/radio-ideas.md`, "Radio regions").
-- **Pins.** `sapp_radio` has no default Tab5 pins yet (menu "Sentinel radio"), and `radio_init()`
-  refuses to start until TX and RX are set. The C5 uses UART0 on its default pins unless its
-  menu "C5 radio service" says otherwise; the log goes to the C5's USB port.
+- **Pins** (Sentinel's C5 build, a XIAO ESP32-C5 on a proto module): the C5's UART0, TX GPIO11
+  (XIAO D6) and RX GPIO12 (D7), to the Tab5's UART2 on the M-Bus, TX GPIO37 (pin 14) and RX GPIO38
+  (pin 13). RTS/CTS are not wired. These are the defaults (menu "Sentinel radio" on the Tab5,
+  "C5 radio service" on the C5); the Grove route is UART1, TX GPIO53 and RX GPIO54. The C5's log
+  goes to its USB port. The C5's EN and BOOT pins are not wired to the Tab5: it is reset and
+  flashed over its own USB port.
 - **Console:** `radio`, `radio ping [COUNT] [BYTES]`, `radio stat`, `radio rate BIT/S [rtscts]`,
   `radio mode NAME`, `radio reboot`.
 - **Tests.** `tests/host/test_srp.c` covers the codec and the parser (noise, damage, every split

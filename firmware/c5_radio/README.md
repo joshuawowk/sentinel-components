@@ -18,8 +18,8 @@ restart, region and mode. It has no radio modes yet. Built with ESP-IDF v6.1; no
 | `sdkconfig.bench` | Bench build: the protocol on the C5's USB port, the log on UART0 |
 
 A radio mode adds its message types with `svc_register()` (type ranges in `srp_msg.h`), starts and
-stops through the platform's `set_mode`, and sends what it receives with `svc_event()`. A handler
-must not call `svc_event()` itself; events come from the mode's own task.
+stops through the platform's `set_mode`, and sends what it receives with `svc_event()` from any
+task. Handlers and `set_mode` run without the link's lock, so they may send events too.
 
 ## Build and flash
 

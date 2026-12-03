@@ -7,7 +7,8 @@
  * its own message types with svc_register() and sends what it receives with svc_event().
  *
  * Every call runs on one task (main.c's link task), except svc_event(), which may be called from
- * any task when the platform supplies lock() and unlock().
+ * any task when the platform supplies lock() and unlock(). Handlers and set_mode run without the
+ * lock, so they may send events, and may wait for a task that is sending one.
  */
 #pragma once
 #include <stdbool.h>
@@ -48,7 +49,8 @@ typedef struct {
 struct svc {
     svc_platform_t pf;
     srp_parser_t parser;
-    uint8_t tx[SRP_MAX_FRAME];
+    uint8_t tx[SRP_MAX_FRAME];          /* frames going out, under the lock */
+    uint8_t rsp[SRP_MAX_PAYLOAD];       /* the reply a handler builds, without the lock */
     svc_handler_t handlers[0x80];
     uint8_t region;
     uint8_t mode;

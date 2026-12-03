@@ -16,8 +16,8 @@
  * SRP_E_BUSY.
  *
  * Calls are serialised; any task may make them. Events (radio_on_event) are delivered on the link
- * task, or inside a call that was reading when they arrived: keep the callback short, and do not
- * make radio calls from it.
+ * task, or inside a call that was reading when they arrived, with the link held: keep the callback
+ * short. Radio calls from it return SRP_E_BUSY (radio_info() false).
  *
  * Console: `radio` shows the link and the C5; `radio ping [count] [bytes]`, `radio stat`,
  * `radio rate <bit/s> [rtscts]`, `radio mode <name>`, `radio reboot`.

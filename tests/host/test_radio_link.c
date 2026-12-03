@@ -22,6 +22,8 @@ static uint32_t tab5_baud = SRP_BOOT_BAUD, c5_baud = SRP_BOOT_BAUD;
 static svc_t svc;
 static int reboots;
 static int drop_next_reply;
+static int pass_replies;        /* let this many C5 frames through first, */
+static int drop_replies;        /* then lose this many on the way back */
 static int break_next_rate;     /* the C5 lands on a wrong rate once */
 
 static void put(pipe_t *p, const uint8_t *d, size_t n, uint32_t rate)
@@ -61,6 +63,12 @@ static int c5_write(void *ctx, const uint8_t *d, size_t n)
     (void)ctx;
     if (drop_next_reply) {
         drop_next_reply = 0;
+        return (int)n;
+    }
+    if (pass_replies > 0) {
+        pass_replies--;
+    } else if (drop_replies > 0) {
+        drop_replies--;
         return (int)n;
     }
     put(&to_tab5, d, n, c5_baud);
@@ -162,7 +170,7 @@ static void reset(void)
     memset(&to_tab5, 0, sizeof(to_tab5));
     now = 1000;
     tab5_baud = c5_baud = SRP_BOOT_BAUD;
-    reboots = drop_next_reply = break_next_rate = 0;
+    reboots = drop_next_reply = pass_replies = drop_replies = break_next_rate = 0;
     events = hello_events = log_events = busy_in_event = 0;
     svc_init(&svc, &C5);
     srp_client_init(&cl, &TAB5, SRP_BOOT_BAUD, false);
@@ -171,12 +179,52 @@ static void reset(void)
 
 static int h_slow_answer(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
 {
-    (void)s;
     (void)req;
     (void)cap;
+    /* a handler may send an event before its reply */
+    static const uint8_t note[] = {3, 'b', 'u', 's', 'y'};
+    svc_event(s, SRP_T_LOG, note, sizeof(note));
     memcpy(rsp, "late", 4);
     *rsp_len = 4;
     return SRP_OK;
+}
+
+/* The C5 reached the new rate but its replies were lost: the two ends must still meet. */
+static void test_rate_lost_replies(void)
+{
+    /* replies lost only during the check: the Tab5 finds the C5 on the new rate */
+    reset();
+    CHECK(srp_set_baud(&cl, 2000000, false) == SRP_OK);
+    pass_replies = 1;           /* the SET_BAUD reply, */
+    drop_replies = 3;           /* then the three check pings */
+    CHECK(srp_set_baud(&cl, 4000000, false) == SRP_OK);
+    CHECK(tab5_baud == 4000000 && c5_baud == 4000000 && cl.baud == 4000000);
+    CHECK(srp_ping(&cl, "ok", 2, 300) == SRP_OK);
+
+    /* lost on the new rate for longer: both end up on the boot rate */
+    reset();
+    CHECK(srp_set_baud(&cl, 2000000, false) == SRP_OK);
+    pass_replies = 1;
+    drop_replies = 6;           /* three checks on the new rate, then three more */
+    uint32_t t0 = now;
+    CHECK(srp_set_baud(&cl, 4000000, false) == SRP_E_BAUD);
+    CHECK(tab5_baud == SRP_BOOT_BAUD && c5_baud == SRP_BOOT_BAUD && cl.baud == SRP_BOOT_BAUD);
+    CHECK(srp_ping(&cl, "ok", 2, 300) == SRP_OK);
+    CHECK(now - t0 < 8000);
+
+    /* the SET_BAUD reply itself is lost: the call fails, and the C5 is back on the old rate */
+    reset();
+    drop_replies = 1;
+    CHECK(srp_set_baud(&cl, 2000000, false) == SRP_E_TIMEOUT);
+    CHECK(c5_baud == SRP_BOOT_BAUD && cl.baud == SRP_BOOT_BAUD);
+    CHECK(srp_ping(&cl, "ok", 2, 300) == SRP_OK);
+
+    /* RTS/CTS on the boot rate also goes back to plain after a quiet spell */
+    reset();
+    CHECK(srp_set_baud(&cl, SRP_BOOT_BAUD, true) == SRP_OK && svc.rtscts);
+    now += SRP_IDLE_REVERT_MS;
+    svc_tick(&svc);
+    CHECK(!svc.rtscts && svc.baud == SRP_BOOT_BAUD);
 }
 
 static void test_hello_and_basics(void)
@@ -264,7 +312,7 @@ static void test_rate(void)
     CHECK(tab5_baud == 2000000 && c5_baud == 2000000 && cl.baud == 2000000);
     CHECK(srp_ping(&cl, "back", 4, 300) == SRP_OK);
 
-    /* the Tab5 checks the rate but the C5 never saw a good frame: it reverts by itself */
+    /* the C5's own timer: a change that no good frame confirms is undone */
     reset();
     uint8_t req[5];
     srp_put32(req, 3000000);
@@ -345,8 +393,10 @@ static void test_lost_and_stray(void)
     svc_register(&svc, 0x10, h_slow_answer);
     uint8_t out[8];
     size_t got = 0;
+    int logs = log_events;
     CHECK(srp_call(&cl, 0x10, NULL, 0, out, sizeof(out), &got, 300) == SRP_OK);
     CHECK(got == 4 && memcmp(out, "late", 4) == 0);
+    CHECK(log_events == logs + 1 && strcmp(last_log, "busy") == 0);
 
     /* restart */
     CHECK(srp_reboot(&cl) == SRP_OK && reboots == 1);
@@ -396,5 +446,6 @@ int main(void)
     test_events_and_noise();
     test_lost_and_stray();
     test_usb_and_modes();
+    test_rate_lost_replies();
     return DONE();
 }

@@ -62,13 +62,12 @@ static void on_frame(void *ctx, const srp_frame_t *f)
 
 static int read_some(srp_client_t *c, uint32_t timeout_ms)
 {
-    uint8_t buf[256];
-    int n = c->io.read(c->io.ctx, buf, sizeof(buf), timeout_ms);
+    int n = c->io.read(c->io.ctx, c->rx, sizeof(c->rx), timeout_ms);
     if (n < 0) {
         return SRP_E_IO;
     }
     if (n > 0) {
-        srp_parser_feed(&c->parser, buf, (size_t)n, on_frame, c);
+        srp_parser_feed(&c->parser, c->rx, (size_t)n, on_frame, c);
     }
     return n;
 }
@@ -203,9 +202,22 @@ static void pause_ms(srp_client_t *c, uint32_t ms)
 {
     if (c->io.sleep_ms) {
         c->io.sleep_ms(c->io.ctx, ms);
-    } else {
-        srp_pump(c, ms);
+        return;
     }
+    uint32_t start = c->io.now_ms(c->io.ctx);
+    for (uint32_t spent = 0; spent < ms; spent = c->io.now_ms(c->io.ctx) - start) {
+        if (srp_pump(c, ms - spent) < 0) {
+            break;
+        }
+    }
+}
+
+static void use_rate(srp_client_t *c, uint32_t baud, bool rtscts)
+{
+    c->io.set_baud(c->io.ctx, baud, rtscts);
+    c->baud = baud;
+    c->rtscts = rtscts;
+    c->parser.n = 0;        /* bytes from before the change are noise now */
 }
 
 static int check_link(srp_client_t *c)
@@ -218,12 +230,24 @@ static int check_link(srp_client_t *c)
     return rc;
 }
 
+/*
+ * When the check fails, the C5 is on one of three rates, by its rules (svc.c):
+ *   the old one, after reverting a change that no good frame confirmed (SRP_BAUD_CONFIRM_MS);
+ *   the new one, when a ping reached it but its reply was lost;
+ *   the boot rate, after SRP_IDLE_REVERT_MS without a good frame.
+ * Look in that order, waiting for each rule's time.
+ */
 int srp_set_baud(srp_client_t *c, uint32_t baud, bool rtscts)
 {
     uint8_t req[5];
     srp_put32(req, baud);
     req[4] = rtscts ? SRP_BAUD_RTSCTS : 0;
     int rc = srp_call(c, SRP_T_SET_BAUD, req, sizeof(req), NULL, 0, NULL, 500);
+    if (rc == SRP_E_TIMEOUT) {
+        /* the C5 may have changed rate and lost its reply: it reverts unless a frame confirms */
+        pause_ms(c, SRP_BAUD_CONFIRM_MS + 100u);
+        return rc;
+    }
     if (rc != SRP_OK || !c->io.set_baud) {
         if (rc == SRP_OK) {
             c->baud = baud;
@@ -233,18 +257,21 @@ int srp_set_baud(srp_client_t *c, uint32_t baud, bool rtscts)
     }
     uint32_t old = c->baud;
     bool old_flow = c->rtscts;
-    if (c->io.set_baud(c->io.ctx, baud, rtscts) != 0) {
-        return SRP_E_IO;    /* the C5 reverts by itself: nothing good arrives at the new rate */
-    }
-    c->parser.n = 0;     /* bytes from before the change are noise now */
+    use_rate(c, baud, rtscts);
     pause_ms(c, RATE_SETTLE_MS);
     if (check_link(c) == SRP_OK) {
-        c->baud = baud;
-        c->rtscts = rtscts;
         return SRP_OK;
     }
-    c->io.set_baud(c->io.ctx, old, old_flow);
-    c->parser.n = 0;
+    use_rate(c, old, old_flow);
     pause_ms(c, SRP_BAUD_CONFIRM_MS + 100u);
+    if (check_link(c) == SRP_OK) {
+        return SRP_E_BAUD;
+    }
+    use_rate(c, baud, rtscts);
+    if (check_link(c) == SRP_OK) {
+        return SRP_OK;          /* it got there; only replies were lost */
+    }
+    use_rate(c, SRP_BOOT_BAUD, false);
+    pause_ms(c, SRP_IDLE_REVERT_MS + 100u);     /* counted from the C5's last good frame, at most now */
     return check_link(c) == SRP_OK ? SRP_E_BAUD : SRP_E_TIMEOUT;
 }

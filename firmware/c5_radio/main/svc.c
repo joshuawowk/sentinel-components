@@ -198,21 +198,20 @@ static void on_request(void *ctx, const srp_frame_t *f)
         return;                 /* only the C5 sends these */
     }
     svc_handler_t h = f->type < sizeof(s->handlers) / sizeof(s->handlers[0]) ? s->handlers[f->type] : NULL;
-    lock(s);
-    uint8_t *rsp = s->tx + SRP_HDR_LEN;
     size_t len = 0;
     s->err_text[0] = '\0';
-    int rc = h ? h(s, f, rsp, SRP_MAX_PAYLOAD, &len) : SRP_ERR_UNKNOWN;
-    if (rc == SRP_OK) {
-        send(s, SRP_F_REPLY, f->type, f->seq, len);
-    } else {
-        rsp[0] = (uint8_t)rc;
+    int rc = h ? h(s, f, s->rsp, sizeof(s->rsp), &len) : SRP_ERR_UNKNOWN;
+    if (rc != SRP_OK) {
+        s->rsp[0] = (uint8_t)rc;
         size_t n = strlen(s->err_text);
-        memcpy(rsp + 1, s->err_text, n);
-        send(s, SRP_F_REPLY | SRP_F_ERROR, f->type, f->seq, 1 + n);
+        memcpy(s->rsp + 1, s->err_text, n);
+        len = 1 + n;
         s->after_baud = false;
         s->after_reboot = false;
     }
+    lock(s);
+    memcpy(s->tx + SRP_HDR_LEN, s->rsp, len);
+    send(s, (uint8_t)(rc == SRP_OK ? SRP_F_REPLY : SRP_F_REPLY | SRP_F_ERROR), f->type, f->seq, len);
     unlock(s);
     if (s->after_baud) {
         s->after_baud = false;
@@ -254,7 +253,7 @@ void svc_tick(svc_t *s)
             s->confirming = false;
             change_rate(s, s->old_baud, s->old_rtscts);
         }
-    } else if (s->baud != SRP_BOOT_BAUD && now - s->last_good >= SRP_IDLE_REVERT_MS) {
+    } else if ((s->baud != SRP_BOOT_BAUD || s->rtscts) && now - s->last_good >= SRP_IDLE_REVERT_MS) {
         change_rate(s, SRP_BOOT_BAUD, false);
     }
 }

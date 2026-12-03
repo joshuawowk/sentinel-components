@@ -3,19 +3,24 @@ menu "Sentinel radio (C5 radio service)"
     config SAPP_RADIO_UART_PORT
         int "Tab5 UART for the link to the C5"
         range 0 4
-        default 1
+        default 2
+        help
+            The defaults are the M-Bus route of Sentinel's C5 build (a XIAO ESP32-C5 on a proto
+            module): UART2, Tab5 TX GPIO37 (M-Bus pin 14) to the C5's RX (GPIO12, XIAO D7), Tab5
+            RX GPIO38 (M-Bus pin 13) from the C5's TX (GPIO11, XIAO D6), no RTS/CTS. The Grove
+            route uses UART1 with TX GPIO53 and RX GPIO54 to the same C5 pins.
 
     config SAPP_RADIO_TX_GPIO
         int "Tab5 TX pin, to the C5's RX (-1: not set)"
         range -1 54
-        default -1
+        default 37
         help
-            radio_init() refuses to start until the TX and RX pins are set.
+            radio_init() refuses to start while the TX or RX pin is -1.
 
     config SAPP_RADIO_RX_GPIO
         int "Tab5 RX pin, from the C5's TX (-1: not set)"
         range -1 54
-        default -1
+        default 38
 
     config SAPP_RADIO_RTS_GPIO
         int "Tab5 RTS pin, to the C5's CTS (-1: not wired)"

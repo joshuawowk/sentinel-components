@@ -98,7 +98,7 @@ static void test_parser(void)
     srp_parser_init(&p);
     memset(&g, 0, sizeof(g));
     CHECK(srp_parser_feed(&p, stream, n, on_frame, &g) == 2);
-    for (size_t cut = 1; cut < n; cut += 97) {
+    for (size_t cut = 1; cut < n; cut++) {
         srp_parser_init(&p);
         memset(&g, 0, sizeof(g));
         srp_parser_feed(&p, stream, cut, on_frame, &g);
