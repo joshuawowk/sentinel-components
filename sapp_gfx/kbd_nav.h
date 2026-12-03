@@ -18,7 +18,9 @@ typedef enum { KBD_LEFT, KBD_RIGHT, KBD_UP, KBD_DOWN } kbd_dir_t;
  * before a small one further down. In line, b's centre must be past a's (a button at the
  * end of a row is right of the row); out of line, both b's edges must be past a's (a
  * narrower button under a wide one, its centre a little to the left, is below it, not left
- * of it). */
+ * of it). A control inside the other (a tile's corner button) is reached with Left and
+ * Right only. Distance runs from a's edge to b's near edge, so a tile below beats the small
+ * button in its top corner. */
 int64_t kbd_nav_cost(const kbd_rect_t *a, const kbd_rect_t *b, kbd_dir_t dir);
 
 /* True when no usable button of a button matrix lies past button sel in that direction:
