@@ -133,8 +133,9 @@ a cloud VM), without Tailscale. One peer, IPv4.
 - An app calls `wg_init()` after `net_start()` and adds `sapp_wg` to its components. SSH
   Terminal is the first; its `tests/device/test_vpn.sh` is the device test, against a throwaway
   peer on the PC (wireproxy, user space).
-- On a Tab5 over Wi-Fi: about 5 Mbit/s each way through the tunnel, the same as without it (the
-  Wi-Fi link is the limit); a peer that restarted is reached again within about 15 s.
+- On a Tab5 over Wi-Fi (2026-12-03, five runs): 4.8 to 5.9 Mbit/s out and 4.6 to 5.7 Mbit/s in
+  through the tunnel, while the same link gave 2.8 to 8.8 Mbit/s directly. A peer that restarted
+  is reached again within about 15 s.
 - The protocol code is esphome-libs/wireguard (BSD-3-Clause) with six fixes, listed in
   `sapp_wg/wireguard/PROVENANCE.md`. `tests/host/test_wg_handshake.c` checks a whole handshake,
   byte for byte, against an independent implementation from the WireGuard paper
