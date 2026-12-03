@@ -14,6 +14,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
 | `sapp_tls/` | The Tab5's self-signed TLS certificate, shared by an app's HTTPS servers |
 | `sapp_mirror/` | Screen mirror: the app's screen in a browser over HTTPS, with touch and keys from the browser |
+| `sapp_wg/` | WireGuard VPN client: one tunnel to a lab network, without Tailscale |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
 
@@ -90,6 +91,38 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
   "Screen shared" badge is LVGL's and is not drawn over it.
 - Sentinel Files' `tests/device/test_mirror.sh` is the device test (curl, and the page in
   headless Chromium when Playwright is there).
+
+## VPN (WireGuard)
+
+`sapp_wg` puts the app on a lab network through a WireGuard peer (a router, a `wg-quick` server,
+a cloud VM), without Tailscale. One peer, IPv4.
+
+- **Off by default.** Set it up from a `wg-quick` file: put it at `/sdcard/sentinel/wg0.conf` and
+  press "Import wg0.conf from the SD card" on the app's settings page (`wg_panel_create()`), or
+  `wg import [FILE]` on the console. The keys go into the settings, and the file is renamed to
+  `wg0.conf.done` with its keys blanked. Or `wg genkey` makes the Tab5's key pair (the public key
+  shows on the panel and with `wg pubkey`), and the settings `wg_peer`, `wg_addr`, `wg_endpoint`
+  and `wg_allowed` are set by hand. Then the switch, or `wg on`.
+- **Routes:** packets for the peer's allowed IPs go through the tunnel, everything else the usual
+  way; the local network and the endpoint itself always stay direct, so `0.0.0.0/0` sends
+  everything else through the tunnel. Once the tunnel is set up, packets for the allowed IPs
+  wait for the peer rather than take the normal route; before that (waiting for the clock or the
+  endpoint's address) they go the usual way. IPv6 entries and the `DNS` line are left out (names
+  resolve through the local network's DNS, which with `0.0.0.0/0` should be on the local network).
+- From the file it takes `PrivateKey`, `Address`, `PublicKey`, `PresharedKey`, `Endpoint`,
+  `AllowedIPs` and `PersistentKeepalive` (default 25 s); it ignores `ListenPort`, `MTU`, `Table`,
+  `SaveConfig`, `FwMark` and the `Pre`/`Post` hooks, and takes one `[Peer]`.
+- The tunnel waits for the clock to be set (the handshake carries the time, and a peer refuses
+  one older than the last it saw), follows the active interface (Wi-Fi or USB Ethernet) and
+  rebuilds when it or the address changes, and looks a host-name endpoint up again after two
+  minutes without a handshake.
+- `wg` shows the state, the last handshake and the last packet received; `wg ping IP [COUNT]`
+  pings through it.
+- An app calls `wg_init()` after `net_start()` and adds `sapp_wg` to its components.
+- The protocol code is esphome-libs/wireguard (BSD-3-Clause) with five fixes, listed in
+  `sapp_wg/wireguard/PROVENANCE.md`. `tests/host/test_wg_handshake.c` checks a whole handshake,
+  byte for byte, against an independent implementation from the WireGuard paper
+  (`tests/host/wg_vectors.py`).
 
 History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
 the apps release with today) and **v6.1** (where every repo is moving; see the launcher's

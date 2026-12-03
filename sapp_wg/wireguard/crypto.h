@@ -18,8 +18,17 @@ extern "C" {
 #define wireguard_blake2s(out,outlen,key,keylen,in,inlen) blake2s(out,outlen,key,keylen,in,inlen)
 
 // X25519 IMPLEMENTATION
-#include <sodium.h>
-#define wireguard_x25519(a,b,c) crypto_scalarmult_curve25519(a,b,c)
+// Sentinel: crypto/refc/x25519.c (Cryptography Research, MIT) instead of libsodium. RFC 7748
+// says to ignore the top bit of the u-coordinate; that implementation does not, so it is
+// cleared on a copy here. Returns 0, or -1 when the result is all zero (as libsodium does).
+#include <string.h>
+#include "crypto/refc/x25519.h"
+static inline int wireguard_x25519(uint8_t *out, const uint8_t *scalar, const uint8_t *point) {
+	uint8_t u[X25519_BYTES];
+	memcpy(u, point, sizeof(u));
+	u[X25519_BYTES - 1] &= 0x7F;
+	return x25519(out, scalar, u, 1);
+}
 
 // CHACHA20POLY1305 IMPLEMENTATION
 #include "crypto/refc/chacha20poly1305.h"

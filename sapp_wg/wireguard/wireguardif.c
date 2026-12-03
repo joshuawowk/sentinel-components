@@ -334,7 +334,7 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 							// Also check packet length!
 #if LWIP_IPV4
 							if (IPH_V(iphdr) == 4) {
-								ip_addr_copy_from_ip4(dest, iphdr->dest);
+								ip_addr_copy_from_ip4(dest, iphdr->src); // Sentinel: the source, see 4b above
 								for (x=0; x < WIREGUARD_MAX_SRC_IPS; x++) {
 									if (peer->allowed_source_ips[x].valid) {
 										if (ip_addr_netcmp(&dest, &peer->allowed_source_ips[x].ip, ip_2_ip4(&peer->allowed_source_ips[x].mask))) {
@@ -974,6 +974,12 @@ err_t wireguardif_init(struct netif *netif) {
 	// list of interfaces to try to bind wireguard to
 	const char* ifkeys[3] = {"WIFI_STA_DEF", "ETH_DEF", "PPP_DEF"};
 
+	// Sentinel: the caller's interface, when it names one
+	if (netif && netif->state && ((struct wireguardif_init_data *)netif->state)->bind_netif) {
+		err = ESP_OK;
+		underlying_netif = ((struct wireguardif_init_data *)netif->state)->bind_netif;
+	}
+
 	// ifkey will contain the selected interface key
 	const char* ifkey = NULL;
 
@@ -983,13 +989,15 @@ err_t wireguardif_init(struct netif *netif) {
 		err = esp_netif_get_netif_impl_name(esp_netif_get_handle_from_ifkey(ifkey), lwip_netif_name);
 		ESP_LOGV(TAG, "esp_netif_get_netif_impl_name(%s): %s", ifkey, esp_err_to_name(err));
 	}
-	if (err != ESP_OK) {
+	if (underlying_netif == NULL && err != ESP_OK) {
 		ESP_LOGE(TAG, "could not find an available network interface");
 		result = ERR_IF;
 		goto fail;
 	}
 
-	underlying_netif = netif_find(lwip_netif_name);
+	if (underlying_netif == NULL) {
+		underlying_netif = netif_find(lwip_netif_name);
+	}
 
 	if (underlying_netif == NULL) {
 		ESP_LOGE(TAG, "netif_find: cannot find %s (%s)", ifkey, lwip_netif_name);
@@ -1087,6 +1095,7 @@ err_t wireguardif_init(struct netif *netif) {
 		result = ERR_ARG;
 	}
 fail:
+	crypto_zero(private_key, sizeof(private_key)); // Sentinel
 	return result;
 }
 

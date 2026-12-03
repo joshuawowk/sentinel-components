@@ -41,6 +41,7 @@ applies to them.
 |---|---|---|
 | `usb_host_uvc/` | Apache-2.0 (its `LICENSE`); the Sentinel changes are marked in the source | Espressif's esp-usb |
 | `tab5_board/panel_tables.c` | As its header says (Apache-2.0 / MIT) | M5Stack's M5Tab5-UserDemo |
+| `sapp_wg/wireguard/` | BSD-3-Clause (its `LICENSE`), and MIT for `crypto/refc/x25519.*`; the Sentinel changes are listed in its `PROVENANCE.md` and marked in the source | esphome-libs/wireguard and trombik/esp_wireguard |
 | Third-party code built into the firmware: ESP-IDF and the components fetched from the ESP Component Registry (see `dependencies.lock` or each `idf_component.yml`) | Their own licences, mostly Apache-2.0 and MIT | Espressif and others |
 
 ## Earlier versions

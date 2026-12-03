@@ -26,3 +26,23 @@ set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
 add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c)
 target_include_directories(test_mirror_core PRIVATE ${MIRROR})
 add_test(NAME test_mirror_core COMMAND test_mirror_core)
+
+# sapp_wg: wg_core.c and the ciphers it uses; then wireguard.c's handshake against the vectors
+# in wg_vectors.h (made by wg_vectors.py). stubs/ stands in for the bits of lwIP and ESP-IDF
+# that wireguard.c's headers name.
+set(WG ${CMAKE_CURRENT_LIST_DIR}/../../sapp_wg)
+set(WG_CRYPTO ${WG}/wireguard/crypto.c ${WG}/wireguard/crypto/refc/blake2s.c ${WG}/wireguard/crypto/refc/chacha20.c
+              ${WG}/wireguard/crypto/refc/chacha20poly1305.c ${WG}/wireguard/crypto/refc/poly1305-donna.c
+              ${WG}/wireguard/crypto/refc/x25519.c)
+# The upstream sources are not clean under -Wextra (sign comparisons, unused parameters); the
+# ESP-IDF build does not make those errors either.
+set_source_files_properties(${WG_CRYPTO} ${WG}/wireguard/wireguard.c PROPERTIES COMPILE_OPTIONS
+                            "-Wno-sign-compare;-Wno-unused-parameter;-Wno-unused-result;-Wno-stringop-overread")
+add_executable(test_wg_core test_wg_core.c ${WG}/wg_core.c ${WG_CRYPTO})
+target_include_directories(test_wg_core PRIVATE ${WG} ${WG}/wireguard)
+add_test(NAME test_wg_core COMMAND test_wg_core)
+
+add_executable(test_wg_handshake test_wg_handshake.c ${WG}/wireguard/wireguard.c ${WG_CRYPTO})
+target_include_directories(test_wg_handshake PRIVATE ${WG}/wireguard ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_compile_definitions(test_wg_handshake PRIVATE CONFIG_WIREGUARD_MAX_SRC_IPS=8)
+add_test(NAME test_wg_handshake COMMAND test_wg_handshake)
