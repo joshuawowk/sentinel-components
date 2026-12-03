@@ -105,6 +105,11 @@ static lv_obj_t *front_scope(void)
     lv_obj_t *top = lv_layer_top();
     for (int32_t i = (int32_t)lv_obj_get_child_count(top) - 1; i >= 0; i--) {
         lv_obj_t *c = lv_obj_get_child(top, i);
+#if LV_USE_DROPDOWN
+        if (lv_obj_check_type(c, &lv_dropdownlist_class)) {
+            continue;       /* an open dropdown's list: the dropdown keeps the focus and the arrows */
+        }
+#endif
         if (!lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) {
             return c;
         }
@@ -138,11 +143,63 @@ static bool takes_keys(lv_obj_t *o)
     return false;
 }
 
+/* Widgets LVGL itself works with the keypad: Enter presses (toggles, opens) them. */
+static bool is_widget(lv_obj_t *o)
+{
+#if LV_USE_SWITCH
+    if (lv_obj_check_type(o, &lv_switch_class)) {
+        return true;
+    }
+#endif
+#if LV_USE_CHECKBOX
+    if (lv_obj_check_type(o, &lv_checkbox_class)) {
+        return true;
+    }
+#endif
+#if LV_USE_DROPDOWN
+    if (lv_obj_check_type(o, &lv_dropdown_class)) {
+        return true;
+    }
+#endif
+#if LV_USE_ROLLER
+    if (lv_obj_check_type(o, &lv_roller_class)) {
+        return true;
+    }
+#endif
+#if LV_USE_BUTTONMATRIX
+    if (lv_obj_check_type(o, &lv_buttonmatrix_class)) {
+        return true;
+    }
+#endif
+    return false;
+}
+
+/* Arrow keys go to it (choosing inside it) instead of moving the focus. */
+static bool wants_arrows(lv_obj_t *o)
+{
+#if LV_USE_BUTTONMATRIX
+    if (lv_obj_check_type(o, &lv_buttonmatrix_class)) {
+        return true;
+    }
+#endif
+#if LV_USE_ROLLER
+    if (lv_obj_check_type(o, &lv_roller_class)) {
+        return true;
+    }
+#endif
+#if LV_USE_DROPDOWN
+    if (lv_obj_check_type(o, &lv_dropdown_class) && lv_dropdown_is_open(o)) {
+        return true;
+    }
+#endif
+    return false;
+}
+
 /* A control: something that does something when pressed, or takes keys itself.
  * (Every LVGL object is clickable by default, containers included.) */
 static bool is_control(lv_obj_t *o)
 {
-    if (lv_obj_check_type(o, &lv_slider_class) || takes_keys(o)) {
+    if (lv_obj_check_type(o, &lv_slider_class) || takes_keys(o) || is_widget(o)) {
         return true;
     }
     if (!lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE)) {
@@ -151,7 +208,8 @@ static bool is_control(lv_obj_t *o)
     uint32_t n = lv_obj_get_event_count(o);
     for (uint32_t i = 0; i < n; i++) {
         uint32_t f = lv_obj_get_event_dsc(o, i)->filter & 0xFF;
-        if (f == LV_EVENT_CLICKED || f == LV_EVENT_SHORT_CLICKED || f == LV_EVENT_PRESSED) {
+        if (f == LV_EVENT_CLICKED || f == LV_EVENT_SHORT_CLICKED || f == LV_EVENT_PRESSED ||
+            (f == LV_EVENT_VALUE_CHANGED && lv_obj_has_flag(o, LV_OBJ_FLAG_CHECKABLE))) {
             return true;
         }
     }
@@ -562,6 +620,23 @@ static uint32_t handle(board_kbd_event_t ev)
             return 0;
         default:
             return chord ? 0 : (uint32_t)(uint8_t)ascii(k, shift);
+        }
+    }
+
+    if (f && wants_arrows(f)) {
+        switch (k) {
+        case K_LEFT: return LV_KEY_LEFT;
+        case K_RIGHT: return LV_KEY_RIGHT;
+        case K_UP: return LV_KEY_UP;
+        case K_DOWN: return LV_KEY_DOWN;
+        case K_ESC:
+#if LV_USE_DROPDOWN
+            if (lv_obj_check_type(f, &lv_dropdown_class)) {
+                return LV_KEY_ESC;              /* closes the open list */
+            }
+#endif
+            break;
+        default: break;
         }
     }
 
