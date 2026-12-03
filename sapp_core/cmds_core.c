@@ -72,20 +72,21 @@ static void cmd_logs(int argc, char **argv)
 
 static void cfg_print(const char *key, const char *val, void *arg)
 {
-    (void)arg;
-    console_line("%s %s", key, cfg_is_secret(key) ? (val[0] ? "<set>" : "<empty>") : val);
+    console_line("%s %s%s", key, cfg_is_secret(key) ? (val[0] ? "<set>" : "<empty>") : val,
+                 arg ? " (launcher)" : "");
 }
 
 /*
- * cfg              list settings (secrets as <set>)
+ * cfg              list settings (secrets as <set>; the launcher's shared ones marked)
  * cfg KEY          one setting
- * cfg KEY VALUE    set it ("" for empty)
- * cfg -d KEY       remove it
+ * cfg KEY VALUE    set it ("" for empty), overriding a shared one
+ * cfg -d KEY       remove it (a shared setting then applies again)
  */
 static void cmd_cfg(int argc, char **argv)
 {
     if (argc == 1) {
         cfg_foreach(cfg_print, NULL);
+        cfg_foreach_shared(cfg_print, (void *)1);
         console_ok("cfg");
         return;
     }
@@ -103,7 +104,8 @@ static void cmd_cfg(int argc, char **argv)
         if (!cfg_get_str(argv[1], val, sizeof(val))) {
             console_err("cfg %s not set", argv[1]);
         } else {
-            console_ok("cfg %s %s", argv[1], cfg_is_secret(argv[1]) ? "<set>" : val);
+            console_ok("cfg %s %s%s", argv[1], cfg_is_secret(argv[1]) ? "<set>" : val,
+                       cfg_is_shared(argv[1]) ? " (launcher)" : "");
         }
         return;
     }

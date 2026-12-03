@@ -16,3 +16,8 @@ set(GFX ${CMAKE_CURRENT_LIST_DIR}/../../sapp_gfx)
 add_executable(test_kbd_nav test_kbd_nav.c ${GFX}/kbd_nav.c)
 target_include_directories(test_kbd_nav PRIVATE ${GFX})
 add_test(NAME test_kbd_nav COMMAND test_kbd_nav)
+
+set(SHARED ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/shared)
+add_executable(test_shared test_shared.c ${SHARED}/sn_shared.c)
+target_include_directories(test_shared PRIVATE ${SHARED})
+add_test(NAME test_shared COMMAND test_shared)
