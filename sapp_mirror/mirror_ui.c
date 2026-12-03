@@ -71,7 +71,7 @@ static void refresh(lv_timer_t *t)
     } else if (!url[0]) {
         snprintf(text, sizeof(text), "On. Waiting for a network address.");
     } else {
-        snprintf(text, sizeof(text), "%s%s", url, st.watched ? "\nBeing watched now" : "\nOpen it in a browser; any user name");
+        snprintf(text, sizeof(text), "%s%s", url, st.watched ? "\nBeing watched now" : "\nOpen it in a browser");
     }
     set_text(p->state, text);
     if (p->fp && !busy && p->fp_on != (int8_t)st.on) {
