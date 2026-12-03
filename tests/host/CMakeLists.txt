@@ -11,3 +11,8 @@ set(USBHID ${CMAKE_CURRENT_LIST_DIR}/../../sapp_usbhid)
 add_executable(test_hid_keys test_hid_keys.c ${USBHID}/hid_keys.c)
 target_include_directories(test_hid_keys PRIVATE ${USBHID}/include)
 add_test(NAME test_hid_keys COMMAND test_hid_keys)
+
+set(GFX ${CMAKE_CURRENT_LIST_DIR}/../../sapp_gfx)
+add_executable(test_kbd_nav test_kbd_nav.c ${GFX}/kbd_nav.c)
+target_include_directories(test_kbd_nav PRIVATE ${GFX})
+add_test(NAME test_kbd_nav COMMAND test_kbd_nav)
