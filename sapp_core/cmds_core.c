@@ -9,6 +9,7 @@
 #include "esp_mac.h"
 #include "esp_timer.h"
 #include "sapp.h"
+#include "sapp_handoff.h"
 #include "sapp_console.h"
 #include "sapp_log.h"
 #include "sapp_settings.h"
@@ -137,6 +138,39 @@ static void cmd_tasks(int argc, char **argv)
     console_ok("tasks %u", (unsigned)n);
 }
 
+esp_err_t handoff_write(const char *app, const char *arg);
+
+/*
+ * handoff                   how this app was started: "handoff from <project> arg <text>", or none
+ * handoff APP [ARG]         ask the launcher to start APP (project name or shown name) with ARG,
+ *                           then return to it; quote either to keep spaces
+ */
+static void cmd_handoff(int argc, char **argv)
+{
+    if (argc == 1) {
+        char arg[SAPP_HANDOFF_MAX + 1], from[SAPP_HANDOFF_MAX + 1];
+        if (sapp_handoff_arg(arg, sizeof(arg), from, sizeof(from))) {
+            console_ok("handoff from %s arg %s", from[0] ? from : "-", arg[0] ? arg : "-");
+        } else {
+            console_ok("handoff none available %d", sapp_handoff_available());
+        }
+        return;
+    }
+    if (argc > 3) {
+        console_err("usage: handoff [APP [ARG]] (quote an argument with spaces)");
+        return;
+    }
+    esp_err_t e = handoff_write(argv[1], argc > 2 ? argv[2] : NULL);
+    if (e != ESP_OK) {
+        console_err("handoff: %s", e == ESP_ERR_NOT_SUPPORTED ? "the launcher takes no handoffs (v0.1.14 or later does)"
+                                                              : esp_err_to_name(e));
+        return;
+    }
+    console_ok("handoff %s", argv[1]);
+    vTaskDelay(pdMS_TO_TICKS(100));     /* let the reply out */
+    sapp_return_to_launcher();
+}
+
 void sapp_auth_register_cmds(void);
 void crashlog_register_cmds(void);
 
@@ -150,4 +184,5 @@ void cmds_core_register(void)
     console_register("logs", "logs on|off: stream the log to this connection", cmd_logs);
     console_register("cfg", "cfg [KEY [VALUE]] | cfg -d KEY: settings", cmd_cfg);
     console_register("tasks", "tasks: stack headroom per task", cmd_tasks);
+    console_register("handoff", "handoff [APP [ARG]]: how this app was started; start another app with ARG", cmd_handoff);
 }
