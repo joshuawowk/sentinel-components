@@ -21,3 +21,7 @@ set(SHARED ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/shared)
 add_executable(test_shared test_shared.c ${SHARED}/sn_shared.c)
 target_include_directories(test_shared PRIVATE ${SHARED})
 add_test(NAME test_shared COMMAND test_shared)
+
+add_executable(test_handoff test_handoff.c ${SHARED}/sn_handoff.c ${SHARED}/sn_shared.c)
+target_include_directories(test_handoff PRIVATE ${SHARED})
+add_test(NAME test_handoff COMMAND test_handoff)
