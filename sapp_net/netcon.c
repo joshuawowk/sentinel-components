@@ -8,7 +8,6 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "lwip/sockets.h"
-#include "sapp_auth.h"
 #include "sapp_console.h"
 #include "sapp_net.h"
 #include "sapp_settings.h"
@@ -40,7 +39,6 @@ typedef struct {
     StaticStreamBuffer_t *out_struct;
     uint8_t *out_store;
     volatile bool dead;         /* the peer is gone: drop output at once */
-    int fails;
 } client_t;
 
 static volatile int s_clients;
@@ -130,29 +128,11 @@ static void client_task(void *arg)
     vTaskDelete(NULL);
 }
 
-/* auth <password> */
-static void cmd_auth(int argc, char **argv)
+/* After the third wrong password ("auth", sapp_core): end the connection. */
+static void client_drop(console_tp_t *tp)
 {
-    console_tp_t *tp = console_current();
-    if (!tp) {
-        return;
-    }
-    if (tp->authed) {
-        console_ok("auth");
-        return;
-    }
     client_t *c = tp->ctx;
-    if (argc < 2 || !sapp_auth_check(argv[1])) {
-        /* Slow down guessing; a few wrong tries end the connection. */
-        vTaskDelay(pdMS_TO_TICKS(1000));
-        console_err("wrong password");
-        if (c && ++c->fails >= 3) {
-            shutdown(c->fd, SHUT_RDWR);
-        }
-        return;
-    }
-    tp->authed = true;
-    console_ok("auth");
+    shutdown(c->fd, SHUT_RDWR);
 }
 
 static void server_task(void *arg)
@@ -210,6 +190,7 @@ static void server_task(void *arg)
         c->tp.name = "net";
         c->tp.write = client_write;
         c->tp.ctx = c;
+        c->tp.drop = client_drop;
         s_clients++;
         if (xTaskCreate(client_task, "netcon", 4096, c, 3, NULL) != pdPASS) {
             s_clients--;
@@ -229,6 +210,5 @@ void netcon_start(void)
         return;
     }
     started = true;
-    console_register("auth", "auth <password>: unlock a network console", cmd_auth);
     xTaskCreate(server_task, "netcon-srv", 3072, (void *)(intptr_t)port, 3, NULL);
 }

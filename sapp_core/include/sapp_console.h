@@ -35,6 +35,9 @@ typedef struct console_tp {
     bool authed;        /* may run commands (network transports start unauthenticated) */
     uint32_t lines;     /* command lines received so far */
     uint32_t commands;  /* of which named a registered command (a modem probe's "AT" does not) */
+    uint8_t auth_fails; /* wrong passwords given to "auth" on this transport */
+    /* Optional: end the connection. "auth" calls it after the third wrong password. */
+    void (*drop)(struct console_tp *tp);
     /* private */
     char line[512];
     size_t len;
@@ -52,8 +55,9 @@ console_tp_t *console_current(void);
 void console_broadcast_log(const char *text, size_t len, const console_tp_t *skip);
 
 /*
- * A transport with authed == false may only run the command "auth"; whoever registers that
- * command (the network console) sets console_current()->authed on success.
+ * A transport with authed == false may only run the command "auth <password>" (sapp_core
+ * registers it): the app password sets authed. Network connections and the TinyUSB CDC port
+ * start unauthenticated; USB-Serial-JTAG (physical access) starts authenticated.
  */
 
 /* A log line for USB-Serial-JTAG (from the log hook), sent in one piece; false while the port's
