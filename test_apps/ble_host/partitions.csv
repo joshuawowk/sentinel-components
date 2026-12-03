@@ -1,0 +1,5 @@
+# The test app's table. Under Sentinel Bootloader the app is ota_0 with this NVS (see an app's
+# partitions.csv); flashed on its own the table is used as it is.
+# Name,    Type, SubType,  Offset,   Size
+nvs,       data, nvs,      0x9000,   0x6000,
+factory,   app,  factory,  0x10000,  0x200000,
