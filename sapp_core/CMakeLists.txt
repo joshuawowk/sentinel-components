@@ -1,4 +1,4 @@
-idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "sdcfg.c" "app_info.c" "shared/sn_shared.c"
+idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "sdcfg.c" "app_info.c" "handoff.c" "shared/sn_shared.c" "shared/sn_handoff.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "shared"
                        REQUIRES esp_system

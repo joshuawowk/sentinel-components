@@ -170,6 +170,7 @@ const char *sapp_reset_reason_str(void)
 
 void cmds_core_register(void);
 void crashlog_persist(void);
+void handoff_load(void);
 
 /* The time zone, when the app or the launcher (a shared setting) sets tz_h: whole hours from UTC.
  * An app that sets TZ itself afterwards overrides this. */
@@ -208,6 +209,7 @@ esp_err_t sapp_init(const sapp_info_t *info)
         crashlog_persist();
     }
     apply_tz();
+    handoff_load();         /* an argument from the app that asked the launcher to start this one */
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "settings unavailable: %s", esp_err_to_name(err));
     }

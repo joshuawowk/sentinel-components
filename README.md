@@ -7,7 +7,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | Component | What |
 |---|---|
 | `tab5_board/` | Tab5 board support: IO expanders, panel, touch, keyboard, SD, battery, RTC |
-| `sapp_core/` | App lifecycle, console, settings, app password, crash log, SD-card settings import |
+| `sapp_core/` | App lifecycle, console, settings, app password, crash log, SD-card settings import, app handoff |
 | `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, screenshot and input-injection commands |
 | `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, network console, mDNS |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
@@ -32,6 +32,18 @@ its `EXTRA_COMPONENT_DIRS` at it.
   I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before
   2026-12-03 an app that did so first took controller 1 and the keyboard stayed dead with nothing
   in the log; now that app's own bus fails to open instead, and `board_kbd_start()` logs why.
+
+## App handoff
+
+An app starts another app through the launcher with a short argument, such as a Dashboard alert
+opening KVM on that host: `sapp_handoff("sentinel-kvm", "10.0.0.5")` (`sapp_core/include/sapp_handoff.h`).
+The launcher shows the app it is about to start for 3 seconds, and a touch or a key stays in the
+launcher instead; the started app reads the argument with `sapp_handoff_arg()`, once per run. The
+app is named by its ESP-IDF project name or by the name the launcher shows; one that is only in
+the SD library is installed first. Needs Sentinel Bootloader v0.1.14 or later
+(`sapp_handoff_available()`); the mailbox format, for apps that do not use sapp_core, is in
+`sapp_core/shared/sn_handoff.h`. Console: `handoff` shows how the app was started, and
+`handoff APP "ARG"` starts another.
 
 ## Bluetooth keyboard and mouse
 
