@@ -74,6 +74,7 @@ extern "C" {
 #define REKEY_AFTER_TIME			(120)
 #define REJECT_AFTER_TIME			(180)
 #define REKEY_TIMEOUT				(5)
+#define KEEPALIVE_TIMEOUT			(10) // Sentinel: see data_wait_tx
 
 struct wireguard_keypair {
 	bool valid;
@@ -169,6 +170,9 @@ struct wireguard_peer {
 	// last_tx and last_rx of data packets
 	uint32_t last_tx;
 	uint32_t last_rx;
+
+	// Sentinel: when a data packet (not a keepalive) went out with nothing received since; 0 if none
+	uint32_t data_wait_tx;
 
 	// We set this flag on RX/TX of packets if we think that we should initiate a new handshake
 	bool send_handshake;

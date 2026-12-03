@@ -131,7 +131,7 @@ a cloud VM), without Tailscale. One peer, IPv4.
 - `wg` shows the state, the last handshake and the last packet received; `wg ping IP [COUNT]`
   pings through it.
 - An app calls `wg_init()` after `net_start()` and adds `sapp_wg` to its components.
-- The protocol code is esphome-libs/wireguard (BSD-3-Clause) with five fixes, listed in
+- The protocol code is esphome-libs/wireguard (BSD-3-Clause) with six fixes, listed in
   `sapp_wg/wireguard/PROVENANCE.md`. `tests/host/test_wg_handshake.c` checks a whole handshake,
   byte for byte, against an independent implementation from the WireGuard paper
   (`tests/host/wg_vectors.py`).

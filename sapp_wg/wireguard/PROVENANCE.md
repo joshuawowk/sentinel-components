@@ -28,6 +28,11 @@ dependency (X25519 comes from `crypto/refc/x25519.c` instead).
 4. `wireguardif.c`, `wireguardif_init()`: the decoded private key is wiped from the stack.
 5. `wireguard.c`, `wireguard_process_initiation_message()`: the rate limit on handshake
    initiations subtracted the wrong way round (`last - now`), so it almost never applied.
+6. `wireguardif.c`, `wireguard.h`: when data has gone out and nothing has come back for 15 s
+   (`KEEPALIVE_TIMEOUT` + `REKEY_TIMEOUT`), a new handshake starts, as the WireGuard paper's
+   section on passive keepalive says (`data_wait_tx`). Upstream kept sending with the old keys
+   until they were 120 s old, so a peer that had restarted stayed unreachable for up to two
+   minutes.
 
 ## Checks
 

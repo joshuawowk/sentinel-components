@@ -169,6 +169,10 @@ static err_t wireguardif_output_to_peer(struct netif *netif, struct pbuf *q, con
 					now = wireguard_sys_now();
 					peer->last_tx = now;
 					keypair->last_tx = now;
+					// Sentinel: data starts the wait for an answer, see should_send_initiation()
+					if (q && (peer->data_wait_tx == 0)) {
+						peer->data_wait_tx = now ? now : 1;
+					}
 				}
 
 				pbuf_free(pbuf);
@@ -231,6 +235,7 @@ static void wireguardif_process_response_message(struct wireguard_device *device
 		// Packet is good
 		// Update the peer location
 		update_peer_addr(peer, addr, port);
+		peer->data_wait_tx = 0; // Sentinel
 
 		wireguard_start_session(peer, true);
 		wireguardif_send_keepalive(device, peer);
@@ -312,6 +317,7 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 					now = wireguard_sys_now();
 					keypair->last_rx = now;
 					peer->last_rx = now;
+					peer->data_wait_tx = 0; // Sentinel
 
 					// Might need to shuffle next key --> current keypair
 					keypair_update(peer, keypair);
@@ -651,6 +657,7 @@ static err_t wireguard_start_handshake(struct netif *netif, struct wireguard_pee
 		pbuf_free(pbuf);
 		peer->send_handshake = false;
 		peer->last_initiation_tx = wireguard_sys_now();
+		peer->data_wait_tx = 0; // Sentinel: the next data packet starts a new wait
 		memcpy(peer->handshake_mac1, msg.mac1, WIREGUARD_COOKIE_LEN);
 		peer->handshake_mac1_valid = true;
 	}
@@ -858,6 +865,10 @@ static bool should_send_initiation(struct wireguard_peer *peer) {
 		} else if (peer->curr_keypair.valid && !peer->curr_keypair.initiator && wireguard_expired(peer->curr_keypair.keypair_millis, REJECT_AFTER_TIME - peer->keepalive_interval)) {
 			result = true;
 		} else if (!peer->curr_keypair.valid && peer->active) {
+			result = true;
+		} else if ((peer->data_wait_tx != 0) && wireguard_expired(peer->data_wait_tx, KEEPALIVE_TIMEOUT + REKEY_TIMEOUT)) {
+			// Sentinel: data went out and nothing came back for 15 s, so the peer may have lost the
+			// session (restarted): handshake again, as the WireGuard paper's section on passive keepalive says
 			result = true;
 		}
 	}
