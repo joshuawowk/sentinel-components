@@ -103,6 +103,21 @@ void gfx_kbd_mark_escape(lv_obj_t *obj);
 void gfx_kbd_mark_any_key(lv_obj_t *obj);
 /* Give `obj` the keyboard focus (a text field the app has just opened, say). */
 void gfx_kbd_focus(lv_obj_t *obj);
+/*
+ * Raw keys, for a terminal. While `obj` has the keyboard focus every key press goes to `fn`
+ * first, as the keyboard reports it: `usage` a HID keyboard usage, `modifier` the HID modifier
+ * bits (0x01/0x10 Ctrl, 0x02/0x20 Shift, 0x04/0x40 Alt, 0x08/0x80 GUI). Ctrl and Alt chords,
+ * Tab, Esc, Enter, arrows and function keys all arrive; held keys repeat as in a text field;
+ * nothing of it is navigation. `fn` returns true when it used the key, false to hand it back:
+ * it is then navigation as for a plain control (Esc presses the control marked with
+ * gfx_kbd_mark_escape(), Tab and arrows move the focus). Keep one key as the way out that way
+ * (Alt+Esc, say) and show it on screen. `obj` must be clickable with an LV_EVENT_CLICKED
+ * handler; it counts as a control that takes keys, so it gets the focus first and keeps it when
+ * tapped. NULL `fn` removes it; deleting `obj` does too. At most four at a time. `fn` runs on
+ * the UI task.
+ */
+typedef bool (*gfx_kbd_raw_fn_t)(lv_obj_t *obj, uint8_t usage, uint8_t modifier, void *arg);
+void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg);
 bool gfx_kbd_present(void);
 /* Queue an LVGL key (LV_KEY_* or a character, UTF-8 bytes packed in memory order) for the
  * focused control as if typed, bypassing the navigation above. Any task; test automation. */
