@@ -132,7 +132,7 @@ static bool usable(lv_obj_t *o)
 static bool is_textarea(lv_obj_t *o)
 {
 #if LV_USE_TEXTAREA
-    return is_textarea(o);
+    return lv_obj_check_type(o, &lv_textarea_class);
 #else
     (void)o;
     return false;
@@ -142,7 +142,7 @@ static bool is_textarea(lv_obj_t *o)
 static bool is_keyboard(lv_obj_t *o)
 {
 #if LV_USE_KEYBOARD
-    return is_keyboard(o);
+    return lv_obj_check_type(o, &lv_keyboard_class);
 #else
     (void)o;
     return false;
@@ -152,7 +152,7 @@ static bool is_keyboard(lv_obj_t *o)
 static bool is_slider(lv_obj_t *o)
 {
 #if LV_USE_SLIDER
-    return is_slider(o);
+    return lv_obj_check_type(o, &lv_slider_class);
 #else
     (void)o;
     return false;
