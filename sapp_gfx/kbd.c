@@ -99,6 +99,61 @@ static void on_focus(lv_group_t *g)
 void gfx_kbd_mark_escape(lv_obj_t *obj) { add_marker(obj, escape_marker); }
 void gfx_kbd_mark_any_key(lv_obj_t *obj) { add_marker(obj, anykey_marker); }
 
+/* ------------------------------------------------------------ raw keys (terminals) */
+
+#define MAX_RAW 4
+static struct {
+    lv_obj_t *obj;
+    gfx_kbd_raw_fn_t fn;
+    void *arg;
+} s_raw[MAX_RAW];
+
+static int raw_find(lv_obj_t *o)
+{
+    for (int i = 0; o && i < MAX_RAW; i++) {
+        if (s_raw[i].obj == o) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void raw_deleted(lv_event_t *e)
+{
+    int i = raw_find(lv_event_get_target(e));
+    if (i >= 0) {
+        s_raw[i].obj = NULL;
+    }
+}
+
+void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg)
+{
+    int i = raw_find(obj);
+    if (!fn) {
+        if (i >= 0) {
+            s_raw[i].obj = NULL;
+            lv_obj_remove_event_cb(obj, raw_deleted);
+        }
+        s_dirty = true;
+        return;
+    }
+    if (i < 0) {
+        for (int j = 0; i < 0 && j < MAX_RAW; j++) {
+            if (!s_raw[j].obj) {
+                i = j;
+            }
+        }
+        if (i < 0 || !obj) {
+            return;
+        }
+        s_raw[i].obj = obj;
+        lv_obj_add_event_cb(obj, raw_deleted, LV_EVENT_DELETE, NULL);
+    }
+    s_raw[i].fn = fn;
+    s_raw[i].arg = arg;
+    s_dirty = true;
+}
+
 /* ------------------------------------------------------------ focus targets */
 
 static lv_obj_t *front_scope(void)
@@ -170,11 +225,12 @@ static bool one_line_field(lv_obj_t *ta)
 #endif
 }
 
-/* An object that reads keys itself: a text field, or one with an LV_EVENT_KEY handler (a PIN
- * pad, say). It gets the keys a text field gets, Esc included, instead of navigation. */
+/* An object that reads keys itself: a text field, one with an LV_EVENT_KEY handler (a PIN
+ * pad, say), or a raw-key object (gfx_kbd_set_raw). It gets the keys a text field gets, Esc
+ * included, instead of navigation. */
 static bool takes_keys(lv_obj_t *o)
 {
-    if (is_textarea(o)) {
+    if (is_textarea(o) || raw_find(o) >= 0) {
         return true;
     }
     uint32_t n = lv_obj_get_event_count(o);
@@ -662,13 +718,20 @@ static uint32_t handle(board_kbd_event_t ev)
     }
     sync_group();
     uint8_t k = ev.keycode;
+    lv_obj_t *f = lv_group_get_focused(s_group);
+    /* A terminal takes every key as it comes; one it hands back is navigation, as for a
+     * plain control (its way out, typically Esc with a modifier, presses the marked one). */
+    int r = raw_find(f);
+    if (r >= 0 && s_raw[r].fn(f, k, ev.modifier, s_raw[r].arg)) {
+        return 0;
+    }
+    bool raw = r >= 0;
     /* These may open, close or rebuild what is on screen. */
     s_dirty |= k == K_ENTER || k == K_KP_ENTER || k == K_SPACE || k == K_ESC;
     bool shift = ev.modifier & MOD_SHIFT;
     bool chord = ev.modifier & (MOD_CTRL | MOD_ALT);
-    lv_obj_t *f = lv_group_get_focused(s_group);
 
-    if (f && takes_keys(f) && !is_textarea(f)) {
+    if (f && !raw && takes_keys(f) && !is_textarea(f)) {
         switch (k) {
         case K_ENTER:
         case K_KP_ENTER: return LV_KEY_ENTER;
@@ -686,7 +749,7 @@ static uint32_t handle(board_kbd_event_t ev)
         }
     }
 
-    if (f && is_textarea(f)) {
+    if (f && !raw && is_textarea(f)) {
         bool one_line = one_line_field(f);
         switch (k) {
         case K_ENTER:
