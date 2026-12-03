@@ -13,6 +13,7 @@
  *   - Commands that change the connection (CONNECT, DISCONNECT) and the "scan finished" signal
  *     are never queued behind frames: they wait in a mailbox the mode task looks at every turn.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "sdkconfig.h"
@@ -1383,10 +1384,15 @@ static int start(svc_t *s)
         return fail(s, "no memory for the Wi-Fi tasks");
     }
 
+    /* The error name goes into the reply: the log is on UART0, which the bench build leaves unwired. */
+    static char why_buf[64];
     const char *why = NULL;
     wifi_init_config_t ic = WIFI_INIT_CONFIG_DEFAULT();
-    if (esp_wifi_init(&ic) != ESP_OK) {
-        why = "the Wi-Fi driver would not start";
+    ic.nvs_enable = 0;      /* settings stay in RAM (WIFI_STORAGE_RAM below): the driver needs no NVS */
+    esp_err_t err = esp_wifi_init(&ic);
+    if (err != ESP_OK) {
+        snprintf(why_buf, sizeof(why_buf), "Wi-Fi driver init failed: %s", esp_err_to_name(err));
+        why = why_buf;
     } else {
         s_wifi_inited = true;
     }
@@ -1401,8 +1407,10 @@ static int start(svc_t *s)
         why = "the Wi-Fi driver refused its settings";
     }
     if (!why) {
-        if (esp_wifi_start() != ESP_OK) {
-            why = "the Wi-Fi driver would not start";
+        err = esp_wifi_start();
+        if (err != ESP_OK) {
+            snprintf(why_buf, sizeof(why_buf), "Wi-Fi driver start failed: %s", esp_err_to_name(err));
+            why = why_buf;
         } else {
             s_wifi_started = true;
         }
