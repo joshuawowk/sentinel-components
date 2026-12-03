@@ -8,7 +8,7 @@ meant for inclusion), you agree that:
 
 1. **It is yours to give.** You wrote it, or you have the right to submit it on these terms.
    Any part that is someone else's work is clearly marked, with its license.
-2. **Copyright license.** You keep your copyright. You grant Josh Wowk, and anyone he licenses
+2. **Copyright license.** You keep your copyright. You grant Joshua Wowk, and anyone he licenses
    this software to, a perpetual, worldwide, non-exclusive, royalty-free, irrevocable license
    to use, copy, change, distribute, sublicense and relicense your contribution on any terms,
    including the PolyForm Noncommercial License 1.0.0 and the commercial license in
@@ -22,4 +22,4 @@ To agree, put this line in the pull request description:
 > I agree to the contributor terms in CLA.md.
 
 Pull requests from outside contributors without that line are not merged. Contributions from
-Josh Wowk need no agreement.
+Joshua Wowk need no agreement.

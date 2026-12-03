@@ -9,7 +9,7 @@ Fields in `[brackets]` are filled in when the license is issued.
 
 ## 1. Parties and device
 
-- **Licensor:** Josh Wowk.
+- **Licensor:** Joshua Wowk.
 - **Licensee:** `[name of the person or organization that bought the Device]`.
 - **Device:** `[model]`, serial number `[serial]`, order `[order number]`, bought on `[date]`
   from the Licensor or a reseller the Licensor has authorized.
