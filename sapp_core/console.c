@@ -310,11 +310,15 @@ static void console_task(void *arg)
 
 /* ------------------------------------------------------------ USB-Serial-JTAG */
 
+/* Set while the app has the port as a raw byte link (console_usj_divert). */
+static console_raw_fn_t volatile s_raw_fn;
+static void *volatile s_raw_arg;
+
 static void usj_write(console_tp_t *tp, const char *s, size_t n)
 {
     (void)tp;
-    if (!usb_serial_jtag_is_connected()) {
-        return;                 /* no host, or USB-C belongs to the OTG controller */
+    if (s_raw_fn || !usb_serial_jtag_is_connected()) {
+        return;                 /* handed to the app, no host, or USB-C belongs to the OTG controller */
     }
     while (n) {
         int w = usb_serial_jtag_write_bytes(s, n, pdMS_TO_TICKS(200));
@@ -340,6 +344,9 @@ bool console_usj_log(const char *s, size_t n)
     if (!s_usj_ready) {
         return false;
     }
+    if (s_raw_fn) {
+        return true;            /* the app's raw link: a log line would corrupt it */
+    }
     if (n && usb_serial_jtag_is_connected()) {
         int w = usb_serial_jtag_write_bytes(s, n, s_usj_stalled ? 0 : pdMS_TO_TICKS(20));
         s_usj_stalled = w <= 0;
@@ -354,9 +361,47 @@ static void usj_task(void *arg)
     while (1) {
         int n = usb_serial_jtag_read_bytes(buf, sizeof(buf), pdMS_TO_TICKS(100));
         if (n > 0) {
-            console_tp_input(&s_usj, buf, (size_t)n);
+            console_raw_fn_t fn = s_raw_fn;
+            if (fn) {
+                fn((const uint8_t *)buf, (size_t)n, s_raw_arg);
+            } else {
+                console_tp_input(&s_usj, buf, (size_t)n);
+            }
         }
     }
+}
+
+void console_usj_divert(console_raw_fn_t fn, void *arg)
+{
+    if (fn) {
+        s_raw_arg = arg;        /* before fn: the reader takes fn, then arg */
+        s_raw_fn = fn;
+    } else {
+        s_usj.len = 0;          /* a half line from before the hand-over belongs to nobody; */
+        s_raw_fn = NULL;        /* nothing touches it while the bytes go to the app */
+    }
+}
+
+bool console_usj_diverted(void)
+{
+    return s_raw_fn != NULL;
+}
+
+size_t console_usj_raw_write(const void *data, size_t len, uint32_t wait_ms)
+{
+    if (!s_usj_ready || !usb_serial_jtag_is_connected()) {
+        return 0;
+    }
+    const uint8_t *p = data;
+    size_t done = 0;
+    while (done < len) {
+        int w = usb_serial_jtag_write_bytes(p + done, len - done, pdMS_TO_TICKS(wait_ms));
+        if (w <= 0) {
+            break;              /* nobody reads the port */
+        }
+        done += (size_t)w;
+    }
+    return done;
 }
 
 void console_start(void)

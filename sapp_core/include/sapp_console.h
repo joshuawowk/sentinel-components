@@ -64,6 +64,22 @@ void console_broadcast_log(const char *text, size_t len, const console_tp_t *ski
  * driver is not installed yet. */
 bool console_usj_log(const char *s, size_t n);
 
+/*
+ * Hand USB-Serial-JTAG to the app as a raw byte link, for a binary protocol on the same port
+ * (the logic analyzer speaks SUMP to PulseView on it), or give it back to the console with NULL.
+ * While it is handed over:
+ *  - every byte received goes to fn, on the port's reader task: fn must not block;
+ *  - console replies and log lines for the port are dropped (printf still reaches it: don't);
+ *  - the app writes with console_usj_raw_write().
+ * The command that hands the port over should reply before it does.
+ */
+typedef void (*console_raw_fn_t)(const uint8_t *data, size_t len, void *arg);
+void console_usj_divert(console_raw_fn_t fn, void *arg);
+bool console_usj_diverted(void);
+/* Write to USB-Serial-JTAG, waiting up to wait_ms for room each time the transmit buffer is
+ * full. Returns the bytes written: fewer than len when nobody reads the port. */
+size_t console_usj_raw_write(const void *data, size_t len, uint32_t wait_ms);
+
 /* Start the console task and the USB-Serial-JTAG transport. Called by sapp_init(). */
 void console_start(void);
 /* The USB-Serial-JTAG transport, to tell it apart in console_current(). */
