@@ -17,8 +17,12 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_wg/` | WireGuard VPN client: one tunnel to a lab network, without Tailscale |
 | `sapp_usbserial/` | USB serial adapters on USB-A (CDC-ACM, FTDI, CP210x, CH34x, an ESP chip's own USB port) |
 | `sapp_espflash/` | Flashing ESP chips on USB-A: detect, write with MD5 check, erase, back up, from images on the SD card |
+| `sapp_radio/` | The link to the C5 radio service, Sentinel's own firmware on the ESP32-C5 |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
+
+`firmware/c5_radio/` is not a component: it is the C5 radio service itself, an ESP-IDF project
+for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
 
 ## Rules for apps
 
@@ -106,6 +110,43 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
 - Sentinel Files' `tests/device/test_mirror.sh` is the device test (curl, and the page in
   headless Chromium when Playwright is there).
 
+## C5 radio service
+
+`sapp_radio` connects an app to the ESP32-C5 running `firmware/c5_radio`, Sentinel's own C5
+firmware (ClickUp "C5 radio service"). Every core app uses this one firmware and protocol; the
+offensive-security apps keep their own C5 firmware. State on 2026-12-03: built and host-tested,
+not yet run on hardware, because no C5 is wired to a Tab5 yet.
+
+- **Protocol** (`sapp_radio/shared/srp.h`, `srp_msg.h`): binary frames with a sync word, a header
+  with its own CRC-8, up to 2048 bytes of payload and a CRC-32. Each request gets one reply with
+  the same sequence number; the C5 also sends events (its hello when it starts, and later captured
+  frames). A receiver skips noise such as the C5's boot messages.
+- **Link rate.** Both ends start at 115200 bit/s. `sapp_radio` then moves to its configured rate
+  (2 Mbit/s by default, at most 5 Mbit/s, RTS/CTS when both pins are wired), checks it with a
+  ping, and both ends fall back if the check fails. Off 115200, the C5 goes back to it after 3 s
+  without a good frame, and `sapp_radio` pings once a second to keep the rate, so the next app
+  finds the C5 at 115200.
+- **Messages so far:** hello (firmware version, protocol, C5 MAC, capabilities, region, mode),
+  ping, status, link rate, restart, region and mode. There are no radio modes yet. 802.15.4,
+  the Thread radio co-processor, Wi-Fi, BLE, ESP-NOW and the SPI modules each come with the task
+  that needs them, as message types registered with `svc_register()`. The C5 runs one 2.4 GHz
+  mode at a time.
+- **Region.** The C5 starts in US/Canada. It accepts Licensed Laboratory unless the request
+  marks the unit as sold (spec: Sentinel-Tab5 `docs/radio-ideas.md`, "Radio regions").
+- **Pins** (Sentinel's C5 build, a XIAO ESP32-C5 on a proto module): the C5's UART0, TX GPIO11
+  (XIAO D6) and RX GPIO12 (D7), to the Tab5's UART2 on the M-Bus, TX GPIO37 (pin 14) and RX GPIO38
+  (pin 13). RTS/CTS are not wired. These are the defaults (menu "Sentinel radio" on the Tab5,
+  "C5 radio service" on the C5); the Grove route is UART1, TX GPIO53 and RX GPIO54. The C5's log
+  goes to its USB port. The C5's EN and BOOT pins are not wired to the Tab5: it is reset and
+  flashed over its own USB port.
+- **Console:** `radio`, `radio ping [COUNT] [BYTES]`, `radio stat`, `radio rate BIT/S [rtscts]`,
+  `radio mode NAME`, `radio reboot`.
+- **Tests.** `tests/host/test_srp.c` covers the codec and the parser (noise, damage, every split
+  point). `test_radio_link.c` runs the app's client against the C5's service core over an
+  in-memory link that garbles bytes sent at the wrong rate. `tools/srp.py` speaks the protocol
+  from a PC to a C5 running the bench build, which carries the link on the C5's own USB port
+  ([firmware/c5_radio/README.md](firmware/c5_radio/README.md)).
+
 ## VPN (WireGuard)
 
 `sapp_wg` puts the app on a lab network through a WireGuard peer (a router, a `wg-quick` server,
@@ -184,7 +225,8 @@ the apps release with today) and **v6.1** (where every repo is moving; see the l
 P4 is revision v1.x.
 
 CI builds every component into one Tab5 image (`test_apps/build_all`, the apps' shared settings)
-on both versions and runs the host unit tests (`tests/host`) on each pull request. Locally: `cd test_apps/build_all && idf.py build`;
+on both versions, builds the C5 radio service for the ESP32-C5 on v6.1, and runs the host unit
+tests (`tests/host`) on each pull request. Locally: `cd test_apps/build_all && idf.py build`;
 `cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-dir build/host`.
 
 ## License

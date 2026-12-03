@@ -1,0 +1,60 @@
+menu "C5 radio service"
+
+    choice C5R_LINK
+        prompt "Link to the Tab5"
+        default C5R_LINK_UART
+        help
+            How the Tab5 reaches this firmware.
+
+        config C5R_LINK_UART
+            bool "UART (the wiring to the Tab5)"
+        config C5R_LINK_USJ
+            bool "USB-Serial-JTAG (bench tests from a PC, no Tab5)"
+            help
+                The C5's own USB port carries the protocol, so a PC can test the firmware
+                with tools/srp.py. The log then goes to UART0 (see sdkconfig.bench).
+    endchoice
+
+    config C5R_UART_NUM
+        int "UART"
+        depends on C5R_LINK_UART
+        range 0 1
+        default 0
+
+    config C5R_UART_TX_GPIO
+        int "TX GPIO (-1: the UART's default pin)"
+        depends on C5R_LINK_UART
+        range -1 28
+        default -1
+        help
+            -1 keeps the pin the UART already uses: UART0's default pins, TX GPIO11 and RX
+            GPIO12 (XIAO ESP32-C5 pads D6 and D7), which Sentinel's C5 build wires to the Tab5.
+            UART1 has no default pin, so it needs both TX and RX set here.
+
+    config C5R_UART_RX_GPIO
+        int "RX GPIO (-1: the UART's default pin)"
+        depends on C5R_LINK_UART
+        range -1 28
+        default -1
+
+    config C5R_UART_RTS_GPIO
+        int "RTS GPIO (-1: not wired)"
+        depends on C5R_LINK_UART
+        range -1 28
+        default -1
+
+    config C5R_UART_CTS_GPIO
+        int "CTS GPIO (-1: not wired)"
+        depends on C5R_LINK_UART
+        range -1 28
+        default -1
+        help
+            RTS/CTS flow control is offered only when both RTS and CTS are wired.
+
+    config C5R_MAX_BAUD
+        int "Fastest link rate offered (bit/s)"
+        depends on C5R_LINK_UART
+        range 115200 5000000
+        default 5000000
+
+endmenu
