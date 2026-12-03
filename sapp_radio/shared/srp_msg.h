@@ -57,6 +57,20 @@ enum {
     SRP_T_LOG        = 0x7F,
 };
 
+/*
+ * CC1101 module, 0x50-0x57 (SRP_CAP_CC1101). Field-by-field layouts, codecs and the transmit
+ * rules are in srp_cc1101.h; in short:
+ *   0x50 SRP_T_CC_INFO     request empty; reply srp_cc_info_t (28 bytes)
+ *   0x51 SRP_T_CC_CONFIG   request srp_cc_cfg_t (26); reply the values the chip uses (26)
+ *   0x52 SRP_T_CC_SWEEP    request srp_cc_sweep_t (18); reply empty; events srp_cc_row_t
+ *   0x53 SRP_T_CC_PACKETS  request u8 on; reply empty; events srp_cc_packet_t
+ *   0x54 SRP_T_CC_PULSES   request srp_cc_pulses_req_t (16); reply empty; events srp_cc_pulses_t
+ *   0x55 SRP_T_CC_RSSI     request srp_cc_rssi_req_t (12); reply empty; events srp_cc_rssi_t
+ *   0x56 SRP_T_CC_TX       request srp_cc_tx_t; reply empty, or SRP_ERR_DENIED with the reason;
+ *                          event srp_cc_txdone_t (8)
+ *   0x57 SRP_T_CC_STOP     request empty; reply empty
+ */
+
 typedef enum {
     SRP_OK              = 0,
     SRP_ERR_UNKNOWN     = 1,    /* the C5 does not know this message type */

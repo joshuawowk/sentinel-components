@@ -16,6 +16,13 @@ const c5r_mode_t *const c5r_modes[] = {
     NULL,
 };
 
+#if CONFIG_C5R_MOD_CC1101
+extern const c5r_module_t c5r_mod_cc1101;
+#endif
+
 const c5r_module_t *const c5r_modules[] = {
+#if CONFIG_C5R_MOD_CC1101
+    &c5r_mod_cc1101,        /* before the nRF24: its probe only reads, so it is harmless on a shared CS */
+#endif
     NULL,
 };

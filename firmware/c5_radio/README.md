@@ -18,6 +18,8 @@ restart, region and mode. It has no radio modes yet. Built with ESP-IDF v6.1; no
 | `sdkconfig.bench` | Bench build: the protocol on the C5's USB port, the log on UART0 |
 | `main/modes.h`, `modes.c` | Where radio modes and SPI modules plug in; tested by `tests/host/test_c5_modes.c` |
 | `main/modes_table.c` | The modes and modules built in, one line each |
+| `main/spibus.c`, `Kconfig.mod_spibus` | The modules' shared SPI bus (SPI2: SCK 6, MOSI 7, MISO 2) |
+| `main/mod_cc1101.c`, `Kconfig.mod_cc1101` | CC1101 module (E07-433M20S): CS 3, GDO0 4, optional TX_EN/RX_EN; types 0x50-0x57 |
 
 ## Adding a radio mode or module
 

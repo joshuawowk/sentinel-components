@@ -78,3 +78,7 @@ add_test(NAME test_radio_link COMMAND test_radio_link)
 add_executable(test_c5_modes test_c5_modes.c ${SRP}/srp.c ${SRP}/srp_msg.c ${C5SVC}/svc.c ${C5SVC}/modes.c)
 target_include_directories(test_c5_modes PRIVATE ${SRP} ${C5SVC})
 add_test(NAME test_c5_modes COMMAND test_c5_modes)
+
+add_executable(test_cc1101 test_cc1101.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_cc1101.c)
+target_include_directories(test_cc1101 PRIVATE ${SRP})
+add_test(NAME test_cc1101 COMMAND test_cc1101)
