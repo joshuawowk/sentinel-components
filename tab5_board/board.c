@@ -6,6 +6,8 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "soc/hp_sys_clkrst_struct.h"
+#include "soc/lp_clkrst_struct.h"
 #include "board.h"
 #include "driver/gpio.h"
 #include "board_priv.h"
@@ -147,6 +149,17 @@ void board_power_off(void)
 
 void board_restart(void)
 {
+    /* A USB host on the high-speed controller (the USB-A port: main/usbstick.c) runs DMA
+     * that a software reset does not stop; it could write into the next image as it boots.
+     * Stop the controller first (register writes only, like the KVM's panic path). */
+    if (HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en) {
+        LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20 = 1;
+        LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20_phy = 1;
+        LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20_phy = 0;
+        LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20 = 0;
+        HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en = 0;
+        LP_AON_CLKRST.hp_usb_clkrst_ctrl1.usb_otg20_phyref_clk_en = 0;
+    }
     board_kbd_release();
     board_backlight(0);
     vTaskDelay(pdMS_TO_TICKS(30));
@@ -273,7 +286,7 @@ bool board_rtc_set(int64_t unix_time)
 /* ----------------------------------------------------------------- init */
 
 /*
- * A firmware that was reset in the middle of an I2C transfer can leave a device holding
+ * An app that was reset in the middle of an I2C transfer can leave a device holding
  * SDA low, and the IO expanders - and with them the display rails - then never answer.
  * Clock SCL until the device lets go (at most 9 bits), then send a STOP.
  */
