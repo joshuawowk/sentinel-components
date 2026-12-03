@@ -81,3 +81,9 @@ add_test(NAME test_c5_modes COMMAND test_c5_modes)
 add_executable(test_srp_154 test_srp_154.c ${SRP}/srp_154.c)
 target_include_directories(test_srp_154 PRIVATE ${SRP})
 add_test(NAME test_srp_154 COMMAND test_srp_154)
+
+# sapp_rfdec: the decoders for 433/315 MHz remotes and sensors (plain C).
+set(RFDEC ${CMAKE_CURRENT_LIST_DIR}/../../sapp_rfdec)
+add_executable(test_rfdec test_rfdec.c ${RFDEC}/rfdec.c)
+target_include_directories(test_rfdec PRIVATE ${RFDEC}/include)
+add_test(NAME test_rfdec COMMAND test_rfdec)
