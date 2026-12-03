@@ -1,0 +1,7 @@
+dependencies:
+  idf: ">=5.4"
+  # Flashing ESP chips over a serial link: the protocol, the flasher stubs, MD5 check. Pinned to the
+  # version flasher.c and flash_port.c were written against (the v2 port API: esp_loader_port_ops_t).
+  # Its manifest sets no ESP-IDF limit; its own CI covers ESP-IDF 5.5 and later. This component is
+  # built on 5.4.1 and 6.1 in CI.
+  espressif/esp-serial-flasher: "2.1.0"

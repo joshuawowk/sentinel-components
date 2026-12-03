@@ -15,6 +15,8 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_tls/` | The Tab5's self-signed TLS certificate, shared by an app's HTTPS servers |
 | `sapp_mirror/` | Screen mirror: the app's screen in a browser over HTTPS, with touch and keys from the browser |
 | `sapp_wg/` | WireGuard VPN client: one tunnel to a lab network, without Tailscale |
+| `sapp_usbserial/` | USB serial adapters on USB-A (CDC-ACM, FTDI, CP210x, CH34x, an ESP chip's own USB port) |
+| `sapp_espflash/` | Flashing ESP chips on USB-A: detect, write with MD5 check, erase, back up, from images on the SD card |
 | `sapp_radio/` | The link to the C5 radio service, Sentinel's own firmware on the ESP32-C5 |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
@@ -171,12 +173,48 @@ a cloud VM), without Tailscale. One peer, IPv4.
 - An app calls `wg_init()` after `net_start()` and adds `sapp_wg` to its components. SSH
   Terminal is the first; its `tests/device/test_vpn.sh` is the device test, against a throwaway
   peer on the PC (wireproxy, user space).
-- On a Tab5 over Wi-Fi: about 5 Mbit/s each way through the tunnel, the same as without it (the
-  Wi-Fi link is the limit); a peer that restarted is reached again within about 15 s.
+- On a Tab5 over Wi-Fi (2026-12-03, five runs): 4.8 to 5.9 Mbit/s out and 4.6 to 5.7 Mbit/s in
+  through the tunnel, while the same link gave 2.8 to 8.8 Mbit/s directly. A peer that restarted
+  is reached again within about 15 s.
 - The protocol code is esphome-libs/wireguard (BSD-3-Clause) with six fixes, listed in
   `sapp_wg/wireguard/PROVENANCE.md`. `tests/host/test_wg_handshake.c` checks a whole handshake,
   byte for byte, against an independent implementation from the WireGuard paper
   (`tests/host/wg_vectors.py`).
+
+## USB serial and ESP flashing
+
+`sapp_usbserial` drives USB serial adapters on the Tab5's USB-A port: CDC-ACM devices (an ESP
+chip's own USB-Serial-JTAG too) and the FTDI, CP210x and CH34x chips, through Espressif's esp-usb
+host drivers. `usbser_start()` powers USB-A and installs the USB host library (or joins it, if the
+app installed it); `usbser_list()` and `usbser_changed()` follow what is plugged in;
+`usbser_open()` opens one port with its line settings and DTR/RTS, and received bytes go to a
+callback or to a 32 KB buffer read with `usbser_read()`. Serial console and ESP32 Flasher use it.
+
+`sapp_espflash` flashes ESP chips plugged into USB-A, with Espressif's esp-serial-flasher
+(Apache-2.0, from the registry) over `sapp_usbserial`: detect (chip, revision, MAC, flash size),
+write an `idf.py build` folder or a `.bin` with an MD5 check of each region, erase, read the flash
+to the SD card (a backup before a write, if asked), and show the target's output after it
+restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are read from
+`/sdcard/flasher` (`img_set_dir()` to change it).
+
+- An app calls `usbser_start()` after `board_init()`, sets its options with `fl_set_opts_fn()`
+  (baud rate, verify, reset mode; read at the start of each job), then `fl_init()`. It adds
+  `sapp_usbserial` and `sapp_espflash` to its components and the `CONFIG_SERIAL_FLASHER_*` lines
+  of `test_apps/build_all/sdkconfig.defaults` to its settings: the library's own ports stay off,
+  `flash_port.c` is the port.
+- ESP32 Flasher is the first app; its `tests/device/test_flasher.sh` is the device test. On
+  2026-12-03, with an ESP32 (rev 3.1, 4 MB flash) behind a CP2102 on a Tab5, it detected the chip,
+  backed up its 4 MB, wrote a `hello_world` build folder with the MD5 check and showed the board's
+  output; on this component it wrote the 4 MB backup back as a merged image in 61 s, checked.
+- A compressed block waits as long as what it writes takes (40 s per MB, at least 3 s, as esptool
+  allows): one 1 KB block of a blank area can stand for a megabyte of flash, and the library's own
+  1 s per block made large merged images fail.
+- `usbser_close()` closes from a task on the CDC-ACM driver's core, below its priority: closing
+  from the other core could release the interface before the driver took back its flushed receive
+  transfer, and the driver aborts the program then. Don't close from the rx callback.
+- The rules (image kinds, `flasher_args.json`, reset sequences per adapter, baud steps, progress,
+  MD5, deflate) are plain C with host tests in `tests/host/espflash`.
+- The launcher's companion-radio firmware manager and the field probes are meant to share it.
 
 History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
 the apps release with today) and **v6.1** (where every repo is moving; see the launcher's

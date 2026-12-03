@@ -1,0 +1,13 @@
+dependencies:
+  idf: ">=5.4"
+  # The class driver and the three vendor drivers (C APIs, from the esp-usb project); versions are
+  # the ones whose headers usbserial.c was written against (same pins as Serial console).
+  espressif/usb_host_cdc_acm: "^2.4.1"       # 2.4.0 added opening by USB address
+  espressif/usb_host_ftdi_vcp: "^2.1.1"
+  espressif/usb_host_cp210x_vcp: "^2.2.0"
+  espressif/usb_host_ch34x_vcp: "^2.2.1"     # 2.2.1 fixes DTR/RTS polarity
+  # ESP-IDF 6 moved the USB host library out of IDF into the registry.
+  espressif/usb:
+    version: "^1.0.0"
+    rules:
+      - if: "idf_version >=6.0"
