@@ -184,3 +184,11 @@ CONFIG_ESP_HTTPS_SERVER_ENABLE=y
 # writer only when these are on (5.4.1 ignores them).
 CONFIG_MBEDTLS_X509_CREATE_C=y
 CONFIG_MBEDTLS_X509_CRT_WRITE_C=y
+
+# sapp_espflash: esp-serial-flasher's own UART, SPI, SDIO and USB ports are not used; flash_port.c
+# is the port (the same lines as ESP32 Flasher).
+CONFIG_SERIAL_FLASHER_PORT_UART=n
+CONFIG_SERIAL_FLASHER_PORT_SPI=n
+CONFIG_SERIAL_FLASHER_PORT_SDIO=n
+CONFIG_SERIAL_FLASHER_PORT_USB_CDC_ACM=n
+CONFIG_SERIAL_FLASHER_LOG_LEVEL_WARN=y
