@@ -21,6 +21,10 @@ which carries the protocol on the C5's own USB port, then
     tools/srp.py --port /dev/ttyACM0 nrf carrier 40 [seconds]
     tools/srp.py --port /dev/ttyACM0 nrf packets [seconds]
     tools/srp.py --port /dev/ttyACM0 nrf stop
+    tools/srp.py --port /dev/ttyACM0 espnow config CHANNEL [FILTERHEX]  # ESP-NOW mode (srp_espnow.h)
+    tools/srp.py --port /dev/ttyACM0 espnow send MAC HEX|text [seconds] # ff:ff:ff:ff:ff:ff is a broadcast
+    tools/srp.py --port /dev/ttyACM0 espnow rx [seconds]
+    tools/srp.py --port /dev/ttyACM0 espnow stat
     tools/srp.py selftest            # codec checks against the C encoder's bytes; no device
 
 Wi-Fi mode (each command switches the C5 into Wi-Fi mode first when it is not in it; the C5 keeps
@@ -60,6 +64,7 @@ MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now"]
 REGIONS = {0: "none", 1: "US/Canada", 2: "Licensed Laboratory"}
 T_CC_INFO, T_CC_CONFIG, T_CC_SWEEP, T_CC_PACKETS, T_CC_PULSES, T_CC_RSSI, T_CC_TX, T_CC_STOP = range(0x50, 0x58)
 T_NRF_INFO, T_NRF_CONFIG, T_NRF_SCAN, T_NRF_PACKETS, T_NRF_CARRIER, T_NRF_TX, T_NRF_STOP = range(0x58, 0x5F)
+T_NOW_CONFIG, T_NOW_SEND, T_NOW_RX, T_NOW_STAT = range(0x40, 0x44)
 
 
 def crc8(data):
@@ -896,6 +901,88 @@ def nrf_command(link, args):
     link.call(T_NRF_STOP)
 
 
+# --- ESP-NOW mode (sapp_radio/shared/srp_espnow.h; the wire layout is in srp_msg.h) ---
+
+NOW_DATA_MAX = 250
+
+
+def build_espnow_config(channel, flags=0, filt=b""):
+    """ESPNOW_CONFIG request: u8 channel, u8 flags, u8 filter length (0-8), filter."""
+    if len(filt) > 8 or flags & ~1:
+        raise ValueError("filter is 0-8 bytes and flags are 0 or 1")
+    return bytes([channel, flags, len(filt)]) + filt
+
+
+def build_espnow_send(mac, data):
+    """ESPNOW_SEND request: the destination MAC, then 1-250 bytes."""
+    if not 1 <= len(data) <= NOW_DATA_MAX:
+        raise ValueError("data is 1-250 bytes")
+    return mac + data
+
+
+def parse_espnow_rx(pl):
+    """An ESPNOW_RX event: source, RSSI, channel, the C5's uptime in ms, payload."""
+    if not 13 <= len(pl) <= 12 + NOW_DATA_MAX:
+        raise RadioError("espnow rx event of %d bytes" % len(pl))
+    t_ms = struct.unpack_from("<I", pl, 8)[0]
+    return dict(src=mac_str(pl[0:6]), rssi=struct.unpack_from("<b", pl, 6)[0], channel=pl[7], t_ms=t_ms, data=pl[12:])
+
+
+def parse_espnow_sent(pl):
+    """An ESPNOW_SEND event: the send ID and what happened to the frame."""
+    if len(pl) < 3 or pl[2] > 1:
+        raise RadioError("espnow send event of %d bytes" % len(pl))
+    return dict(send_id=struct.unpack_from("<H", pl)[0], status="delivered" if pl[2] == 0 else "failed")
+
+
+def parse_espnow_stat(pl):
+    if len(pl) < 27:
+        raise RadioError("espnow stat reply of %d bytes" % len(pl))
+    rx, dropped, filtered, tx, tx_fail = struct.unpack_from("<IIIII", pl)
+    return dict(rx=rx, rx_dropped=dropped, rx_filtered=filtered, tx=tx, tx_fail=tx_fail, channel=pl[20],
+                own_mac=mac_str(pl[21:27]))
+
+
+def show_espnow_event(t, pl):
+    if t == T_NOW_RX:
+        r = parse_espnow_rx(pl)
+        print("rx at %u ms from %s, ch %d, %d dBm, %d bytes: %s" % (
+            r["t_ms"], r["src"], r["channel"], r["rssi"], len(r["data"]), r["data"].hex()))
+    elif t == T_NOW_SEND:
+        r = parse_espnow_sent(pl)
+        print("send %d %s" % (r["send_id"], r["status"]))
+    else:
+        print("event 0x%02x, %d bytes" % (t, len(pl)))
+
+
+def espnow_command(link, args):
+    in_mode(link, 5)
+    sub = args[0] if args else "stat"
+    if sub == "config" and len(args) >= 2:
+        filt = bytes.fromhex(args[2]) if len(args) > 2 else b""
+        link.call(T_NOW_CONFIG, build_espnow_config(int(args[1]), 1 if filt else 0, filt))
+        print("channel %d%s" % (int(args[1]), ", filter " + filt.hex() if filt else ""))
+    elif sub == "send" and len(args) >= 3:
+        try:
+            data = bytes.fromhex(args[2])
+        except ValueError:
+            data = args[2].encode()
+        link.events = []
+        sid = struct.unpack_from("<H", link.call(T_NOW_SEND, build_espnow_send(parse_mac(args[1]), data)))[0]
+        print("queued as send %d" % sid)
+        for t, pl in link.pump(float(args[3]) if len(args) > 3 else 1.0):
+            show_espnow_event(t, pl)
+    elif sub == "rx":
+        link.events = []
+        for t, pl in link.pump(float(args[1]) if len(args) > 1 else 10.0):
+            show_espnow_event(t, pl)
+    elif sub == "stat":
+        for k, v in parse_espnow_stat(link.call(T_NOW_STAT)).items():
+            print("%-12s %s" % (k, v))
+    else:
+        raise RadioError("espnow: config CHANNEL [FILTERHEX], send MAC HEX|text [seconds], rx [seconds] or stat")
+
+
 def selftest():
     fails = 0
 
@@ -1026,6 +1113,49 @@ def selftest():
     check(nrf_carrier_req(40, 20, 100, 50).hex() == "281400640032", "nrf carrier request")
     check(struct.calcsize("<BBBBBBIII") == 18, "nrf info size")
     check(struct.calcsize("<HHHH") == 8, "nrf txdone size")
+    # ESP-NOW payloads: the layouts that tests/host/test_srp_espnow.c checks in C
+    check(build_espnow_config(149, 1, bytes([0xA5, 0, 0x7F])).hex() == "9501" "03" "a5007f", "espnow config request")
+    check(build_espnow_config(1).hex() == "010000", "espnow config request, no filter")
+    for bad_args in ((1, 0, bytes(9)), (1, 2, b"")):
+        try:
+            build_espnow_config(*bad_args)
+            check(False, "espnow config refuses %r" % (bad_args,))
+        except ValueError:
+            pass
+    check(build_espnow_send(bytes.fromhex("021122334455"), b"\x01\x02\x03").hex() == "021122334455010203",
+          "espnow send request")
+    for bad_data in (b"", bytes(251)):
+        try:
+            build_espnow_send(bytes(6), bad_data)
+            check(False, "espnow send refuses %d bytes" % len(bad_data))
+        except ValueError:
+            pass
+    check(len(build_espnow_send(bytes(6), bytes(250))) == 256, "espnow send, 250 bytes")
+    rxe = parse_espnow_rx(bytes.fromhex("a0b1c2d3e4f5bd0b04030201ffa0fe"))
+    check(rxe == dict(src="a0:b1:c2:d3:e4:f5", rssi=-67, channel=11, t_ms=0x01020304, data=bytes.fromhex("ffa0fe")),
+          "espnow rx event")
+    for bad in ("a0b1c2d3e4f5bd0b04030201", "00" * 263):
+        try:
+            parse_espnow_rx(bytes.fromhex(bad))
+            check(False, "espnow rx event of %d hex chars" % len(bad))
+        except RadioError:
+            pass
+    check(parse_espnow_sent(bytes.fromhex("020101")) == dict(send_id=0x0102, status="failed"), "espnow send event")
+    check(parse_espnow_sent(bytes.fromhex("ffff00"))["status"] == "delivered", "espnow send event, delivered")
+    for bad in ("0201", "020102"):
+        try:
+            parse_espnow_sent(bytes.fromhex(bad))
+            check(False, "espnow send event " + bad)
+        except RadioError:
+            pass
+    stt = parse_espnow_stat(bytes.fromhex("04030201050000000600000007000000ffffffffa5102030405060"))
+    check(stt == dict(rx=0x01020304, rx_dropped=5, rx_filtered=6, tx=7, tx_fail=0xFFFFFFFF, channel=0xa5,
+                      own_mac="10:20:30:40:50:60"), "espnow stat")
+    try:
+        parse_espnow_stat(bytes(26))
+        check(False, "espnow stat short")
+    except RadioError:
+        pass
     print("selftest: %s" % ("ok" if fails == 0 else "%d failed" % fails))
     return 1 if fails else 0
 
@@ -1034,7 +1164,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="serial port of the C5 (bench build: its USB port)")
     ap.add_argument("--baud", type=int, default=115200)
-    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "nrf", "selftest",
+    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "nrf", "espnow", "selftest",
                                     "154-config", "154-scan", "154-rx", "154-tx", "154-stats",
                                     "wifi-scan", "wifi-connect", "wifi-state", "wifi-ping", "wifi-ftm", "wifi-csi",
                                     "wifi-config", "wifi-disconnect"])
@@ -1110,6 +1240,8 @@ def main():
             return 0
         elif a.cmd == "nrf":
             nrf_command(link, a.args)
+        elif a.cmd == "espnow":
+            espnow_command(link, a.args)
     except (RadioError, ValueError) as e:
         print("error:", e)
         return 1
