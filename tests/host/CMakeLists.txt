@@ -88,3 +88,8 @@ add_test(NAME test_srp_wifi COMMAND test_srp_wifi)
 add_executable(test_cc1101 test_cc1101.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_cc1101.c)
 target_include_directories(test_cc1101 PRIVATE ${SRP})
 add_test(NAME test_cc1101 COMMAND test_cc1101)
+# sapp_rfdec: the decoders for 433/315 MHz remotes and sensors (plain C).
+set(RFDEC ${CMAKE_CURRENT_LIST_DIR}/../../sapp_rfdec)
+add_executable(test_rfdec test_rfdec.c ${RFDEC}/rfdec.c)
+target_include_directories(test_rfdec PRIVATE ${RFDEC}/include)
+add_test(NAME test_rfdec COMMAND test_rfdec)
