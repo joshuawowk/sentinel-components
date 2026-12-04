@@ -57,4 +57,9 @@ menu "C5 radio service"
         range 115200 5000000
         default 5000000
 
+    # Each radio mode or SPI module brings its options in its own file, Kconfig.mode_<name>
+    # or Kconfig.mod_<name>, beside its source.
+    orsource "Kconfig.mode_*"
+    orsource "Kconfig.mod_*"
+
 endmenu

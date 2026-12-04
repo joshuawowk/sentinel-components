@@ -51,12 +51,37 @@ const char *net_mode(void) { return s_mode == MODE_WIFI ? "wifi" : s_mode == MOD
 bool net_wifi_parked(void) { return s_parked; }
 bool net_configured(void) { return s_mode == MODE_ETH || net_has_saved(); }
 
+/* The route priorities eth_usb.c and esp_netif's default station use; an extra interface
+ * ranks against them with its own (net_extra.c). */
+#define PRIO_ETH  150
+#define PRIO_WIFI 100
+
 net_if_t net_active(void)
 {
+    net_if_t a = NET_IF_NONE;
+    int prio = -1;
     if (s_mode != MODE_WIFI && net_eth_state() == NET_ETH_UP) {
-        return NET_IF_ETH;
+        a = NET_IF_ETH;
+        prio = PRIO_ETH;
+    } else if (s_state == NET_CONNECTED && s_ip[0]) {
+        a = NET_IF_WIFI;
+        prio = PRIO_WIFI;
     }
-    return s_state == NET_CONNECTED && s_ip[0] ? NET_IF_WIFI : NET_IF_NONE;
+    return net_extra_best(prio, NULL) >= 0 ? NET_IF_EXTRA : a;
+}
+
+esp_netif_t *net_active_netif(void)
+{
+    switch (net_active()) {
+    case NET_IF_ETH:
+        return esp_netif_get_handle_from_ifkey("ETH_USB");
+    case NET_IF_WIFI:
+        return esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    case NET_IF_EXTRA:
+        return net_extra_netif(net_active_extra());
+    default:
+        return NULL;
+    }
 }
 
 void net_ip(char out[16])
@@ -64,6 +89,9 @@ void net_ip(char out[16])
     net_if_t a = net_active();
     if (a == NET_IF_ETH) {
         net_eth_ip(out);
+    } else if (a == NET_IF_EXTRA) {
+        out[0] = 0;
+        net_extra_best(-1, out);
     } else {
         strlcpy(out, a == NET_IF_WIFI ? s_ip : "", 16);
     }
@@ -177,7 +205,36 @@ static void sntp_once(void)
 /* ------------------------------------------------------------ Ethernet beside Wi-Fi */
 
 ESP_EVENT_DEFINE_BASE(SN_NET_EVENT);
-enum { SN_NET_RETRY = 1, SN_NET_ETH };
+enum { SN_NET_RETRY = 1, SN_NET_ETH, SN_NET_EXTRA };
+
+typedef struct {
+    int id;
+    bool up;
+} extra_ev_t;
+
+static bool s_mdns_started;
+
+bool net_post_extra(int id, bool up)
+{
+    const extra_ev_t e = {.id = id, .up = up};
+    return esp_event_post(SN_NET_EVENT, SN_NET_EXTRA, &e, sizeof(e), pdMS_TO_TICKS(50)) == ESP_OK;
+}
+
+/* On the event task: an extra interface (net_extra.c) came up or went down. Unlike Ethernet it
+ * does not park Wi-Fi: apps may use both. */
+static void on_extra(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    const extra_ev_t *e = data;
+    if (e->up) {
+        sntp_once();
+    }
+    if (s_mdns_started) {
+        net_extra_mdns(e->id, e->up);
+    }
+}
 
 bool net_post_eth(bool up)
 {
@@ -240,19 +297,19 @@ const char *net_hostname(void)
 /* name.local, and the app's web interface as an _http._tcp service. */
 void net_mdns_start(void)
 {
-    static bool started;
-    if (started) {
+    if (s_mdns_started) {
         return;
     }
     if (mdns_init() != ESP_OK) {
         ESP_LOGW(TAG, "mDNS unavailable");
         return;
     }
-    started = true;
+    s_mdns_started = true;
     mdns_hostname_set(net_hostname());
     mdns_instance_name_set(sapp_info()->name);
     ESP_LOGI(TAG, "mDNS: %s.local", net_hostname());
     net_eth_mdns_ready();       /* Ethernet may have had its address before mDNS was up */
+    net_extra_mdns_ready();     /* and so may an extra interface */
 }
 
 /*
@@ -508,6 +565,7 @@ void net_start(void)
     esp_netif_init();
     esp_event_loop_create_default();
     esp_event_handler_instance_register(SN_NET_EVENT, SN_NET_ETH, on_eth, NULL, NULL);
+    esp_event_handler_instance_register(SN_NET_EVENT, SN_NET_EXTRA, on_extra, NULL, NULL);
     if (s_mode == MODE_ETH) {
         ESP_LOGI(TAG, "net is eth: the ESP32-C6 stays off");
         net_mdns_start();

@@ -209,6 +209,7 @@ static void test_codecs(void)
 
     CHECK(strcmp(srp_err_str(SRP_ERR_DENIED), "not allowed") == 0);
     CHECK(strcmp(srp_err_str(SRP_E_TIMEOUT), "no answer from the C5") == 0);
+    CHECK(strcmp(srp_err_str(SRP_ERR_MODE), "radio mode not running") == 0);
     CHECK(strcmp(srp_region_str(SRP_REGION_LAB), "Licensed Laboratory") == 0);
     CHECK(strcmp(srp_mode_str(SRP_MODE_OT_RCP), "thread-rcp") == 0);
 }

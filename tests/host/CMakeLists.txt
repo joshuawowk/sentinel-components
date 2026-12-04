@@ -80,6 +80,33 @@ add_test(NAME test_srp COMMAND test_srp)
 add_executable(test_radio_link test_radio_link.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_client.c ${C5SVC}/svc.c)
 target_include_directories(test_radio_link PRIVATE ${SRP} ${C5SVC})
 add_test(NAME test_radio_link COMMAND test_radio_link)
+add_executable(test_c5_modes test_c5_modes.c ${SRP}/srp.c ${SRP}/srp_msg.c ${C5SVC}/svc.c ${C5SVC}/modes.c)
+target_include_directories(test_c5_modes PRIVATE ${SRP} ${C5SVC})
+add_test(NAME test_c5_modes COMMAND test_c5_modes)
+add_executable(test_srp_154 test_srp_154.c ${SRP}/srp_154.c)
+target_include_directories(test_srp_154 PRIVATE ${SRP})
+add_test(NAME test_srp_154 COMMAND test_srp_154)
+add_executable(test_srp_wifi test_srp_wifi.c ${SRP}/srp.c ${SRP}/srp_wifi.c)
+target_include_directories(test_srp_wifi PRIVATE ${SRP})
+add_test(NAME test_srp_wifi COMMAND test_srp_wifi)
+
+add_executable(test_cc1101 test_cc1101.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_cc1101.c)
+target_include_directories(test_cc1101 PRIVATE ${SRP})
+add_test(NAME test_cc1101 COMMAND test_cc1101)
+# sapp_rfdec: the decoders for 433/315 MHz remotes and sensors (plain C).
+set(RFDEC ${CMAKE_CURRENT_LIST_DIR}/../../sapp_rfdec)
+add_executable(test_rfdec test_rfdec.c ${RFDEC}/rfdec.c)
+target_include_directories(test_rfdec PRIVATE ${RFDEC}/include)
+add_test(NAME test_rfdec COMMAND test_rfdec)
+
+add_executable(test_nrf24 test_nrf24.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_nrf24.c)
+target_include_directories(test_nrf24 PRIVATE ${SRP})
+add_test(NAME test_nrf24 COMMAND test_nrf24)
+
+# ESP-NOW mode: the shared codecs and the Tab5's typed calls (radio_espnow.c, over a fake radio_call()).
+add_executable(test_srp_espnow test_srp_espnow.c ${SRP}/srp_espnow.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_espnow.c)
+target_include_directories(test_srp_espnow PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_srp_espnow COMMAND test_srp_espnow)
 
 # sapp_scan: the C API over zxing-cpp, reading codes drawn from scan/scan_vectors.h (made by
 # scan/scan_vectors.py). zxing-cpp builds as on the Tab5: readers only, C++20; its own warnings

@@ -88,6 +88,7 @@ const char *srp_err_str(int code)
     case SRP_ERR_UNSUPPORTED: return "not in this C5 firmware";
     case SRP_ERR_NO_MODULE:   return "module not fitted";
     case SRP_ERR_INTERNAL:    return "C5 internal error";
+    case SRP_ERR_MODE:        return "radio mode not running";
     case SRP_E_TIMEOUT:       return "no answer from the C5";
     case SRP_E_IO:            return "link error";
     case SRP_E_TOO_BIG:       return "request too long";

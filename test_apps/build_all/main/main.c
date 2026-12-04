@@ -9,6 +9,7 @@
 #include "sapp_tls.h"
 #include "sapp_net.h"
 #include "sapp_radio.h"
+#include "rfdec.h"
 #include "sapp_usbhid.h"
 #include "sapp_wg.h"
 #include "sapp_usbserial.h"
@@ -41,6 +42,7 @@ static const void *const used[] = {
     (const void *)imu_init,         /* tab5_imu */
     (const void *)fl_init,          /* sapp_espflash */
     (const void *)radio_init,       /* sapp_radio */
+    (const void *)rfdec_decode,     /* sapp_rfdec */
     (const void *)board_init,       /* tab5_board */
     (const void *)tc358743_probe,   /* tc358743 */
     (const void *)uvc_host_install, /* usb_host_uvc */

@@ -1,0 +1,6 @@
+# The C5 radio service on a XIAO ESP32-C5 (8 MB flash). One 3 MB app: every radio mode built in
+# (802.15.4, Thread RCP, Wi-Fi, BLE, ESP-NOW) needs more than the stock 1 MB or 1.5 MB tables.
+# Name,   Type, SubType, Offset,  Size
+nvs,      data, nvs,     0x9000,  0x6000
+phy_init, data, phy,     0xf000,  0x1000
+factory,  app,  factory, 0x10000, 0x300000

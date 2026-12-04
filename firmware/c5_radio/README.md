@@ -5,7 +5,8 @@ Sentinel's own firmware for the ESP32-C5 (ClickUp "C5 radio service"). Tab5 apps
 README's "C5 radio service" section describes the protocol and the link.
 
 State on 2026-12-03, version 0.1.0: the service core answers hello, ping, status, link rate,
-restart, region and mode. It has no radio modes yet. Built with ESP-IDF v6.1; not yet run on a C5.
+restart, region and mode. Later (2026-12-03 and 2026-12-04) the 802.15.4, Wi-Fi and ESP-NOW modes and the CC1101 and
+nRF24 modules were added; the 802.15.4 mode and the core were run on a XIAO ESP32-C5, the ESP-NOW mode not yet.
 
 ## Layout
 
@@ -14,12 +15,58 @@ restart, region and mode. It has no radio modes yet. Built with ESP-IDF v6.1; no
 | `main/svc.c`, `svc.h` | The service core: parses requests, answers them, sends events, reverts link rates. Plain C, tested on the PC by `tests/host/test_radio_link.c` |
 | `main/main.c` | The link (UART, or USB-Serial-JTAG on the bench) and the chip: MAC, heap, restart |
 | `main/Kconfig.projbuild` | Menu "C5 radio service": the link, UART pins, fastest rate |
-| `sdkconfig.defaults` | Target esp32c5; the log on the C5's USB port, so the UART carries only the protocol |
-| `sdkconfig.bench` | Bench build: the protocol on the C5's USB port, the log on UART0 |
+| `sdkconfig.defaults` | Target esp32c5, 8 MB flash; the log on the C5's USB port, so the UART carries only the protocol |
+| `partitions.csv` | NVS, PHY data and one 3 MB app, for all the radio modes together |
+| `sdkconfig.bench` | USB build: the protocol on the C5's USB port, the log on UART0. For a PC on the bench, or the Tab5's USB-A port (`RADIO_LINK_USB`) |
+| `main/modes.h`, `modes.c` | Where radio modes and SPI modules plug in; tested by `tests/host/test_c5_modes.c` |
+| `main/modes_table.c` | The modes and modules built in, one line each |
+| `main/mode_espnow.c`, `Kconfig.mode_espnow` | ESP-NOW mode: a plain pipe for raw ESP-NOW frames on one channel (send, receive with an optional prefix filter, counters); types 0x40-0x43. The C5 holds no keys: the peers encrypt their own payloads. Codec: `sapp_radio/shared/srp_espnow.[ch]`; Tab5 calls: `sapp_radio/radio_espnow.c`; test: `tests/host/test_srp_espnow.c` |
+| `main/spibus.c`, `Kconfig.mod_spibus` | The modules' shared SPI bus (SPI2: SCK 6, MOSI 7, MISO 2) |
+| `main/mod_cc1101.c`, `Kconfig.mod_cc1101` | CC1101 module (E07-433M20S): CS 3, GDO0 4, optional TX_EN/RX_EN; types 0x50-0x57 |
+| `main/mod_nrf24.c`, `Kconfig.mod_nrf24` | nRF24 module (E01-2G4M27SX): CSN 3, CE 4, IRQ not wired; types 0x58-0x5E. Skips its probe when the CC1101 answered on the same CS |
 
-A radio mode adds its message types with `svc_register()` (type ranges in `srp_msg.h`), starts and
-stops through the platform's `set_mode`, and sends what it receives with `svc_event()` from any
-task. Handlers and `set_mode` run without the link's lock, so they may send events too.
+## Adding a radio mode or module
+
+A **mode** uses the C5's own radio: 802.15.4, OpenThread RCP, Wi-Fi, BLE or ESP-NOW. One runs at a
+time; `SRP_T_SET_MODE` stops the running mode and starts the next, and after any error the C5 is
+idle. A **module** is a chip on the C5's SPI bus (CC1101, nRF24, SX1262, LR2021). It works beside
+any mode, is probed at boot, and is offered only when it answers.
+
+1. **Files.** Put the code in `main/mode_<name>.c` or `main/mod_<name>.c`, which the build picks up
+   (run `idf.py reconfigure` after adding one), and its options in `main/Kconfig.mode_<name>` or
+   `main/Kconfig.mod_<name>`, which the "C5 radio service" menu picks up. Define one
+   `c5r_mode_t` or `c5r_module_t` (`modes.h`) and add it to `modes_table.c` under its Kconfig
+   option. Leave `svc.c`, `svc.h`, `main.c` and the link code alone; changes there go through the
+   service core's owner.
+2. **Message types.** Take them from the range in `srp_msg.h`: 0x10 802.15.4, 0x20 Wi-Fi, 0x30 BLE,
+   0x40 ESP-NOW, 0x50 CC1101, 0x58 nRF24, 0x60 LoRa. Document each request, reply and event
+   payload there, little-endian. A payload may only grow at the end. Events use the same types
+   with `SRP_F_EVENT`. The protocol version changes only with the service core.
+3. **Lifecycle.** `init()` registers the message types with `svc_register()` once at boot (for a
+   module, only after `probe()` found the chip, so an absent module's types answer
+   `SRP_ERR_UNKNOWN`). `start()` returns `SRP_OK`, or an `srp_err_t` after undoing what it started.
+   `stop()` frees everything `start()` took, so the next mode has the heap and the radio.
+4. **Errors.** A mode's handler answers `SRP_ERR_MODE` unless `c5r_mode_running()` says its mode
+   runs. A module that stops answering gets `SRP_ERR_NO_MODULE`. `svc_err_text()` adds a reason.
+5. **Timing.** Handlers run on the link task: answer within about 100 ms (the Tab5 waits 500 ms
+   for most replies). Longer work runs on the mode's own task, and what the radio receives goes
+   to the Tab5 with `svc_event()`, which any task may call. Handlers and `set_mode` run without
+   the link's lock, so they may send events too.
+6. **Transmitting.** Check `s->region` before sending. In US/Canada stay within FCC Part 15 and
+   ISED limits, at low power until the Radio region task's limits exist. Licensed Laboratory
+   lifts them; it is never offered on a sold unit.
+7. **Pins.** Kconfig options in the module's own file, defaulting to Sentinel's C5 wiring (raw
+   ESP32-C5 GPIO numbers): SPI2, shared with the C5's SD card, on SCK 6, MOSI 7 and MISO 2 (the
+   card's CS, GPIO10, is held high when this firmware starts the bus); the
+   nRF24 on CSN 3 and CE 4 (IRQ not wired, so poll); the CC1101 on CS 3 and GDO0 4 (GDO2 not
+   wired). Today's board gives both modules the same two lines, so only one is fitted at a time
+   and the other's probe fails; the carrier board (M4) gives each its own.
+8. **Both ends.** Payload codecs used by the C5 and the Tab5 go in `sapp_radio/shared/srp_<x>.c`
+   (plain C), with host tests in `tests/host`. The Tab5's typed calls go in
+   `sapp_radio/radio_<x>.c` and `include/sapp_radio_<x>.h`, on top of `radio_call()` and
+   `radio_on_event()`.
+9. **Pull requests.** One per mode or module, from `main`, with CI green. Leave version numbers
+   alone; they change at release.
 
 ## Build and flash
 
@@ -31,10 +78,11 @@ idf.py -p /dev/ttyACM0 flash       # the C5's USB port
 The UART defaults to UART0 on the C5's default pins, at 115200 bit/s until the Tab5 asks for
 more. Other pins: `idf.py menuconfig`, menu "C5 radio service".
 
-## Bench test without a Tab5
+## Bench test without a Tab5, and the Tab5's USB-A port
 
 The bench build carries the protocol on the C5's USB port, so a PC can test the firmware with
-`tools/srp.py` from this repository:
+`tools/srp.py` from this repository. The same image serves a C5 plugged into the Tab5's USB-A
+port, for apps whose `sapp_radio` link is `RADIO_LINK_USB`:
 
 ```sh
 idf.py -B build-bench -D SDKCONFIG=build-bench/sdkconfig \

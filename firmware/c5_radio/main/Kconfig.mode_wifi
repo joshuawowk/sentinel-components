@@ -1,0 +1,44 @@
+config C5R_MODE_WIFI
+    bool "Wi-Fi mode"
+    default y
+    depends on SOC_WIFI_SUPPORTED && SOC_WIFI_CSI_SUPPORT && SOC_WIFI_FTM_SUPPORT
+    select ESP_WIFI_CSI_ENABLED
+    select ESP_WIFI_FTM_ENABLE
+    select ESP_WIFI_11KV_SUPPORT
+    help
+        Build the Wi-Fi radio mode: scan, join one network (as a plain station with its own
+        IP address, or as a bridge that passes Ethernet frames to the Tab5), ping, measure
+        distance to an access point (FTM) and report channel state (CSI). The mode starts only
+        when the Tab5 asks for it, and gives the radio back when it stops.
+
+        This turns on the Wi-Fi driver's CSI, FTM and 802.11k/v options, which cost some
+        flash and RAM.
+
+config C5R_WIFI_MAX_TX_DBM
+    int "Wi-Fi transmit power limit in US/Canada (dBm)"
+    depends on C5R_MODE_WIFI
+    range 2 20
+    default 15
+    help
+        The most power the C5 transmits with in Wi-Fi mode while the region is US/Canada, even
+        if the Tab5 asks for more. Licensed Laboratory lifts the limit to the chip's 20 dBm.
+
+config C5R_WIFI_SCAN_MAX
+    int "Most networks a scan keeps"
+    depends on C5R_MODE_WIFI
+    range 16 128
+    default 64
+    help
+        A scan keeps this many networks, strongest first, for the Tab5 to read. Each takes
+        about 52 bytes of RAM until the next scan.
+
+config C5R_WIFI_QUEUE
+    int "Frames and CSI records that can wait for the link"
+    depends on C5R_MODE_WIFI
+    range 8 64
+    default 24
+    help
+        Bridged frames and CSI records wait in this queue until the link to the Tab5 can take
+        them. When it is full, new ones are dropped (and counted) so Wi-Fi never waits on the
+        link. A bigger queue rides out longer bursts but uses more RAM, up to about 1.5 KB per
+        entry.

@@ -1,5 +1,33 @@
 menu "Sentinel radio (C5 radio service)"
 
+    choice SAPP_RADIO_LINK
+        prompt "Link to the C5 (radio_cfg_t.link can change it)"
+        default SAPP_RADIO_LINK_UART
+        help
+            UART: the wiring to the C5 (M-Bus or Grove), with the C5 on its default build.
+            USB: the C5's own USB port plugged into the Tab5's USB-A port, with the C5 on the
+            build that carries the protocol on its USB-Serial-JTAG (firmware/c5_radio,
+            sdkconfig.bench).
+
+        config SAPP_RADIO_LINK_UART
+            bool "UART (M-Bus or Grove wiring)"
+        config SAPP_RADIO_LINK_USB
+            bool "USB (the C5's USB port in the Tab5's USB-A port)"
+    endchoice
+
+    config SAPP_RADIO_USB_VID
+        hex "USB link: the C5's USB vendor ID"
+        range 0x0000 0xffff
+        default 0x303a
+        help
+            The USB link opens the first USB serial port with this VID and PID. 303a:1001 is
+            an ESP chip's own USB-Serial-JTAG.
+
+    config SAPP_RADIO_USB_PID
+        hex "USB link: the C5's USB product ID"
+        range 0x0000 0xffff
+        default 0x1001
+
     config SAPP_RADIO_UART_PORT
         int "Tab5 UART for the link to the C5"
         range 0 4

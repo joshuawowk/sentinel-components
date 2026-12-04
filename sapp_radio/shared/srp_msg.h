@@ -7,8 +7,9 @@
  * payload longer than it knows and ignores the rest, and rejects a shorter one.
  *
  * Type ranges: 0x01-0x0F link and service; 0x10-0x1F IEEE 802.15.4; 0x20-0x2F Wi-Fi;
- * 0x30-0x3F BLE; 0x40-0x4F ESP-NOW; 0x50-0x6F the SPI modules (CC1101, nRF24, LoRa);
- * 0x70-0x7F service events. The C5 runs one 2.4 GHz job at a time (SRP_T_SET_MODE): Wi-Fi
+ * 0x30-0x3F BLE; 0x40-0x4F ESP-NOW; the SPI modules 0x50-0x57 CC1101, 0x58-0x5F nRF24,
+ * 0x60-0x6F LoRa (SX1262 or LR2021); 0x70-0x7F service events. A mode's or module's events use
+ * its own types with SRP_F_EVENT. The C5 runs one 2.4 GHz job at a time (SRP_T_SET_MODE): Wi-Fi
  * traffic makes it drop 802.15.4 frames.
  */
 #pragma once
@@ -56,6 +57,128 @@ enum {
     SRP_T_LOG        = 0x7F,
 };
 
+/*
+ * IEEE 802.15.4 mode (SRP_MODE_802154), 0x10-0x14. Types, structs and codecs: srp_154.h.
+ * The C5 receives every frame on one channel (promiscuous: no address filter, no acks).
+ *
+ *   0x10 154_CONFIG   req: srp_154_config_t, 8 bytes: u8 channel (11-26), i8 tx dBm, u8 flags
+ *                     (0x01 deliver frames with a bad FCS), u8 0, u16 PAN ID, u16 short address.
+ *                     reply: the same, as applied (tx dBm capped for the region; flags reduced
+ *                     to what the radio can do: the ESP32-C5 clears 0x01, it drops bad frames).
+ *   0x11 154_RX       req: u8 on (1 start, 0 stop). reply: empty.
+ *                     event, one per frame: u32 timestamp us (the C5's clock, wraps), i8 RSSI
+ *                     dBm, u8 LQI, u8 channel, u8 flags (0x01 bad FCS), u8 PSDU length, then
+ *                     the PSDU, FCS included (1-127 bytes; the C5 appends the FCS it checked).
+ *   0x12 154_ED_SCAN  req: u32 channel mask (bit n = channel n), u16 dwell ms per channel
+ *                     (1-1000). reply: empty. event when done: u8 count, then count pairs of
+ *                     u8 channel, i8 highest dBm. A capture pauses during the scan.
+ *   0x13 154_TX       req: u8 flags (0x01 CCA first), then the MAC frame without its FCS
+ *                     (3-125 bytes; the radio adds the FCS). reply: u8 result (0 sent, 1 no
+ *                     ack, 2 channel busy, 3 aborted, 4 timeout), once the radio is done.
+ *   0x14 154_STATS    req: empty. reply: srp_154_stats_t, 22 bytes: u32 frames sent to the
+ *                     Tab5, u32 dropped (queue full), u32 bad FCS, u32 frames sent, u32 send
+ *                     failures, u8 channel, u8 receiving.
+ *
+ * Wi-Fi mode (SRP_MODE_WIFI), 0x20-0x29. Types, structs and codecs: srp_wifi.h. The C5 joins
+ * one network either with its own IP stack ("local") or as a bridge that passes Ethernet frames
+ * to the Tab5 ("bridge"). IP addresses are 4 bytes in network order.
+ *
+ *   0x20 SCAN       req: u8 bands (1 2.4 GHz, 2 5 GHz, 0 both), u8 flags (1 passive, 2 hidden
+ *                   too), u16 dwell ms per channel (0 default), u8 channel (0 all). reply: empty.
+ *                   event when done: u16 networks found, u8 status (0 done, 1 failed).
+ *   0x21 SCAN_GET   req: u16 offset, u8 max (0 as many as fit). reply: u16 total, u8 n, then n
+ *                   52-byte records: bssid[6], u8 ssid length, ssid[32], u8 channel, u8 second
+ *                   (0 none, 1 above, 2 below), i8 RSSI, u8 authmode, u8 pairwise cipher, u8
+ *                   group cipher, u8 PHY bits, u8 bandwidth, u8 caps (1 WPS, 2 FTM responder,
+ *                   4 FTM initiator, 8 DPP), char country[2], u8 BSS color, u8 centre channel.
+ *   0x22 CONNECT    req, 106 bytes: u8 flags (1 BSSID only, 2 bridge, 4 5 GHz only, 8 2.4 GHz
+ *                   only, 0x10 802.11k/v, 0x20 802.11r, 0x40 PMF required), u8 channel hint,
+ *                   bssid[6], u8 ssid length, ssid[32], u8 passphrase length (0, 8-64),
+ *                   passphrase[64]. reply: empty; progress comes as STATE events.
+ *   0x23 DISCONNECT req: empty. reply: empty.
+ *   0x24 STATE      req: empty. reply and event (on every change, roams included), 74 bytes:
+ *                   u8 state (0 idle, 1 connecting, 2 connected, 3 got IP, 4 disconnected), u8
+ *                   reason, u8 flags (1 bridge, 2 802.11k, 4 802.11v, 8 802.11r asked for, 0x10 PMF), u8
+ *                   channel, u8 second, i8 RSSI, u8 PHY bits, u8 bandwidth, u8 authmode,
+ *                   bssid[6], u8 ssid length, ssid[32], ip[4], netmask[4], gateway[4], dns[4],
+ *                   u32 ms since boot when this state began, mac[6] (the C5's station MAC).
+ *   0x25 DATA       bridge mode. req: one Ethernet II frame, 14-1514 bytes, no FCS. reply:
+ *                   empty, or SRP_ERR_BUSY when the C5 could not queue it. event: one frame
+ *                   received from the network for the Tab5.
+ *   0x26 FTM        req: bssid[6], u8 channel, u8 frames (8-64, 0 for 32), u8 burst period
+ *                   (100 ms units, 0 for 2). reply: empty. event: bssid[6], u8 status (0 ok,
+ *                   1 unsupported, 2 rejected, 3 no response, 4 failed), u8 entries, u32 raw
+ *                   RTT ns, u32 estimated RTT ns, u32 distance cm.
+ *   0x27 CSI        req: u8 on, u8 LTFs (1 legacy, 2 HT, 4 HE SU; 0 legacy), u16 rate Hz (local
+ *                   mode pings the gateway this often; 0 none). reply: empty. event per frame
+ *                   from the joined AP: u32 timestamp us, i8 RSSI, i8 noise floor, u8 channel,
+ *                   u8 second, u8 rate, u8 flags (1 first four bytes invalid), u16 length, then
+ *                   int8 imaginary/real pairs.
+ *   0x28 PING       local mode. req: target[4] (0.0.0.0 the gateway), u16 interval ms (0
+ *                   stops), u16 payload bytes, u16 count (0 until stopped), u16 timeout ms (0
+ *                   for 1000). reply: empty. event per probe: u16 seq, u8 status (0 reply,
+ *                   1 timeout, 2 send failed), u8 TTL, u32 RTT us, i8 RSSI, u8 channel.
+ *   0x29 CONFIG     req: i8 max tx dBm (2-20, 0 for the C5's cap), u8 flags (1 allow power save),
+ *                   char[2] ignored.
+ *                   reply: the same as applied, with the country code in use.
+ */
+
+/*
+ * ESP-NOW mode (SRP_MODE_ESPNOW), 0x40-0x43. Types, structs and codecs: srp_espnow.h. A plain pipe
+ * for ESP-NOW frames: the C5 sends the bytes it is given and passes on what it hears; the peers
+ * encrypt their own payloads, so the C5 keeps no keys and does no crypto. MAC addresses are 6
+ * bytes in transmit order. Every request answers SRP_ERR_MODE unless the mode runs.
+ *
+ *   0x40 CONFIG   req: u8 channel, u8 flags (0x01 deliver only frames whose payload starts with the
+ *                 filter; the other bits must be 0), u8 filter length (0-8), filter[length].
+ *                 reply: empty. The channel may change while running. US/Canada: 2.4 GHz 1-11 and
+ *                 5 GHz 36, 40, 44, 48, 149, 153, 157, 161, 165; Licensed Laboratory: any channel
+ *                 the chip accepts. A channel the region does not allow gets SRP_ERR_DENIED; a
+ *                 channel that does not exist, or a reserved flag bit, SRP_ERR_BAD_PAYLOAD.
+ *                 The mode starts on channel 1 with no filter.
+ *   0x41 SEND     req: dest[6] (ff:ff:ff:ff:ff:ff is a broadcast), then the payload, 1-250 bytes.
+ *                 reply: u16 send ID, assigned by the C5 and counting up from 1. SRP_ERR_BUSY when
+ *                 too many sends wait, SRP_ERR_DENIED when the channel is not allowed in the
+ *                 region now in force. Unicast frames use an unencrypted peer that the C5 adds
+ *                 itself (16 at most, the least recently used makes room).
+ *                 event, when the radio driver reports the frame: u16 send ID, u8 status (0
+ *                 delivered and acknowledged, for a broadcast just sent; 1 failed).
+ *   0x42 RX       event only, one per received frame that passes the filter: src[6], i8 RSSI dBm,
+ *                 u8 channel, u32 C5 uptime ms, then the payload, 1-250 bytes. A request of this
+ *                 type gets SRP_ERR_UNKNOWN.
+ *   0x43 STAT     req: empty. reply, 27 bytes: u32 frames sent on to the Tab5, u32 dropped (queue
+ *                 full), u32 held back by the filter, u32 sends delivered, u32 sends failed,
+ *                 u8 channel, own MAC[6] (the C5's station address).
+ */
+
+/*
+ * CC1101 module, 0x50-0x57 (SRP_CAP_CC1101). Field-by-field layouts, codecs and the transmit
+ * rules are in srp_cc1101.h; in short:
+ *   0x50 SRP_T_CC_INFO     request empty; reply srp_cc_info_t (28 bytes)
+ *   0x51 SRP_T_CC_CONFIG   request srp_cc_cfg_t (26); reply the values the chip uses (26)
+ *   0x52 SRP_T_CC_SWEEP    request srp_cc_sweep_t (18); reply empty; events srp_cc_row_t
+ *   0x53 SRP_T_CC_PACKETS  request u8 on; reply empty; events srp_cc_packet_t
+ *   0x54 SRP_T_CC_PULSES   request srp_cc_pulses_req_t (16); reply empty; events srp_cc_pulses_t
+ *   0x55 SRP_T_CC_RSSI     request srp_cc_rssi_req_t (12); reply empty; events srp_cc_rssi_t
+ *   0x56 SRP_T_CC_TX       request srp_cc_tx_t; reply empty, or SRP_ERR_DENIED with the reason;
+ *                          event srp_cc_txdone_t (8)
+ *   0x57 SRP_T_CC_STOP     request empty; reply empty
+ */
+
+/*
+ * nRF24 module, 0x58-0x5F (SRP_CAP_NRF24). Field-by-field layouts, codecs, the register builder and
+ * the transmit rules are in srp_nrf24.h; in short:
+ *   0x58 SRP_T_NRF_INFO    request empty; reply srp_nrf_info_t (18 bytes)
+ *   0x59 SRP_T_NRF_CONFIG  request srp_nrf_cfg_t (20); reply the values in use (20)
+ *   0x5A SRP_T_NRF_SCAN    request srp_nrf_scan_t (7); reply empty; events srp_nrf_row_t
+ *   0x5B SRP_T_NRF_PACKETS request u8 on; reply empty; events srp_nrf_packet_t
+ *   0x5C SRP_T_NRF_CARRIER request srp_nrf_carrier_req_t (6); reply empty; events srp_nrf_carrier_t
+ *   0x5D SRP_T_NRF_TX      request srp_nrf_tx_t; reply empty, or SRP_ERR_DENIED with the reason;
+ *                          event srp_nrf_txdone_t (8)
+ *   0x5E SRP_T_NRF_STOP    request empty; reply empty
+ *   0x5F unused
+ */
+
 typedef enum {
     SRP_OK              = 0,
     SRP_ERR_UNKNOWN     = 1,    /* the C5 does not know this message type */
@@ -65,6 +188,7 @@ typedef enum {
     SRP_ERR_UNSUPPORTED = 5,    /* known, but not built into this C5 firmware */
     SRP_ERR_NO_MODULE   = 6,    /* the module it needs is not fitted */
     SRP_ERR_INTERNAL    = 7,
+    SRP_ERR_MODE        = 8,    /* needs a radio mode that is not running (SRP_T_SET_MODE) */
 } srp_err_t;
 
 /* Failures on the Tab5's side of the link (negative, never sent). */
