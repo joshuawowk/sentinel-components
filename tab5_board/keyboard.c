@@ -127,8 +127,16 @@ static esp_err_t wr(uint8_t reg, uint8_t val)
 static bool connect(void)
 {
     uint8_t version = 0, addr = 0, mode = 0xFF;
-    if (i2c_master_probe(s_bus, KB_ADDR, 30) != ESP_OK || rd(REG_VERSION, &version, 1) != ESP_OK ||
-        rd(REG_ADDRESS, &addr, 1) != ESP_OK || addr != KB_ADDR) {
+    /*
+     * No i2c_master_probe() here. In ESP-IDF 6.1 a read that fails (no keyboard
+     * answering) leaves the driver's contains_read flag set, and the next
+     * address-only probe then makes the I2C interrupt copy the RX FIFO through a
+     * NULL pointer: a Store access fault in i2c_isr_receive_handler. A register
+     * read is just as good a test and goes through the normal transaction path,
+     * which resets the read state first.
+     */
+    if (rd(REG_VERSION, &version, 1) != ESP_OK || rd(REG_ADDRESS, &addr, 1) != ESP_OK ||
+        addr != KB_ADDR) {
         return false;
     }
     s_mode_found = 0xFF;
@@ -378,6 +386,13 @@ int board_kbd_scan(uint8_t *found, int max)
     }
     int n = 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_dev) {
+        /* A plain write first, so a read that failed just before cannot leave the
+         * driver's read state set for the probes (see connect()). It only sets
+         * the keyboard's register pointer. */
+        uint8_t reg = REG_VERSION;
+        i2c_master_transmit(s_dev, &reg, 1, 20);
+    }
     for (int a = 0x08; a < 0x78 && n < max; a++) {
         if (i2c_master_probe(s_bus, (uint16_t)a, 20) == ESP_OK) {
             found[n++] = (uint8_t)a;
