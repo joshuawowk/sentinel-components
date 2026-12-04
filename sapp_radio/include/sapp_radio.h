@@ -110,7 +110,8 @@ typedef struct {
 esp_err_t radio_init(const radio_cfg_t *cfg);
 
 bool radio_ready(void);
-/* The C5's hello from the last connect. False while no C5 answers. */
+/* The C5's hello from the last connect, with the region and mode in force now (radio_set_mode()
+ * updates the mode). False while no C5 answers. */
 bool radio_info(srp_hello_t *out);
 /* The link rate in use now (UART; 0 on the USB link). */
 uint32_t radio_baud(void);
