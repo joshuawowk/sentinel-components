@@ -93,3 +93,7 @@ set(RFDEC ${CMAKE_CURRENT_LIST_DIR}/../../sapp_rfdec)
 add_executable(test_rfdec test_rfdec.c ${RFDEC}/rfdec.c)
 target_include_directories(test_rfdec PRIVATE ${RFDEC}/include)
 add_test(NAME test_rfdec COMMAND test_rfdec)
+
+add_executable(test_nrf24 test_nrf24.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_nrf24.c)
+target_include_directories(test_nrf24 PRIVATE ${SRP})
+add_test(NAME test_nrf24 COMMAND test_nrf24)

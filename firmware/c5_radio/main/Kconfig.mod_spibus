@@ -1,5 +1,5 @@
 menu "Module SPI bus"
-    depends on C5R_MOD_CC1101
+    depends on C5R_MOD_CC1101 || C5R_MOD_NRF24
 
     config C5R_SPI_SCK_GPIO
         int "SCK GPIO"

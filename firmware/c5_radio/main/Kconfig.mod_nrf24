@@ -1,0 +1,34 @@
+config C5R_MOD_NRF24
+    bool "nRF24 2.4 GHz module (Ebyte E01-2G4M27SX)"
+    default y
+    help
+        Probe for an nRF24L01+ on the module SPI bus at boot and, when it answers, offer its
+        message types (SRP_T_NRF_*, sapp_radio/shared/srp_nrf24.h): a channel scan, packet
+        receive, a carrier watch and transmit within the radio region's rules.
+
+menu "nRF24 module"
+    depends on C5R_MOD_NRF24
+
+    config C5R_NRF24_CS_GPIO
+        int "CSN GPIO"
+        range 0 28
+        default 3
+        help
+            Sentinel's C5 build wires the nRF24's CSN to GPIO3 and CE to GPIO4, the same lines
+            as the CC1101's CS and GDO0, so only one of the two is fitted at a time; the other's
+            probe fails. The carrier board gives each its own. The IRQ line is not wired: the C5
+            polls the STATUS register.
+
+    config C5R_NRF24_CE_GPIO
+        int "CE GPIO"
+        range 0 28
+        default 4
+        help
+            The E01-2G4M27SX has no separate PA and LNA pins: CE high turns the LNA on as well.
+
+    config C5R_NRF24_SPI_HZ
+        int "SPI clock (Hz)"
+        range 100000 10000000
+        default 8000000
+
+endmenu
