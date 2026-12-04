@@ -87,7 +87,11 @@ int net_extra_add(const net_extra_t *x)
         return -1;
     }
     esp_netif_set_hostname(x->netif, net_hostname());
-    ESP_LOGI(TAG, "extra interface %d: %s, route priority %d", id, x->name, esp_netif_get_route_prio(x->netif));
+    ESP_LOGI(TAG, "extra interface %d: %s, route priority %d%s", id, x->name, esp_netif_get_route_prio(x->netif),
+             x->join && x->leave ? ", a Wi-Fi radio" : "");
+    if (x->join && x->leave) {
+        net_wifi_radio_added(id);
+    }
     return id;
 }
 
@@ -127,11 +131,14 @@ bool net_extra_info(int id, net_extra_info_t *out)
     return true;
 }
 
-int net_extra_best(int above_prio, char ip[16])
+int net_extra_best(int above_prio, int skip, char ip[16])
 {
     int best = -1, best_prio = above_prio, n = atomic_load(&s_n);
     char a[16];
     for (int i = 0; i < n; i++) {
+        if (i == skip) {
+            continue;
+        }
         int prio = esp_netif_get_route_prio(s_x[i].x.netif);
         if (prio > best_prio && live(i, a)) {
             best = i;
@@ -149,9 +156,27 @@ esp_netif_t *net_extra_netif(int id)
     return valid(id) ? s_x[id].x.netif : NULL;
 }
 
-int net_active_extra(void)
+const net_extra_t *net_extra_get(int id)
 {
-    return net_active() == NET_IF_EXTRA ? net_extra_best(-1, NULL) : -1;
+    return valid(id) ? &s_x[id].x : NULL;
+}
+
+bool net_extra_live(int id, char ip[16])
+{
+    if (!valid(id)) {
+        if (ip) {
+            ip[0] = 0;
+        }
+        return false;
+    }
+    return live(id, ip);
+}
+
+void net_extra_addr(int id, char ip[16])
+{
+    if (!valid(id) || !live(id, ip)) {
+        ip[0] = 0;
+    }
 }
 
 void net_extra_mdns(int id, bool up)
