@@ -15,6 +15,20 @@
  * C5 back on the boot rate) or announces that it restarted. While no C5 answers, calls return
  * SRP_E_BUSY.
  *
+ * Two links (radio_cfg_t.link):
+ *   RADIO_LINK_UART  the wiring to the C5: M-Bus (UART2) or Grove (UART1). The C5 runs its default
+ *                    build (link on its UART0).
+ *   RADIO_LINK_USB   the C5's own USB port plugged into the Tab5's USB-A port, through
+ *                    sapp_usbserial. The C5 runs the build with the protocol on its USB-Serial-JTAG
+ *                    (firmware/c5_radio, sdkconfig.bench). The link picks the first USB serial port
+ *                    with the configured VID:PID (the ESP chip's own 303a:1001), keeps DTR and RTS
+ *                    released (on that port RTS resets the C5 and DTR with RTS enters its download
+ *                    mode), and opens it again when it is plugged back in or the C5 restarts. There
+ *                    is no rate to set, so `baud` and the rate change are unused. sapp_usbserial
+ *                    opens one port per app, so an app on this link cannot also use another USB
+ *                    serial adapter.
+ * The link is chosen once, at radio_init(); apps that offer both keep the choice in their settings.
+ *
  * Calls are serialised; any task may make them. Events (radio_on_event) are delivered on the link
  * task, or inside a call that was reading when they arrived, with the link held: keep the callback
  * short. Radio calls from it return SRP_E_BUSY (radio_info() false).
@@ -27,6 +41,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "sdkconfig.h"
 #include "srp.h"
 #include "srp_msg.h"
 
@@ -34,32 +49,52 @@
 extern "C" {
 #endif
 
+typedef enum {
+    RADIO_LINK_UART = 0,    /* the wiring to the C5 */
+    RADIO_LINK_USB = 1,     /* the C5's USB port in the Tab5's USB-A port */
+} radio_link_t;
+
 typedef struct {
+    uint8_t link;           /* radio_link_t */
+    /* RADIO_LINK_UART */
     int uart_port;
     int tx_gpio;            /* Tab5 pin to the C5's RX */
     int rx_gpio;            /* Tab5 pin from the C5's TX */
     int rts_gpio;           /* -1: not wired */
     int cts_gpio;           /* -1: not wired */
     uint32_t baud;          /* link rate after the hello; SRP_BOOT_BAUD stays on the boot rate */
+    /* RADIO_LINK_USB: the C5's USB VID and PID (0: 303a and 1001, an ESP chip's USB-Serial-JTAG) */
+    uint16_t usb_vid, usb_pid;
 } radio_cfg_t;
 
+#ifdef CONFIG_SAPP_RADIO_LINK_USB
+#define RADIO_LINK_DEFAULT RADIO_LINK_USB
+#else
+#define RADIO_LINK_DEFAULT RADIO_LINK_UART
+#endif
+
 #define RADIO_CFG_DEFAULT() {                       \
+    .link = RADIO_LINK_DEFAULT,                     \
     .uart_port = CONFIG_SAPP_RADIO_UART_PORT,       \
     .tx_gpio = CONFIG_SAPP_RADIO_TX_GPIO,           \
     .rx_gpio = CONFIG_SAPP_RADIO_RX_GPIO,           \
     .rts_gpio = CONFIG_SAPP_RADIO_RTS_GPIO,         \
     .cts_gpio = CONFIG_SAPP_RADIO_CTS_GPIO,         \
     .baud = CONFIG_SAPP_RADIO_BAUD,                 \
+    .usb_vid = CONFIG_SAPP_RADIO_USB_VID,           \
+    .usb_pid = CONFIG_SAPP_RADIO_USB_PID,           \
 }
 
-/* Open the UART, register the `radio` console command and start connecting. cfg NULL: Kconfig.
- * ESP_ERR_INVALID_ARG when the TX or RX pin is not set; ESP_ERR_INVALID_STATE when already open. */
+/* Open the link, register the `radio` console command and start connecting. cfg NULL: Kconfig.
+ * UART: ESP_ERR_INVALID_ARG when the TX or RX pin is not set. USB: starts sapp_usbserial (USB-A
+ * power and the USB host) and returns before the C5 is found. ESP_ERR_INVALID_STATE when already
+ * open. */
 esp_err_t radio_init(const radio_cfg_t *cfg);
 
 bool radio_ready(void);
 /* The C5's hello from the last connect. False while no C5 answers. */
 bool radio_info(srp_hello_t *out);
-/* The link rate in use now. */
+/* The link rate in use now (UART; 0 on the USB link). */
 uint32_t radio_baud(void);
 
 typedef void (*radio_event_cb_t)(void *ctx, const srp_frame_t *f);

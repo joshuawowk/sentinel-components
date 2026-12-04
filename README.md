@@ -115,8 +115,9 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
 
 `sapp_radio` connects an app to the ESP32-C5 running `firmware/c5_radio`, Sentinel's own C5
 firmware (ClickUp "C5 radio service"). Every core app uses this one firmware and protocol; the
-offensive-security apps keep their own C5 firmware. State on 2026-12-03: built and host-tested,
-not yet run on hardware, because no C5 is wired to a Tab5 yet.
+offensive-security apps keep their own C5 firmware. State on 2026-12-04: host-tested, and the
+802.15.4 and Wi-Fi modes bench-tested on a XIAO ESP32-C5 from a PC over its USB port; not yet run
+with a Tab5.
 
 - **Protocol** (`sapp_radio/shared/srp.h`, `srp_msg.h`): binary frames with a sync word, a header
   with its own CRC-8, up to 2048 bytes of payload and a CRC-32. Each request gets one reply with
@@ -128,11 +129,10 @@ not yet run on hardware, because no C5 is wired to a Tab5 yet.
   without a good frame, and `sapp_radio` pings once a second to keep the rate, so the next app
   finds the C5 at 115200.
 - **Messages so far:** hello (firmware version, protocol, C5 MAC, capabilities, region, mode),
-  ping, status, link rate, restart, region and mode, and the CC1101 module's (below). There are
-  no radio modes yet. 802.15.4,
-  the Thread radio co-processor, Wi-Fi, BLE, ESP-NOW and the SPI modules each come with the task
-  that needs them, as message types registered with `svc_register()`. The C5 runs one 2.4 GHz
-  mode at a time.
+  ping, status, link rate, restart, region and mode, then each radio mode's and module's own
+  (802.15.4, Wi-Fi, the CC1101 module). The Thread radio co-processor, BLE, ESP-NOW and the other
+  modules each come with the task that needs them, as message types registered with
+  `svc_register()`. The C5 runs one 2.4 GHz mode at a time.
 - **Region.** The C5 starts in US/Canada. It accepts Licensed Laboratory unless the request
   marks the unit as sold (spec: Sentinel-Tab5 `docs/radio-ideas.md`, "Radio regions").
 - **Pins** (Sentinel's C5 build, a XIAO ESP32-C5 on a proto module): the C5's UART0, TX GPIO11
@@ -141,6 +141,13 @@ not yet run on hardware, because no C5 is wired to a Tab5 yet.
   "C5 radio service" on the C5); the Grove route is UART1, TX GPIO53 and RX GPIO54. The C5's log
   goes to its USB port. The C5's EN and BOOT pins are not wired to the Tab5: it is reset and
   flashed over its own USB port.
+- **USB link.** A C5 that is not wired can plug its own USB port into the Tab5's USB-A port
+  instead: `radio_cfg_t.link = RADIO_LINK_USB` (or menu "Sentinel radio", "Link to the C5"), with
+  the C5 on the build that carries the protocol on its USB port (`firmware/c5_radio`,
+  `sdkconfig.bench`). `sapp_radio` opens the first USB serial port with the C5's VID:PID
+  (303a:1001) through `sapp_usbserial`, keeps DTR and RTS released (RTS resets the C5), reopens
+  it when the C5 restarts or is plugged back in, and skips the rate change. One USB serial port
+  per app: an app on this link cannot also use another USB serial adapter.
 - **CC1101 module** (`shared/srp_cc1101.h`, `include/sapp_radio_cc1101.h`, the C5's
   `mod_cc1101.c`): an Ebyte E07-433M20S on the C5's SPI bus, probed at boot (`SRP_CAP_CC1101`).
   Sweeps (RSSI against frequency), packet receive and transmit with the app's settings (2-FSK,
