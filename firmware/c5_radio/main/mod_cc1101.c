@@ -151,12 +151,6 @@ static void write_burst(uint8_t reg, const uint8_t *v, size_t n)
     }
 }
 
-static void write_reg(uint8_t reg, uint8_t v)
-{
-    uint8_t tx[2] = {reg, v};
-    cmd(tx, NULL, 2);
-}
-
 static void read_fifo(uint8_t *out, size_t n)
 {
     uint8_t tx[65], rx[65];
