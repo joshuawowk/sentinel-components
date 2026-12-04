@@ -13,7 +13,8 @@
  * The mode lives in the keyboard's RAM and starts as 0 when it is powered; writing
  * the mode it already has does not clear its FIFO. Like the M5MonsterC5 Tab5 app,
  * the launcher puts it in HID mode, polls it (no interrupt pin), and probes again
- * every half second while it is absent, so attaching it later just works.
+ * while it is absent (every half second for the first 5 s, then every 2 s), so
+ * attaching it later just works.
  */
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -150,10 +151,25 @@ static bool connect(void)
     return true;
 }
 
+/*
+ * connect() while no keyboard is attached: every try ends in a NACK, which ESP-IDF's I2C
+ * driver logs as two or three error lines ("unexpected nack detected", "transaction
+ * failed"). Those tries are expected, so their log is held back; other I2C errors still
+ * show outside these few milliseconds.
+ */
+static bool connect_quietly(void)
+{
+    esp_log_level_t was = esp_log_level_get("i2c.master");
+    esp_log_level_set("i2c.master", ESP_LOG_NONE);
+    bool ok = connect();
+    esp_log_level_set("i2c.master", was);
+    return ok;
+}
+
 static void kb_task(void *arg)
 {
     (void)arg;
-    int failures = 0;
+    int failures = 0, misses = 0;
     unsigned polls = 0;
     while (1) {
         if (s_stop) {
@@ -162,16 +178,18 @@ static void kb_task(void *arg)
         }
         xSemaphoreTake(s_lock, portMAX_DELAY);
         if (!s_present) {
-            if (connect()) {
+            if (connect_quietly()) {
                 s_present = true;
                 s_connects++;
                 failures = 0;
+                misses = 0;
                 xQueueReset(s_queue);
                 xQueueReset(s_rawq);
                 ESP_LOGI(TAG, "connected (firmware 0x%02X, found in mode %u)", s_version, s_mode_found);
             }
             xSemaphoreGive(s_lock);
-            vTaskDelay(pdMS_TO_TICKS(s_present ? 15 : 500));
+            misses += !s_present && misses < 10;
+            vTaskDelay(pdMS_TO_TICKS(s_present ? 15 : misses < 10 ? 500 : 2000));
             continue;
         }
         uint8_t sys[4];
