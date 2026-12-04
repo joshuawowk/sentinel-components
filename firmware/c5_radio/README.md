@@ -16,7 +16,7 @@ restart, region and mode. It has no radio modes yet. Built with ESP-IDF v6.1; no
 | `main/Kconfig.projbuild` | Menu "C5 radio service": the link, UART pins, fastest rate |
 | `sdkconfig.defaults` | Target esp32c5, 8 MB flash; the log on the C5's USB port, so the UART carries only the protocol |
 | `partitions.csv` | NVS, PHY data and one 3 MB app, for all the radio modes together |
-| `sdkconfig.bench` | Bench build: the protocol on the C5's USB port, the log on UART0 |
+| `sdkconfig.bench` | USB build: the protocol on the C5's USB port, the log on UART0. For a PC on the bench, or the Tab5's USB-A port (`RADIO_LINK_USB`) |
 | `main/modes.h`, `modes.c` | Where radio modes and SPI modules plug in; tested by `tests/host/test_c5_modes.c` |
 | `main/modes_table.c` | The modes and modules built in, one line each |
 | `main/spibus.c`, `Kconfig.mod_spibus` | The modules' shared SPI bus (SPI2: SCK 6, MOSI 7, MISO 2) |
@@ -76,10 +76,11 @@ idf.py -p /dev/ttyACM0 flash       # the C5's USB port
 The UART defaults to UART0 on the C5's default pins, at 115200 bit/s until the Tab5 asks for
 more. Other pins: `idf.py menuconfig`, menu "C5 radio service".
 
-## Bench test without a Tab5
+## Bench test without a Tab5, and the Tab5's USB-A port
 
 The bench build carries the protocol on the C5's USB port, so a PC can test the firmware with
-`tools/srp.py` from this repository:
+`tools/srp.py` from this repository. The same image serves a C5 plugged into the Tab5's USB-A
+port, for apps whose `sapp_radio` link is `RADIO_LINK_USB`:
 
 ```sh
 idf.py -B build-bench -D SDKCONFIG=build-bench/sdkconfig \

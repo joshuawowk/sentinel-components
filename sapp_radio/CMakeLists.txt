@@ -2,4 +2,4 @@ idf_component_register(SRCS "radio.c" "radio_154.c" "radio_wifi.c" "radio_cc1101
                             "shared/srp.c" "shared/srp_msg.c" "shared/srp_client.c"
                             "shared/srp_154.c" "shared/srp_wifi.c" "shared/srp_cc1101.c" "shared/srp_nrf24.c"
                        INCLUDE_DIRS "include" "shared"
-                       PRIV_REQUIRES sapp_core esp_driver_uart esp_timer)
+                       PRIV_REQUIRES sapp_core sapp_usbserial esp_driver_uart esp_timer)

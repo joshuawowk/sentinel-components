@@ -1,4 +1,4 @@
-/* sapp_radio: the UART link to the C5 radio service (sapp_radio.h). */
+/* sapp_radio: the link to the C5 radio service, over a UART or USB (sapp_radio.h). */
 #include <stdlib.h>
 #include <string.h>
 #include "driver/uart.h"
@@ -7,9 +7,11 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "sapp_console.h"
 #include "sapp_radio.h"
+#include "sapp_usbserial.h"
 #include "srp_client.h"
 
 static const char *TAG = "radio";
@@ -17,6 +19,8 @@ static const char *TAG = "radio";
 #define CONNECT_RETRY_MS 2000u
 #define LOCK_SLACK_MS    200u
 #define FAILS_TO_DROP    2
+#define USB_RETRY_MS     500u   /* how often a closed USB link looks for the C5 */
+#define USB_RX_BUF       8192u
 
 static srp_client_t *s_cl;
 static SemaphoreHandle_t s_lock;
@@ -54,7 +58,92 @@ static void give_lock(void)
 
 static bool flow_wired(void)
 {
-    return s_cfg.rts_gpio >= 0 && s_cfg.cts_gpio >= 0;
+    return s_cfg.link == RADIO_LINK_UART && s_cfg.rts_gpio >= 0 && s_cfg.cts_gpio >= 0;
+}
+
+static bool on_usb(void)
+{
+    return s_cfg.link == RADIO_LINK_USB;
+}
+
+/* --- USB: the C5's USB-Serial-JTAG through sapp_usbserial --- */
+static StreamBufferHandle_t s_usb_rx;   /* written by the USB driver's task, read under s_lock */
+static volatile bool s_usb_open;
+static volatile bool s_usb_lost;        /* set by the driver; the reader closes the port */
+static uint32_t s_usb_next_try;
+static uint32_t s_usb_dropped;
+static usbser_port_t s_usb_port;
+
+static void usb_rx(const uint8_t *data, size_t len, void *arg)
+{
+    (void)arg;
+    size_t n = xStreamBufferSend(s_usb_rx, data, len, 0);
+    s_usb_dropped += (uint32_t)(len - n);
+}
+
+static void usb_lost(void *arg)
+{
+    (void)arg;
+    s_usb_lost = true;
+}
+
+static uint32_t io_now(void *ctx);
+
+/* Opens the C5's port if it is closed and present. Called with the lock held. */
+static bool usb_ready(void)
+{
+    if (s_usb_open && s_usb_lost) {
+        usbser_close();
+        s_usb_open = false;
+        s_up = false;
+        ESP_LOGW(TAG, "C5 USB port gone");
+    }
+    if (s_usb_open) {
+        return true;
+    }
+    uint32_t now = io_now(NULL);
+    if ((int32_t)(now - s_usb_next_try) < 0) {
+        return false;
+    }
+    s_usb_next_try = now + USB_RETRY_MS;
+    usbser_port_t ports[USBSER_MAX_PORTS];
+    int n = usbser_list(ports, USBSER_MAX_PORTS);
+    for (int i = 0; i < n; i++) {
+        if (ports[i].vid != s_cfg.usb_vid || ports[i].pid != s_cfg.usb_pid) {
+            continue;
+        }
+        const usbser_cfg_t uc = {.rx = usb_rx, .lost = usb_lost, .dtr = false, .rts = false};
+        xStreamBufferReset(s_usb_rx);
+        s_usb_lost = false;
+        esp_err_t err = usbser_open(&ports[i], &USBSER_LINE_8N1(SRP_BOOT_BAUD), &uc);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "C5 USB port %04x:%04x: %s", ports[i].vid, ports[i].pid, esp_err_to_name(err));
+            return false;
+        }
+        s_usb_port = ports[i];
+        s_usb_open = true;
+        ESP_LOGI(TAG, "C5 USB port open: %s (%s)", ports[i].id, ports[i].name);
+        return true;
+    }
+    return false;
+}
+
+static int usb_write(const uint8_t *data, size_t len)
+{
+    if (!usb_ready()) {
+        return -1;
+    }
+    return usbser_send(data, len, 200) == ESP_OK ? (int)len : -1;
+}
+
+static int usb_read(uint8_t *buf, size_t cap, uint32_t timeout_ms)
+{
+    TickType_t t = pdMS_TO_TICKS(timeout_ms);
+    if (!usb_ready()) {
+        vTaskDelay(t ? t : 1);
+        return 0;
+    }
+    return (int)xStreamBufferReceive(s_usb_rx, buf, cap, t ? t : 1);
 }
 
 /* --- the UART under srp_client --- */
@@ -68,12 +157,18 @@ static int io_write(void *ctx, const uint8_t *data, size_t len)
 {
     (void)ctx;
     s_last_tx = io_now(NULL);
+    if (on_usb()) {
+        return usb_write(data, len);
+    }
     return uart_write_bytes(s_cfg.uart_port, data, len) == (int)len ? (int)len : -1;
 }
 
 static int io_read(void *ctx, uint8_t *buf, size_t cap, uint32_t timeout_ms)
 {
     (void)ctx;
+    if (on_usb()) {
+        return usb_read(buf, cap, timeout_ms);
+    }
     uart_port_t port = s_cfg.uart_port;
     size_t avail = 0;
     uart_get_buffered_data_len(port, &avail);
@@ -95,6 +190,9 @@ static int io_read(void *ctx, uint8_t *buf, size_t cap, uint32_t timeout_ms)
 static int io_set_baud(void *ctx, uint32_t baud, bool rtscts)
 {
     (void)ctx;
+    if (on_usb()) {
+        return 0;               /* no rate on USB: connect() and `radio rate` never ask */
+    }
     uart_port_t port = s_cfg.uart_port;
     uart_wait_tx_done(port, pdMS_TO_TICKS(200));
     if (uart_set_baudrate(port, baud) != ESP_OK) {
@@ -135,10 +233,10 @@ static void go_rate(uint32_t baud, bool rtscts)
 static int connect(void)
 {
     srp_hello_t h;
-    int rc = srp_hello(s_cl, &h, 150);
+    int rc = srp_hello(s_cl, &h, on_usb() ? 300 : 150);
     /* where the C5 waits after a start or a quiet spell, then where the last app may have left it */
     const uint32_t rates[] = {SRP_BOOT_BAUD, s_cfg.baud};
-    for (size_t i = 0; i < 2 && rc != SRP_OK; i++) {
+    for (size_t i = 0; i < 2 && rc != SRP_OK && !on_usb(); i++) {
         if (rates[i] == s_cl->baud && i > 0) {
             continue;
         }
@@ -154,7 +252,7 @@ static int connect(void)
         return SRP_E_REPLY;
     }
     uint32_t want = s_cfg.baud < h.max_baud ? s_cfg.baud : h.max_baud;
-    if (want != s_cl->baud) {
+    if (!on_usb() && want != s_cl->baud) {
         rc = srp_set_baud(s_cl, want, flow_wired());
         if (rc != SRP_OK) {
             ESP_LOGW(TAG, "%u bit/s failed (%s); staying at %u bit/s", (unsigned)want, srp_err_str(rc),
@@ -168,9 +266,9 @@ static int connect(void)
     s_fails = 0;
     s_restarted = false;
     s_up = true;
-    ESP_LOGI(TAG, "C5 radio service %s (protocol %u.%u) at %u bit/s, MAC %02x:%02x:%02x:%02x:%02x:%02x",
-             h.fw_version, h.proto_major, h.proto_minor, (unsigned)s_cl->baud, h.mac[0], h.mac[1], h.mac[2],
-             h.mac[3], h.mac[4], h.mac[5]);
+    ESP_LOGI(TAG, "C5 radio service %s (protocol %u.%u) on %s, MAC %02x:%02x:%02x:%02x:%02x:%02x",
+             h.fw_version, h.proto_major, h.proto_minor, on_usb() ? "USB" : "the UART", h.mac[0], h.mac[1],
+             h.mac[2], h.mac[3], h.mac[4], h.mac[5]);
     return SRP_OK;
 }
 
@@ -195,7 +293,7 @@ static void link_task(void *arg)
             } else {
                 srp_pump(s_cl, 20);
             }
-        } else if (s_cl->baud != SRP_BOOT_BAUD && now - s_last_tx >= SRP_KEEPALIVE_MS) {
+        } else if (!on_usb() && s_cl->baud != SRP_BOOT_BAUD && now - s_last_tx >= SRP_KEEPALIVE_MS) {
             if (srp_ping(s_cl, NULL, 0, 300) == SRP_OK) {
                 s_fails = 0;
             } else if (++s_fails >= FAILS_TO_DROP) {
@@ -232,7 +330,7 @@ bool radio_info(srp_hello_t *out)
 
 uint32_t radio_baud(void)
 {
-    return s_cl ? s_cl->baud : 0;
+    return s_cl && !on_usb() ? s_cl->baud : 0;
 }
 
 void radio_on_event(radio_event_cb_t cb, void *ctx)
@@ -297,8 +395,17 @@ int radio_set_mode(uint8_t mode)
 /* --- console --- */
 static void show_link(void)
 {
-    console_line("link: %s, UART%d (TX %d, RX %d%s), %u bit/s", s_up ? "up" : "down", s_cfg.uart_port,
-                 s_cfg.tx_gpio, s_cfg.rx_gpio, flow_wired() ? ", RTS/CTS" : "", (unsigned)radio_baud());
+    if (on_usb()) {
+        if (s_usb_open) {
+            console_line("link: %s, USB %04x:%04x, %s (%s)%s", s_up ? "up" : "down", s_cfg.usb_vid, s_cfg.usb_pid,
+                         s_usb_port.id, s_usb_port.name, s_usb_dropped ? ", bytes dropped" : "");
+        } else {
+            console_line("link: down, USB %04x:%04x not plugged in", s_cfg.usb_vid, s_cfg.usb_pid);
+        }
+    } else {
+        console_line("link: %s, UART%d (TX %d, RX %d%s), %u bit/s", s_up ? "up" : "down", s_cfg.uart_port,
+                     s_cfg.tx_gpio, s_cfg.rx_gpio, flow_wired() ? ", RTS/CTS" : "", (unsigned)radio_baud());
+    }
     srp_hello_t h;
     if (radio_info(&h)) {
         console_line("C5: firmware %s, protocol %u.%u, MAC %02x:%02x:%02x:%02x:%02x:%02x", h.fw_version,
@@ -391,6 +498,10 @@ static void cmd_radio(int argc, char **argv)
     } else if (strcmp(sub, "rate") == 0 && argc > 2) {
         uint32_t baud = (uint32_t)strtoul(argv[2], NULL, 10);
         bool rtscts = argc > 3 && strcmp(argv[3], "rtscts") == 0;
+        if (on_usb()) {
+            console_err("radio rate: the USB link has no rate");
+            return;
+        }
         if (baud < SRP_BOOT_BAUD) {
             console_err("radio rate: %u bit/s or more", (unsigned)SRP_BOOT_BAUD);
             return;
@@ -439,6 +550,63 @@ static void cmd_radio(int argc, char **argv)
     }
 }
 
+/* The protocol client and the link task, over whichever link s_cfg names. */
+static esp_err_t start_client(void)
+{
+    srp_client_t *cl = heap_caps_calloc(1, sizeof(*cl), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    SemaphoreHandle_t lock = xSemaphoreCreateMutex();
+    if (!cl || !lock) {
+        goto no_mem;
+    }
+    const srp_io_t io = {
+        .write = io_write, .read = io_read, .set_baud = io_set_baud, .now_ms = io_now, .sleep_ms = io_sleep,
+    };
+    srp_client_init(cl, &io, SRP_BOOT_BAUD, false);
+    srp_client_on_event(cl, on_event, NULL);
+    s_lock = lock;
+    s_cl = cl;
+    if (xTaskCreate(link_task, "radio", 4096, NULL, 5, NULL) != pdPASS) {
+        s_cl = NULL;
+        s_lock = NULL;
+        goto no_mem;
+    }
+    console_register("radio", "radio [ping [COUNT] [BYTES] | stat | rate BIT/S [rtscts] | mode NAME | reboot]: "
+                     "the C5 radio service", cmd_radio);
+    return ESP_OK;
+
+no_mem:
+    if (lock) {
+        vSemaphoreDelete(lock);
+    }
+    free(cl);
+    return ESP_ERR_NO_MEM;
+}
+
+static esp_err_t start_usb(void)
+{
+    if (s_cfg.usb_vid == 0 && s_cfg.usb_pid == 0) {
+        s_cfg.usb_vid = 0x303a;
+        s_cfg.usb_pid = 0x1001;
+    }
+    s_cfg.baud = SRP_BOOT_BAUD;
+    s_cfg.rts_gpio = s_cfg.cts_gpio = -1;
+    esp_err_t err = usbser_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "USB serial: %s", esp_err_to_name(err));
+        return err;
+    }
+    s_usb_rx = xStreamBufferCreate(USB_RX_BUF, 1);
+    if (!s_usb_rx) {
+        return ESP_ERR_NO_MEM;
+    }
+    err = start_client();
+    if (err != ESP_OK) {
+        vStreamBufferDelete(s_usb_rx);
+        s_usb_rx = NULL;
+    }
+    return err;
+}
+
 esp_err_t radio_init(const radio_cfg_t *cfg)
 {
     if (s_cl) {
@@ -446,6 +614,12 @@ esp_err_t radio_init(const radio_cfg_t *cfg)
     }
     radio_cfg_t def = RADIO_CFG_DEFAULT();
     s_cfg = cfg ? *cfg : def;
+    if (s_cfg.link == RADIO_LINK_USB) {
+        return start_usb();
+    }
+    if (s_cfg.link != RADIO_LINK_UART) {
+        return ESP_ERR_INVALID_ARG;
+    }
     if (s_cfg.tx_gpio < 0 || s_cfg.rx_gpio < 0) {
         ESP_LOGW(TAG, "C5 link pins are not set (menu \"Sentinel radio\")");
         return ESP_ERR_INVALID_ARG;
@@ -475,32 +649,9 @@ esp_err_t radio_init(const radio_cfg_t *cfg)
         uart_driver_delete(s_cfg.uart_port);
         return err;
     }
-    srp_client_t *cl = heap_caps_calloc(1, sizeof(*cl), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    SemaphoreHandle_t lock = xSemaphoreCreateMutex();
-    if (!cl || !lock) {
-        goto no_mem;
+    err = start_client();
+    if (err != ESP_OK) {
+        uart_driver_delete(s_cfg.uart_port);
     }
-    const srp_io_t io = {
-        .write = io_write, .read = io_read, .set_baud = io_set_baud, .now_ms = io_now, .sleep_ms = io_sleep,
-    };
-    srp_client_init(cl, &io, SRP_BOOT_BAUD, false);
-    srp_client_on_event(cl, on_event, NULL);
-    s_lock = lock;
-    s_cl = cl;
-    if (xTaskCreate(link_task, "radio", 4096, NULL, 5, NULL) != pdPASS) {
-        s_cl = NULL;
-        s_lock = NULL;
-        goto no_mem;
-    }
-    console_register("radio", "radio [ping [COUNT] [BYTES] | stat | rate BIT/S [rtscts] | mode NAME | reboot]: "
-                     "the C5 radio service", cmd_radio);
-    return ESP_OK;
-
-no_mem:
-    if (lock) {
-        vSemaphoreDelete(lock);
-    }
-    free(cl);
-    uart_driver_delete(s_cfg.uart_port);
-    return ESP_ERR_NO_MEM;
+    return err;
 }
