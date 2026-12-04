@@ -2,6 +2,7 @@
 #include <string.h>
 #include "sapp_radio.h"
 #include "sapp_radio_wifi.h"
+#include "radio_wifi_priv.h"
 
 #define CALL_MS 500u
 #define SEND_MS 200u
@@ -202,14 +203,20 @@ bool radio_wifi_handle_event(const srp_frame_t *f)
     }
     case SRP_T_WIFI_STATE: {
         srp_wifi_status_t st;
-        if (s_cb.state && srp_wifi_status_get(f->payload, f->len, &st)) {
-            s_cb.state(s_cb.state_ctx, &st);
+        if (srp_wifi_status_get(f->payload, f->len, &st)) {
+            radio_wifi_netif_on_state(&st);     /* the bridge interface first, then the app */
+            if (s_cb.state) {
+                s_cb.state(s_cb.state_ctx, &st);
+            }
         }
         break;
     }
     case SRP_T_WIFI_DATA:
-        if (s_cb.data && f->len >= SRP_WIFI_ETH_MIN && f->len <= SRP_WIFI_ETH_MAX) {
-            s_cb.data(s_cb.data_ctx, f->payload, f->len);
+        if (f->len >= SRP_WIFI_ETH_MIN && f->len <= SRP_WIFI_ETH_MAX) {
+            radio_wifi_netif_on_data(f->payload, f->len);
+            if (s_cb.data) {
+                s_cb.data(s_cb.data_ctx, f->payload, f->len);
+            }
         }
         break;
     case SRP_T_WIFI_FTM: {

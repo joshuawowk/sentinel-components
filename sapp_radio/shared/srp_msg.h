@@ -124,6 +124,34 @@ enum {
  */
 
 /*
+ * ESP-NOW mode (SRP_MODE_ESPNOW), 0x40-0x43. Types, structs and codecs: srp_espnow.h. A plain pipe
+ * for ESP-NOW frames: the C5 sends the bytes it is given and passes on what it hears; the peers
+ * encrypt their own payloads, so the C5 keeps no keys and does no crypto. MAC addresses are 6
+ * bytes in transmit order. Every request answers SRP_ERR_MODE unless the mode runs.
+ *
+ *   0x40 CONFIG   req: u8 channel, u8 flags (0x01 deliver only frames whose payload starts with the
+ *                 filter; the other bits must be 0), u8 filter length (0-8), filter[length].
+ *                 reply: empty. The channel may change while running. US/Canada: 2.4 GHz 1-11 and
+ *                 5 GHz 36, 40, 44, 48, 149, 153, 157, 161, 165; Licensed Laboratory: any channel
+ *                 the chip accepts. A channel the region does not allow gets SRP_ERR_DENIED; a
+ *                 channel that does not exist, or a reserved flag bit, SRP_ERR_BAD_PAYLOAD.
+ *                 The mode starts on channel 1 with no filter.
+ *   0x41 SEND     req: dest[6] (ff:ff:ff:ff:ff:ff is a broadcast), then the payload, 1-250 bytes.
+ *                 reply: u16 send ID, assigned by the C5 and counting up from 1. SRP_ERR_BUSY when
+ *                 too many sends wait, SRP_ERR_DENIED when the channel is not allowed in the
+ *                 region now in force. Unicast frames use an unencrypted peer that the C5 adds
+ *                 itself (16 at most, the least recently used makes room).
+ *                 event, when the radio driver reports the frame: u16 send ID, u8 status (0
+ *                 delivered and acknowledged, for a broadcast just sent; 1 failed).
+ *   0x42 RX       event only, one per received frame that passes the filter: src[6], i8 RSSI dBm,
+ *                 u8 channel, u32 C5 uptime ms, then the payload, 1-250 bytes. A request of this
+ *                 type gets SRP_ERR_UNKNOWN.
+ *   0x43 STAT     req: empty. reply, 27 bytes: u32 frames sent on to the Tab5, u32 dropped (queue
+ *                 full), u32 held back by the filter, u32 sends delivered, u32 sends failed,
+ *                 u8 channel, own MAC[6] (the C5's station address).
+ */
+
+/*
  * CC1101 module, 0x50-0x57 (SRP_CAP_CC1101). Field-by-field layouts, codecs and the transmit
  * rules are in srp_cc1101.h; in short:
  *   0x50 SRP_T_CC_INFO     request empty; reply srp_cc_info_t (28 bytes)
@@ -135,6 +163,20 @@ enum {
  *   0x56 SRP_T_CC_TX       request srp_cc_tx_t; reply empty, or SRP_ERR_DENIED with the reason;
  *                          event srp_cc_txdone_t (8)
  *   0x57 SRP_T_CC_STOP     request empty; reply empty
+ */
+
+/*
+ * nRF24 module, 0x58-0x5F (SRP_CAP_NRF24). Field-by-field layouts, codecs, the register builder and
+ * the transmit rules are in srp_nrf24.h; in short:
+ *   0x58 SRP_T_NRF_INFO    request empty; reply srp_nrf_info_t (18 bytes)
+ *   0x59 SRP_T_NRF_CONFIG  request srp_nrf_cfg_t (20); reply the values in use (20)
+ *   0x5A SRP_T_NRF_SCAN    request srp_nrf_scan_t (7); reply empty; events srp_nrf_row_t
+ *   0x5B SRP_T_NRF_PACKETS request u8 on; reply empty; events srp_nrf_packet_t
+ *   0x5C SRP_T_NRF_CARRIER request srp_nrf_carrier_req_t (6); reply empty; events srp_nrf_carrier_t
+ *   0x5D SRP_T_NRF_TX      request srp_nrf_tx_t; reply empty, or SRP_ERR_DENIED with the reason;
+ *                          event srp_nrf_txdone_t (8)
+ *   0x5E SRP_T_NRF_STOP    request empty; reply empty
+ *   0x5F unused
  */
 
 typedef enum {
