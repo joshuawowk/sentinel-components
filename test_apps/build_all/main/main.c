@@ -12,6 +12,11 @@
 #include "sapp_usbhid.h"
 #include "sapp_wg.h"
 #include "sapp_usbserial.h"
+#include "sapp_usbkbd.h"
+#include "sapp_scan.h"
+#include "tab5_audio.h"
+#include "tab5_camera.h"
+#include "tab5_imu.h"
 #include "espflash/flasher.h"
 #include "tc358743.h"
 #include "usb/uvc_host.h"
@@ -29,6 +34,11 @@ static const void *const used[] = {
     (const void *)wg_init,          /* sapp_wg */
     (const void *)wg_panel_create,  /* sapp_wg: settings panel */
     (const void *)usbser_start,     /* sapp_usbserial */
+    (const void *)usbkbd_start,     /* sapp_usbkbd */
+    (const void *)scan_grey,        /* sapp_scan */
+    (const void *)audio_init,       /* tab5_audio */
+    (const void *)camera_open,      /* tab5_camera */
+    (const void *)imu_init,         /* tab5_imu */
     (const void *)fl_init,          /* sapp_espflash */
     (const void *)radio_init,       /* sapp_radio */
     (const void *)board_init,       /* tab5_board */

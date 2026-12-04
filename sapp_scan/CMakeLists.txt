@@ -22,4 +22,7 @@ add_subdirectory(zxing-cpp/core ${CMAKE_CURRENT_BINARY_DIR}/zxing EXCLUDE_FROM_A
 # std::generator. Upstream's warnings are not errors here: a newer compiler must not break apps.
 target_compile_options(ZXing PRIVATE -std=gnu++20 -Os -Wno-error -Wno-unused-variable -Wno-maybe-uninitialized
                        -Wno-deprecated-declarations)
+# Upstream builds position-independent code for its shared library; with -fPIC its thread_local
+# variables need __tls_get_addr, which ESP-IDF does not have (the ESP-IDF 5.4 link fails).
+set_target_properties(ZXing PROPERTIES POSITION_INDEPENDENT_CODE OFF)
 target_link_libraries(${COMPONENT_LIB} PRIVATE ZXing)

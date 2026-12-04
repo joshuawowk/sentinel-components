@@ -11,7 +11,8 @@
  *
  * The speaker amplifier (IO expander E1.P1) is separate from the codec: audio_speaker(false)
  * leaves sound on the headphone jack only. It starts off, so nothing is heard from the speaker
- * until an app turns it on.
+ * until an app turns it on. The speaker is mono and plays the LEFT channel only (measured on a
+ * Tab5, 2026-12-04): put anything meant for the speaker in the left channel, or in both.
  *
  * I2S DMA survives the CPU-only reset that esp_restart() does on the P4 and can write into the
  * next image as it boots; audio_init() registers audio_stop() as a shutdown handler, so every

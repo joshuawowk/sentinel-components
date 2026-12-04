@@ -28,7 +28,7 @@ extern "C" {
 #define SCAN_TEXT_MAX   512
 
 typedef struct {
-    char format[24];            /* zxing-cpp's name: "QRCode", "Code128", "EAN-13", "DataMatrix"... */
+    char format[24];            /* zxing-cpp's name: "QR Code", "Code 128", "EAN-13", "Data Matrix"... */
     char text[SCAN_TEXT_MAX];   /* the content as text, NUL-terminated */
     bool truncated;             /* the content was longer than SCAN_TEXT_MAX - 1 */
     int x[4], y[4];             /* corners: top-left, top-right, bottom-right, bottom-left */

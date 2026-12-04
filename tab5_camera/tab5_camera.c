@@ -1,8 +1,9 @@
 /*
- * Tab5 camera through esp_video. Wiring from M5Stack's Tab5 firmware (M5Tab5-UserDemo, MIT):
- * sensor clock 24 MHz on GPIO36 from the LEDC (M5Stack uses timer 0 / channel 0; tab5_board's
- * backlight is timer 1 / channel 1, so they do not collide), reset on IO expander E1.P6, SCCB
- * on the system I2C bus, the CSI PHY on LDO channel 3 at 2.5 V (also the display's).
+ * Tab5 camera through esp_video. Wiring as in Espressif's Tab5 board support and M5Stack's
+ * firmware: reset/enable on IO expander E1.P6, SCCB on the system I2C bus, the CSI PHY on LDO
+ * channel 3 at 2.5 V (also the display's). The sensor module has its own clock: nothing is driven
+ * on a clock pin (an LEDC clock here also clashed with tab5_board's backlight timer, which holds
+ * the LEDC's one clock source).
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -18,7 +19,7 @@
 #include "esp_ldo_regulator.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "driver/ledc.h"
+#include "driver/i2c_master.h"
 #include "linux/videodev2.h"
 #include "esp_video_init.h"
 #include "esp_video_device.h"
@@ -27,11 +28,9 @@
 
 static const char *TAG = "camera";
 
-#define CAM_XCLK_GPIO   36
-#define CAM_XCLK_HZ     24000000
-#define CAM_LEDC_TIMER  LEDC_TIMER_0
-#define CAM_LEDC_CH     LEDC_CHANNEL_0
 #define CAM_NBUF        3
+#define CAM_SCCB_ADDR   0x36        /* SC202CS */
+#define CAM_ANSWER_US   1000000     /* how long the sensor may take to answer after its reset */
 
 static int s_fd = -1;
 static uint8_t *s_buf[CAM_NBUF];
@@ -41,7 +40,7 @@ static camera_pixfmt_t s_fmt;
 static QueueHandle_t s_ready;           /* driver buffer indexes taken, newest kept */
 static TaskHandle_t s_task;
 static volatile bool s_run;
-static bool s_video_init, s_xclk;
+static bool s_video_init, s_reset;
 static esp_ldo_channel_handle_t s_ldo;
 static uint32_t s_seq, s_frames, s_skipped, s_fps_frames;
 static int64_t s_fps_t0;
@@ -49,38 +48,6 @@ static float s_fps;
 static int64_t s_time[CAM_NBUF];
 static uint32_t s_seq_of[CAM_NBUF];
 static char s_sensor[16];
-
-static esp_err_t xclk_start(void)
-{
-    ledc_timer_config_t t = {
-        .speed_mode = LEDC_LOW_SPEED_MODE,
-        .duty_resolution = LEDC_TIMER_1_BIT,
-        .timer_num = CAM_LEDC_TIMER,
-        .freq_hz = CAM_XCLK_HZ,
-        .clk_cfg = LEDC_AUTO_CLK,
-    };
-    ESP_RETURN_ON_ERROR(ledc_timer_config(&t), TAG, "xclk timer");
-    ledc_channel_config_t c = {
-        .gpio_num = CAM_XCLK_GPIO,
-        .speed_mode = LEDC_LOW_SPEED_MODE,
-        .channel = CAM_LEDC_CH,
-        .timer_sel = CAM_LEDC_TIMER,
-        .duty = 1,
-        .hpoint = 0,
-    };
-    ESP_RETURN_ON_ERROR(ledc_channel_config(&c), TAG, "xclk channel");
-    s_xclk = true;
-    return ESP_OK;
-}
-
-static void xclk_stop(void)
-{
-    if (s_xclk) {
-        ledc_stop(LEDC_LOW_SPEED_MODE, CAM_LEDC_CH, 0);
-        ledc_timer_pause(LEDC_LOW_SPEED_MODE, CAM_LEDC_TIMER);
-        s_xclk = false;
-    }
-}
 
 static uint32_t fourcc_of(camera_pixfmt_t f)
 {
@@ -172,14 +139,25 @@ esp_err_t camera_open(camera_pixfmt_t fmt)
     }
     ESP_RETURN_ON_FALSE(board_i2c(), ESP_ERR_INVALID_STATE, TAG, "board_init() first");
     esp_err_t ret = ESP_OK;
-    if (!s_xclk) {
-        ESP_RETURN_ON_ERROR(xclk_start(), TAG, "sensor clock");
+    if (!s_reset) {
         board_camera_reset();
+        s_reset = true;
+    }
+    if (!s_video_init) {
+        /* After its reset the sensor takes a while to answer on SCCB, longer than esp_cam_sensor's
+         * detection waits; esp_video_init() then reports success without a camera device. */
+        int64_t t0 = esp_timer_get_time();
+        while (i2c_master_probe(board_i2c(), CAM_SCCB_ADDR, 20) != ESP_OK) {
+            ESP_GOTO_ON_FALSE(esp_timer_get_time() - t0 < CAM_ANSWER_US, ESP_ERR_NOT_FOUND, fail, TAG,
+                              "no camera sensor answering at 0x%02x", CAM_SCCB_ADDR);
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        ESP_LOGI(TAG, "sensor answered after %d ms", (int)((esp_timer_get_time() - t0) / 1000));
     }
     ESP_GOTO_ON_ERROR(video_init_once(), fail, TAG, "esp_video");
 
     s_fd = open(ESP_VIDEO_MIPI_CSI_DEVICE_NAME, O_RDONLY);
-    ESP_GOTO_ON_FALSE(s_fd >= 0, ESP_FAIL, fail, TAG, "open %s", ESP_VIDEO_MIPI_CSI_DEVICE_NAME);
+    ESP_GOTO_ON_FALSE(s_fd >= 0, ESP_ERR_NOT_FOUND, fail, TAG, "open %s: no camera device", ESP_VIDEO_MIPI_CSI_DEVICE_NAME);
 
     struct v4l2_capability cap = {0};
     if (ioctl(s_fd, VIDIOC_QUERYCAP, &cap) == 0) {
@@ -229,7 +207,6 @@ fail_fd:
     close(s_fd);
     s_fd = -1;
 fail:
-    xclk_stop();
     return ret == ESP_OK ? ESP_FAIL : ret;
 }
 
@@ -286,7 +263,6 @@ void camera_close(void)
     for (int i = 0; i < CAM_NBUF; i++) {
         s_buf[i] = NULL;
     }
-    xclk_stop();
     s_fps = 0;
 }
 

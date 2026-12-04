@@ -62,7 +62,7 @@ static void test_qr(void)
     draw_qr(&p, qr_asset, quiet, quiet, scale, 0);
     int got = scan_grey(p.px, p.w, p.h, 0, NULL, res, 4);
     CHECK(got == 1);
-    CHECK(!strcmp(res[0].format, "QRCode"));
+    CHECK(!strncmp(res[0].format, "QR Code", 7));   /* "QR Code" or "QR Code Model 2" */
     CHECK(!strcmp(res[0].text, QR_ASSET_TEXT));
     CHECK(!res[0].truncated);
     /* Corners: the symbol's outer edges, give or take a module. */
@@ -159,10 +159,11 @@ static void test_long_text(void)
 /* Two codes in one picture; max_codes and `max` both limit the results. */
 static void test_two_codes(void)
 {
-    int n = qr_size(qr_asset), scale = 4, quiet = 4 * scale, cell = n * scale + 2 * quiet;
+    int na = qr_size(qr_asset), nw = qr_size(qr_wifi), n = na > nw ? na : nw;
+    int scale = 4, quiet = 4 * scale, cell = n * scale + 2 * quiet;
     pic_t p = pic_new(cell * 2, cell, cell * 2);
-    draw_qr(&p, qr_asset, quiet, quiet, scale, 0);
-    draw_qr(&p, qr_wifi, cell + quiet, quiet + (n - qr_size(qr_wifi)) * scale / 2, scale, 0);
+    draw_qr(&p, qr_asset, quiet + (n - na) * scale / 2, quiet + (n - na) * scale / 2, scale, 0);
+    draw_qr(&p, qr_wifi, cell + quiet + (n - nw) * scale / 2, quiet + (n - nw) * scale / 2, scale, 0);
     int got = scan_grey(p.px, p.w, p.h, 0, NULL, res, 4);
     CHECK(got == 2);
     if (got == 2) {
@@ -181,7 +182,7 @@ static void test_linear(void)
     pic_t p = pic_new(len * scale + 2 * quiet, 120, len * scale + 2 * quiet);
     draw_bars(&p, c128, quiet, 20, scale, 80);
     CHECK(scan_grey(p.px, p.w, p.h, 0, NULL, res, 4) == 1);
-    CHECK(!strcmp(res[0].format, "Code128") && !strcmp(res[0].text, C128_TEXT));
+    CHECK(!strcmp(res[0].format, "Code 128") && !strcmp(res[0].text, C128_TEXT));
     scan_opts_t o = {.formats = SCAN_LINEAR};
     CHECK(scan_grey(p.px, p.w, p.h, 0, &o, res, 4) == 1);
     o.formats = SCAN_QR;

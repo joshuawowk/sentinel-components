@@ -30,7 +30,9 @@ static const char *TAG = "audio";
 static i2s_chan_handle_t s_tx, s_rx;
 static const audio_codec_data_if_t *s_data_if;
 static esp_codec_dev_handle_t s_out, s_in;
-static SemaphoreHandle_t s_lock;        /* reconfiguration vs. reads and writes */
+/* One lock per direction, so that a write waiting for room in the DMA queue never holds up the
+ * capture side; a rate change takes both. */
+static SemaphoreHandle_t s_tx_lock, s_rx_lock;
 static uint32_t s_rate;
 static int s_volume;
 static float s_gain = 24.0f;
@@ -170,8 +172,9 @@ esp_err_t audio_init(uint32_t sample_rate)
     }
     ESP_RETURN_ON_FALSE(sample_rate >= 8000 && sample_rate <= 48000, ESP_ERR_INVALID_ARG, TAG, "rate");
     ESP_RETURN_ON_FALSE(board_i2c(), ESP_ERR_INVALID_STATE, TAG, "board_init() first");
-    if (!s_lock) {
-        s_lock = xSemaphoreCreateMutex();
+    if (!s_tx_lock) {
+        s_tx_lock = xSemaphoreCreateMutex();
+        s_rx_lock = xSemaphoreCreateMutex();
     }
     board_set_speaker_amp(false);
     s_speaker = false;
@@ -203,7 +206,8 @@ esp_err_t audio_set_rate(uint32_t sample_rate)
     if (sample_rate == s_rate) {
         return ESP_OK;
     }
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+    xSemaphoreTake(s_rx_lock, portMAX_DELAY);
     codecs_close();
     esp_err_t err = codecs_open(sample_rate);
     if (err == ESP_OK) {
@@ -211,7 +215,8 @@ esp_err_t audio_set_rate(uint32_t sample_rate)
     } else if (codecs_open(s_rate) != ESP_OK) {
         s_ready = false;
     }
-    xSemaphoreGive(s_lock);
+    xSemaphoreGive(s_rx_lock);
+    xSemaphoreGive(s_tx_lock);
     return err;
 }
 
@@ -221,9 +226,11 @@ size_t audio_write(const int16_t *lr, size_t frames, uint32_t timeout_ms)
         return 0;
     }
     size_t done = 0;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    i2s_channel_write(s_tx, lr, frames * 2 * sizeof(int16_t), &done, timeout_ms);
-    xSemaphoreGive(s_lock);
+    xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+    if (s_ready) {
+        i2s_channel_write(s_tx, lr, frames * 2 * sizeof(int16_t), &done, timeout_ms);
+    }
+    xSemaphoreGive(s_tx_lock);
     return done / (2 * sizeof(int16_t));
 }
 
@@ -264,9 +271,11 @@ size_t audio_read(int16_t *frames, size_t count, uint32_t timeout_ms)
         return 0;
     }
     size_t done = 0;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    i2s_channel_read(s_rx, frames, count * AUDIO_IN_CHANNELS * sizeof(int16_t), &done, timeout_ms);
-    xSemaphoreGive(s_lock);
+    xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+    if (s_ready) {
+        i2s_channel_read(s_rx, frames, count * AUDIO_IN_CHANNELS * sizeof(int16_t), &done, timeout_ms);
+    }
+    xSemaphoreGive(s_rx_lock);
     return done / (AUDIO_IN_CHANNELS * sizeof(int16_t));
 }
 

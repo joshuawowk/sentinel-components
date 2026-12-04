@@ -4,8 +4,8 @@
  * (V4L2) drives it, with its image-processing algorithms (auto exposure, white balance) running
  * on the ISP statistics.
  *
- * camera_open() starts the 24 MHz sensor clock (GPIO36), resets the sensor, finds it on the
- * system I2C bus (SCCB address 0x36) and starts streaming. A capture task takes frames from
+ * camera_open() resets the sensor (it has its own clock), waits until it answers on the system
+ * I2C bus (SCCB address 0x36, up to 1 s) and starts streaming. A capture task takes frames from
  * the driver; camera_get() hands out the newest one, which stays the caller's until
  * camera_put(). While the caller holds frames the driver drops new ones rather than wait.
  *
@@ -50,7 +50,7 @@ bool camera_is_open(void);
 bool camera_get(camera_frame_t *f, uint32_t timeout_ms);
 /* Give a frame from camera_get() back to the driver. */
 void camera_put(camera_frame_t *f);
-/* Stop streaming and the sensor clock; frames still held are taken back. */
+/* Stop streaming; frames still held are taken back. */
 void camera_close(void);
 
 typedef struct {
