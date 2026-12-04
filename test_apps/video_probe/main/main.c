@@ -15,6 +15,7 @@
  *                          turns dark red instead (the "LVGL way").
  *   vstop                  stop playing
  *   vdialog on|off         a dialog over the middle of the screen (Close marked as the way out)
+ *   vback                  as if Back were tapped (for a Tab5 without the keyboard)
  *   vstat                  playing, shown / aside / failed, fps, Back presses, dialog open
  *
  * plus sapp_gfx's commands (video, shot, kbd, tap, perf...).
@@ -38,7 +39,7 @@ static const char *TAG = "vprobe";
 #define C_ASIDE 0x401010        /* ... after a picture that could not go to the window */
 #define NPIC 4
 
-static lv_obj_t *s_area, *s_count, *s_dialog;
+static lv_obj_t *s_area, *s_count, *s_dialog, *s_back;
 static volatile uint32_t s_backs;
 
 static struct {
@@ -118,7 +119,7 @@ static void ui_build(void)
     lv_obj_set_style_text_color(s_count, lv_color_hex(0xFFFF00), 0);
     lv_obj_align(s_count, LV_ALIGN_CENTER, 0, 0);
     lv_label_set_text(s_count, "0");
-    lv_obj_t *back = lv_button_create(hdr);
+    lv_obj_t *back = s_back = lv_button_create(hdr);
     lv_obj_set_size(back, 120, 44);
     lv_obj_align(back, LV_ALIGN_RIGHT_MID, -8, 0);
     lv_obj_add_event_cb(back, on_back, LV_EVENT_CLICKED, NULL);
@@ -320,6 +321,17 @@ static void cmd_vdialog(int argc, char **argv)
     console_ok("vdialog %s", on ? "on" : "off");
 }
 
+static void cmd_vback(int argc, char **argv)
+{
+    /* A tap on Back, for a Tab5 without the keyboard (its Esc is tested with "kbd key 0x29"). */
+    (void)argc;
+    (void)argv;
+    gfx_lock();
+    lv_obj_send_event(s_back, LV_EVENT_CLICKED, NULL);
+    gfx_unlock();
+    console_ok("vback");
+}
+
 static void cmd_vstat(int argc, char **argv)
 {
     (void)argc;
@@ -345,6 +357,7 @@ void app_main(void)
     console_register("vplay", "vplay <s> [rgb565|rgb888|yuv420] [w h] [fill]: test pictures", cmd_vplay);
     console_register("vstop", "vstop: stop playing", cmd_vstop);
     console_register("vdialog", "vdialog on|off: a dialog over the screen", cmd_vdialog);
+    console_register("vback", "vback: as if Back were tapped", cmd_vback);
     console_register("vstat", "vstat: playing state and counts", cmd_vstat);
     esp_err_t err = board_init();
     if (err != ESP_OK) {
