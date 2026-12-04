@@ -1,0 +1,18 @@
+# CONFIG_LCD_DSI_ISR_CACHE_SAFE (CONFIG_LCD_DSI_ISR_IRAM_SAFE before ESP-IDF 6), which most
+# Sentinel apps set, makes the DW-GDMA interrupt cache-safe. The DW-GDMA driver then refuses a
+# channel whose callback context is not in internal RAM, and the CSI controller allocates its
+# context with MALLOC_CAP_DEFAULT unless its own ISR is cache-safe: in an app short of internal RAM
+# the context lands in PSRAM and the camera never starts ("user context not in internal RAM").
+# One pair of symbols for each naming; the other pair is undefined, so its option stays off.
+
+config TAB5_CAMERA_CSI_CACHE_SAFE
+    bool
+    default y
+    depends on LCD_DSI_ISR_CACHE_SAFE
+    select CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE
+
+config TAB5_CAMERA_CSI_IRAM_SAFE
+    bool
+    default y
+    depends on LCD_DSI_ISR_IRAM_SAFE
+    select CAM_CTLR_MIPI_CSI_ISR_IRAM_SAFE
