@@ -4,8 +4,19 @@
 #include "sapp_console.h"
 #include "sapp_radio.h"
 #include "sapp_radio_cc1101.h"
+#include "radio_priv.h"
+#include "radio_txlog.h"
 
 #define TIMEOUT_MS 500
+
+/* The settings in use after this app's last config on this connect, for the transmit log. */
+static srp_cc_cfg_t s_cfg;
+static uint32_t s_cfg_gen;          /* the connect it was given on (radio_link_gen); 0: none */
+
+static bool have_cfg(void)
+{
+    return s_cfg_gen && s_cfg_gen == radio_link_gen();     /* a reconnect: the C5 may have restarted */
+}
 
 bool radio_cc_present(void)
 {
@@ -29,9 +40,20 @@ int radio_cc_config(const srp_cc_cfg_t *cfg, srp_cc_cfg_t *actual)
     uint8_t req[SRP_CC_CFG_LEN], rsp[SRP_CC_CFG_LEN + 16];
     size_t n = 0;
     srp_cc_cfg_put(req, sizeof(req), cfg);
+    uint32_t gen = radio_link_gen();
     int rc = radio_call(SRP_T_CC_CONFIG, req, sizeof(req), rsp, sizeof(rsp), &n, TIMEOUT_MS);
-    if (rc == SRP_OK && actual && !srp_cc_cfg_get(rsp, n, actual)) {
-        rc = SRP_E_REPLY;
+    srp_cc_cfg_t got;
+    bool ok = rc == SRP_OK && srp_cc_cfg_get(rsp, n, &got);
+    if (ok) {
+        s_cfg = got;
+        s_cfg_gen = radio_link_gen() == gen ? gen : 0;
+    }
+    if (rc == SRP_OK && actual) {
+        if (ok) {
+            *actual = got;
+        } else {
+            rc = SRP_E_REPLY;
+        }
     }
     return rc;
 }
@@ -71,7 +93,19 @@ int radio_cc_tx(const uint8_t *data, uint16_t len, uint16_t repeat, uint16_t gap
     if (n == 0) {
         return SRP_E_TOO_BIG;
     }
-    return radio_call(SRP_T_CC_TX, req, n, NULL, 0, NULL, TIMEOUT_MS);
+    int rc = radio_call(SRP_T_CC_TX, req, n, NULL, 0, NULL, TIMEOUT_MS);
+    if (rc == SRP_OK) {
+        bool known = have_cfg();
+        uint32_t freq = known ? s_cfg.freq_hz : 0;
+        int16_t dbm = !known ? TXLOG_DBM_UNKNOWN : s_cfg.tx_dbm == SRP_CC_TX_MIN ? TXLOG_DBM_MIN : s_cfg.tx_dbm;
+        srp_cc_info_t i;
+        if (!known && radio_cc_info(&i) == SRP_OK) {
+            freq = i.freq_hz;           /* not configured since this connect: the power is not known */
+        }
+        uint32_t packets = repeat ? repeat : 1;
+        txlog_note("cc1101", freq, dbm, radio_region(), packets, packets * len);
+    }
+    return rc;
 }
 
 int radio_cc_stop(void)

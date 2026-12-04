@@ -70,4 +70,11 @@ menu "Sentinel radio (C5 radio service)"
             Both ends start at 115200 bit/s and move to this rate once the C5 answers. If the
             rate does not work on the wiring, the link stays at 115200 bit/s.
 
+    config SAPP_RADIO_TXLOG_DIR
+        string "Transmit log folder on the SD card (empty: RAM only)"
+        default "/sdcard/sentinel/txlog"
+        help
+            Each app appends the CC1101 and nRF24 transmits the C5 accepted to <app id>.csv
+            in this folder, while the card is there.
+
 endmenu
