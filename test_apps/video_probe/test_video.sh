@@ -91,7 +91,11 @@ color "dialog drawn" "$OUT/dialog.png" 640 300 404040 20
 color "window place drawn by LVGL (fallback colour)" "$OUT/dialog.png" 100 600 401010 20
 color "header still there" "$OUT/dialog.png" 300 28 303030 12
 
-
+# ---- Esc closes the dialog, pictures come back
+esc vdialog off
+sleep 1
+S=$(run vstat); V=$(run video)
+has "$(tag "closes the dialog")" "dialog=0" "$S"
 has "window live again" "state=live" "$V"
 shot back
 color "pictures again where the dialog was (magenta bar)" "$OUT/back.png" 713 300 eb10eb 40
@@ -135,5 +139,7 @@ run perf reset >/dev/null
 sleep 1.5
 P=$(runall perf)
 echo "$P" | grep -q "^frames" && pass "LVGL keeps refreshing after the window closed" || fail "LVGL refreshes" "$P"
+
+$C launcher >/dev/null 2>&1
 exit $R
 '
