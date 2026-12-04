@@ -31,6 +31,13 @@ static const char *TAG = "camera";
 #define CAM_NBUF        3
 #define CAM_SCCB_ADDR   0x36        /* SC202CS */
 #define CAM_ANSWER_US   1000000     /* how long the sensor may take to answer after its reset */
+/* The CSI, ISP and DMA interrupts are allocated by the task that starts the stream, on that task's
+ * core, and are serviced there. From an app or console task with no core affinity they would land
+ * on whichever core it last ran on; core 0, which also holds the display, touch, USB, Wi-Fi and
+ * audio interrupts, then runs out of lines ("dw-gdma: alloc interrupt failed" at STREAMON). So
+ * opening and closing run on a short task pinned to core 1, the capture task's core. */
+#define CAM_CORE        1
+#define CAM_JOB_STACK   8192        /* esp_video_init(): sensor probe, ISP bring-up, logging */
 
 static int s_fd = -1;
 static uint8_t *s_buf[CAM_NBUF];
@@ -52,7 +59,7 @@ static char s_sensor[16];
 static uint32_t fourcc_of(camera_pixfmt_t f)
 {
     switch (f) {
-    case CAMERA_YUYV: return V4L2_PIX_FMT_YUYV;
+    case CAMERA_UYVY: return V4L2_PIX_FMT_UYVY;
     case CAMERA_RGB888: return V4L2_PIX_FMT_RGB24;
     default: return V4L2_PIX_FMT_RGB565;
     }
@@ -109,6 +116,19 @@ static void capture_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/* Unmap the driver's buffers and give them back (REQBUFS 0), so a later open can ask again. */
+static void release_buffers(void)
+{
+    for (int i = 0; i < CAM_NBUF; i++) {
+        if (s_buf[i]) {
+            munmap(s_buf[i], s_buf_len[i]);
+            s_buf[i] = NULL;
+        }
+    }
+    struct v4l2_requestbuffers req = {.count = 0, .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_MMAP};
+    ioctl(s_fd, VIDIOC_REQBUFS, &req);
+}
+
 static esp_err_t video_init_once(void)
 {
     if (s_video_init) {
@@ -132,7 +152,7 @@ static esp_err_t video_init_once(void)
     return ESP_OK;
 }
 
-esp_err_t camera_open(camera_pixfmt_t fmt)
+static esp_err_t open_impl(camera_pixfmt_t fmt)
 {
     if (s_fd >= 0) {
         return fmt == s_fmt ? ESP_OK : ESP_ERR_INVALID_STATE;
@@ -179,9 +199,10 @@ esp_err_t camera_open(camera_pixfmt_t fmt)
     for (int i = 0; i < CAM_NBUF; i++) {
         struct v4l2_buffer b = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_MMAP, .index = (uint32_t)i};
         ESP_GOTO_ON_FALSE(ioctl(s_fd, VIDIOC_QUERYBUF, &b) == 0, ESP_FAIL, fail_fd, TAG, "QUERYBUF");
-        s_buf[i] = mmap(NULL, b.length, PROT_READ | PROT_WRITE, MAP_SHARED, s_fd, b.m.offset);
+        void *m = mmap(NULL, b.length, PROT_READ | PROT_WRITE, MAP_SHARED, s_fd, b.m.offset);
+        ESP_GOTO_ON_FALSE(m && m != MAP_FAILED, ESP_ERR_NO_MEM, fail_fd, TAG, "mmap");
+        s_buf[i] = m;
         s_buf_len[i] = b.length;
-        ESP_GOTO_ON_FALSE(s_buf[i], ESP_ERR_NO_MEM, fail_fd, TAG, "mmap");
         ESP_GOTO_ON_FALSE(ioctl(s_fd, VIDIOC_QBUF, &b) == 0, ESP_FAIL, fail_fd, TAG, "QBUF");
     }
     if (!s_ready) {
@@ -204,6 +225,7 @@ esp_err_t camera_open(camera_pixfmt_t fmt)
     return ESP_OK;
 
 fail_fd:
+    release_buffers();
     close(s_fd);
     s_fd = -1;
 fail:
@@ -244,7 +266,7 @@ void camera_put(camera_frame_t *f)
     }
 }
 
-void camera_close(void)
+static void close_impl(void)
 {
     if (s_fd < 0) {
         return;
@@ -258,11 +280,9 @@ void camera_close(void)
     int idx;
     while (s_ready && xQueueReceive(s_ready, &idx, 0) == pdTRUE) {
     }
+    release_buffers();
     close(s_fd);
     s_fd = -1;
-    for (int i = 0; i < CAM_NBUF; i++) {
-        s_buf[i] = NULL;
-    }
     s_fps = 0;
 }
 
@@ -289,9 +309,9 @@ bool camera_to_grey(const camera_frame_t *f, int div, uint8_t *out)
         const uint8_t *row = f->data + (size_t)(y * div) * (size_t)f->stride;
         uint8_t *o = out + (size_t)y * (size_t)ow;
         switch (f->fmt) {
-        case CAMERA_YUYV:
+        case CAMERA_UYVY:
             for (int x = 0; x < ow; x++) {
-                o[x] = row[(x * div) * 2];
+                o[x] = row[(x * div) * 2 + 1];
             }
             break;
         case CAMERA_RGB888:
@@ -312,4 +332,56 @@ bool camera_to_grey(const camera_frame_t *f, int div, uint8_t *out)
         }
     }
     return true;
+}
+
+typedef struct {
+    camera_pixfmt_t fmt;
+    bool close;
+    esp_err_t err;
+    SemaphoreHandle_t done;
+} cam_job_t;
+
+static void cam_job(void *arg)
+{
+    cam_job_t *j = arg;
+    if (j->close) {
+        close_impl();
+    } else {
+        j->err = open_impl(j->fmt);
+    }
+    xSemaphoreGive(j->done);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t on_cam_core(cam_job_t *j)
+{
+    j->done = xSemaphoreCreateBinary();
+    if (!j->done) {
+        return ESP_ERR_NO_MEM;
+    }
+    UBaseType_t prio = uxTaskPriorityGet(NULL);
+    if (xTaskCreatePinnedToCore(cam_job, "cam_job", CAM_JOB_STACK, j, prio ? prio : 1, NULL, CAM_CORE) != pdPASS) {
+        vSemaphoreDelete(j->done);
+        return ESP_ERR_NO_MEM;
+    }
+    xSemaphoreTake(j->done, portMAX_DELAY);
+    vSemaphoreDelete(j->done);
+    return j->err;
+}
+
+esp_err_t camera_open(camera_pixfmt_t fmt)
+{
+    cam_job_t j = {.fmt = fmt};
+    return on_cam_core(&j);
+}
+
+void camera_close(void)
+{
+    if (s_fd < 0) {
+        return;
+    }
+    cam_job_t j = {.close = true};
+    if (on_cam_core(&j) != ESP_OK) {
+        close_impl();               /* no memory for the task: close here rather than not at all */
+    }
 }

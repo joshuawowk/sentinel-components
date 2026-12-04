@@ -75,8 +75,8 @@ gt "$(field "$S16" read)" 20000 && gt "$(nth "$(field "$S16" tone)" 1)" "$(awk -
 cmd ainit 48000 >/dev/null; cmd aspk off >/dev/null; cmd avol 0 >/dev/null
 
 # ---- camera
-S=$(cmd cinit yuyv); echo "INFO $S"
-echo "$S" | grep -q "^ok: camera .*size=1280x720 fmt=yuyv" && pass "camera opens (YUYV 1280x720)" || fail "camera opens"
+S=$(cmd cinit rgb565); echo "INFO $S"
+echo "$S" | grep -q "^ok: camera .*size=1280x720 fmt=rgb565" && pass "camera opens (RGB565 1280x720)" || { fail "camera opens"; $C -v --timeout 20 cmd -- cinit rgb565 2>&1 | tail -12; }
 S=$(cmd cgrab 30); echo "INFO $S"
 I=$(field "$S" interval_ms); MEAN=$(field "$S" mean)
 gt "$I" 20 && gt 50 "$I" && pass "about 30 fps ($I ms a frame)" || fail "frame interval ($I ms)"
@@ -85,9 +85,9 @@ S=$(cmd cstat); echo "INFO $S"
 S=$(cmd cscan 2); echo "INFO $S"
 echo "$S" | grep -q "^ok: cscan" && pass "scan a camera frame" || fail "scan a camera frame"
 cmd cclose >/dev/null
-S=$(cmd cinit rgb565); echo "$S" | grep -q "fmt=rgb565" && pass "reopens as RGB565" || { fail "reopen as RGB565"; echo "$S"; }
+S=$(cmd cinit uyvy); echo "$S" | grep -q "fmt=uyvy" && pass "reopens as UYVY" || { fail "reopen as UYVY"; echo "$S"; $C -v --timeout 20 cmd -- cinit uyvy 2>&1 | tail -12; }
 S=$(cmd cgrab 10); echo "INFO $S"
-echo "$S" | grep -q "^ok: cgrab n=10" && pass "RGB565 frames" || fail "RGB565 frames"
+echo "$S" | grep -q "^ok: cgrab n=10" && gt "$(field "$S" max)" "$(field "$S" min)" && pass "UYVY frames, luma not flat" || fail "UYVY frames"
 cmd cclose >/dev/null
 
 # ---- motion sensor (the Tab5 lies still on the bench)

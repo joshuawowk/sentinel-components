@@ -28,7 +28,7 @@ extern "C" {
 
 typedef enum {
     CAMERA_RGB565 = 0,      /* 2 bytes per pixel, little endian (what the Tab5's panel takes) */
-    CAMERA_YUYV,            /* 4:2:2 packed Y0 U Y1 V: the luma is every other byte */
+    CAMERA_UYVY,            /* 4:2:2 packed U Y0 V Y1 (the ISP's own YUV): luma at odd bytes */
     CAMERA_RGB888,          /* 3 bytes per pixel, R G B */
 } camera_pixfmt_t;
 

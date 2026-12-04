@@ -48,7 +48,8 @@ typedef struct {
  */
 int scan_grey(const uint8_t *grey, int width, int height, int stride, const scan_opts_t *opts,
               scan_result_t *out, int max);
-/* The same on a YUYV (Y0 U Y1 V) frame, reading its luma in place. */
+/* The same on a YUYV (Y0 U Y1 V) frame, reading its luma in place. For UYVY (U Y0 V Y1, what
+ * tab5_camera's CAMERA_UYVY gives) pass the frame's address + 1. */
 int scan_yuyv(const uint8_t *yuyv, int width, int height, int stride, const scan_opts_t *opts,
               scan_result_t *out, int max);
 

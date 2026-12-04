@@ -298,7 +298,7 @@ Reads and writes go to the I2S channels directly, with timeouts, and never wait 
 
 `tab5_camera` streams the Tab5's SC202CS (sold as SC2356, on the screen side) at 1280 x 720 and
 30 fps through Espressif's esp_video (V4L2 on MIPI-CSI, with the ISP's auto exposure and white
-balance), as RGB565, YUYV or RGB888. `camera_open()` resets the sensor (E1.P6), waits until it
+balance), as RGB565, UYVY (the ISP's own YUV 4:2:2) or RGB888. `camera_open()` resets the sensor (E1.P6), waits until it
 answers on the system I2C bus (0x36) and starts esp_video; the sensor module has its own clock. A capture task keeps the newest frame: `camera_get()` hands it out until
 `camera_put()`, and older frames are given back to the driver unseen (`skipped` in
 `camera_status()`). `camera_to_grey()` makes a grey picture, optionally scaled down, for code
@@ -308,13 +308,19 @@ reading and motion detection.
   `test_apps/build_all/sdkconfig.defaults`.
 - The CSI PHY shares LDO channel 3 (2.5 V) with the display; the camera takes it too, so it also
   works with the display off.
+- `camera_open()` and `camera_close()` do their work on a short task pinned to core 1. The CSI,
+  ISP and DMA interrupts are allocated on the core of the task that starts the stream, and core 0
+  (display, touch, USB, Wi-Fi, the audio codecs) can run out of interrupt lines: from an unpinned
+  task the stream then failed to start once `tab5_audio` was up (`dw-gdma: alloc interrupt
+  failed`).
 
 ## Barcode and QR reading
 
 `sapp_scan` reads QR codes (and Micro QR, rMQR), Data Matrix, PDF417, Aztec and the 1D codes
 (Code 128/39/93, EAN/UPC, ITF, Codabar, DataBar) with zxing-cpp 3.2.1's readers, vendored in
 `sapp_scan/zxing-cpp` (Apache-2.0; `PROVENANCE.md` lists the few changes for ESP-IDF).
-`scan_grey()` takes a grey picture, `scan_yuyv()` a YUYV frame's luma in place; each result has
+`scan_grey()` takes a grey picture, `scan_yuyv()` a YUYV frame's luma in place (a UYVY frame from
+`address + 1`); each result has
 the format's name, the text and the corners.
 
 - zxing-cpp's decoders use C++ exceptions: an app sets `CONFIG_COMPILER_CXX_EXCEPTIONS=y`.

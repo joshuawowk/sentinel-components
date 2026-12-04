@@ -11,7 +11,7 @@
  *                             play a sine (hz 0 = silence) while capturing; per input channel
  *                             (mic L, echo ref, mic R, headset): rms, the level at hz and at an
  *                             off-tone frequency, all in dBFS; frames read and written
- *   cinit rgb565|yuyv|rgb888  open the camera | cstat | cclose
+ *   cinit rgb565|uyvy|rgb888  open the camera | cstat | cclose
  *   cgrab [n]                 take n frames: size, stride, luma mean/min/max, frame interval
  *   cscan [div]               read codes in a camera frame scaled down by div (1, 2 or 4)
  *   scantest                  read a QR code drawn in memory (timing on the P4)
@@ -26,6 +26,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_heap_caps.h"
+#include "esp_intr_alloc.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "board.h"
@@ -211,14 +212,22 @@ static void cmd_aloop(int argc, char **argv)
 
 static const char *fmt_name(camera_pixfmt_t f)
 {
-    return f == CAMERA_RGB565 ? "rgb565" : f == CAMERA_YUYV ? "yuyv" : "rgb888";
+    return f == CAMERA_RGB565 ? "rgb565" : f == CAMERA_UYVY ? "uyvy" : "rgb888";
+}
+
+static void cmd_intr(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    esp_intr_dump(stdout);
+    console_ok("dumped");
 }
 
 static void cmd_cinit(int argc, char **argv)
 {
     camera_pixfmt_t f = CAMERA_RGB565;
-    if (argc > 1 && !strcmp(argv[1], "yuyv")) {
-        f = CAMERA_YUYV;
+    if (argc > 1 && !strcmp(argv[1], "uyvy")) {
+        f = CAMERA_UYVY;
     } else if (argc > 1 && !strcmp(argv[1], "rgb888")) {
         f = CAMERA_RGB888;
     }
@@ -438,7 +447,8 @@ void app_main(void)
     console_register("aspk", "aspk on|off: speaker amplifier", cmd_aspk);
     console_register("again", "again <dB>: microphone gain", cmd_again);
     console_register("aloop", "aloop <hz> <dBFS> <ms> [l|r|lr]: play a tone while capturing", cmd_aloop);
-    console_register("cinit", "cinit rgb565|yuyv|rgb888: open the camera", cmd_cinit);
+    console_register("intr", "intr: print the interrupt allocation table", cmd_intr);
+    console_register("cinit", "cinit rgb565|uyvy|rgb888: open the camera", cmd_cinit);
     console_register("cstat", "cstat: camera state", cmd_cstat);
     console_register("cclose", "cclose: close the camera", cmd_cclose);
     console_register("cgrab", "cgrab [n]: take n frames", cmd_cgrab);
