@@ -73,11 +73,12 @@ function live() {
   ws = s;
   s.last = Date.now();
   s.onopen = () => {
+    s.opened = Date.now();
     s.dog = setInterval(() => { if (Date.now() - s.last > 25000) lost(s); }, 5000);
   };
   s.onmessage = e => {
     s.last = Date.now();
-    wsTries = 0;
+    if (s.last - s.opened > 30000) wsTries = 0;   // it lasted: the next one opens again soon
     clearInterval(timer);       // pushed now: no need to ask
     timer = 0;
     let m;
