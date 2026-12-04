@@ -130,9 +130,9 @@ with a Tab5.
   finds the C5 at 115200.
 - **Messages so far:** hello (firmware version, protocol, C5 MAC, capabilities, region, mode),
   ping, status, link rate, restart, region and mode, then each radio mode's and module's own
-  (802.15.4, Wi-Fi, and the CC1101 and nRF24 modules, below). The Thread radio co-processor, BLE,
-  ESP-NOW and other modules each come with the task that needs them, as message types registered
-  with `svc_register()`. The C5 runs one 2.4 GHz mode at a time.
+  (802.15.4, Wi-Fi, ESP-NOW, and the CC1101 and nRF24 modules, below). The Thread radio
+  co-processor, BLE and other modules each come with the task that needs them, as message types
+  registered with `svc_register()`. The C5 runs one radio mode at a time.
 - **Region.** The C5 starts in US/Canada. It accepts Licensed Laboratory unless the request
   marks the unit as sold (spec: Sentinel-Tab5 `docs/radio-ideas.md`, "Radio regions").
 - **Pins** (Sentinel's C5 build, a XIAO ESP32-C5 on a proto module): the C5's UART0, TX GPIO11
@@ -148,6 +148,15 @@ with a Tab5.
   (303a:1001) through `sapp_usbserial`, keeps DTR and RTS released (RTS resets the C5), reopens
   it when the C5 restarts or is plugged back in, and skips the rate change. One USB serial port
   per app: an app on this link cannot also use another USB serial adapter.
+- **ESP-NOW mode** (`shared/srp_espnow.h`, `include/sapp_radio_espnow.h`, the C5's
+  `mode_espnow.c`): the C5's own radio as a plain ESP-NOW pipe (`SRP_MODE_ESPNOW`,
+  `SRP_CAP_ESPNOW`). Set the channel and an optional payload-prefix filter, send frames of 1 to
+  250 bytes to a MAC or broadcast (each send gets an id and a delivered or failed event), and
+  receive frames as events with the sender, RSSI and channel. Peers are unencrypted and kept by
+  the C5 (16, least recently used dropped); whatever encryption a protocol needs is its own, so
+  the C5 never holds keys (the field probes encrypt each frame). US/Canada: 2.4 GHz channels
+  1 to 11 and 5 GHz 36 to 48 and 149 to 165, at the driver's default power. PC bench
+  `tools/srp.py espnow`. Not yet run on hardware.
 - **CC1101 module** (`shared/srp_cc1101.h`, `include/sapp_radio_cc1101.h`, the C5's
   `mod_cc1101.c`): an Ebyte E07-433M20S on the C5's SPI bus, probed at boot (`SRP_CAP_CC1101`).
   Sweeps (RSSI against frequency), packet receive and transmit with the app's settings (2-FSK,

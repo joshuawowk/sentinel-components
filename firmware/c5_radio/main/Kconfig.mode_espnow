@@ -1,0 +1,12 @@
+# The ESP-NOW radio mode (mode_espnow.c): a plain pipe for raw ESP-NOW frames.
+
+config C5R_MODE_ESPNOW
+    bool "ESP-NOW mode"
+    depends on SOC_WIFI_SUPPORTED
+    default y
+    help
+        Lets the Tab5 send and receive raw ESP-NOW frames on one channel (2.4 GHz, or 5 GHz
+        where the region allows it), for small boards that talk ESP-NOW. The C5 holds no keys
+        and does no crypto: the boards encrypt their own payloads. The mode starts only when
+        the Tab5 asks for it, and gives the radio back when it stops. Left out, the C5 answers
+        these requests as not built in.

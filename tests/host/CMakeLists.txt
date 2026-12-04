@@ -97,3 +97,8 @@ add_test(NAME test_rfdec COMMAND test_rfdec)
 add_executable(test_nrf24 test_nrf24.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_nrf24.c)
 target_include_directories(test_nrf24 PRIVATE ${SRP})
 add_test(NAME test_nrf24 COMMAND test_nrf24)
+
+# ESP-NOW mode: the shared codecs and the Tab5's typed calls (radio_espnow.c, over a fake radio_call()).
+add_executable(test_srp_espnow test_srp_espnow.c ${SRP}/srp_espnow.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_espnow.c)
+target_include_directories(test_srp_espnow PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_srp_espnow COMMAND test_srp_espnow)

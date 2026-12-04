@@ -5,7 +5,8 @@ Sentinel's own firmware for the ESP32-C5 (ClickUp "C5 radio service"). Tab5 apps
 README's "C5 radio service" section describes the protocol and the link.
 
 State on 2026-12-03, version 0.1.0: the service core answers hello, ping, status, link rate,
-restart, region and mode. It has no radio modes yet. Built with ESP-IDF v6.1; not yet run on a C5.
+restart, region and mode. Later (2026-12-03 and 2026-12-04) the 802.15.4, Wi-Fi and ESP-NOW modes and the CC1101 and
+nRF24 modules were added; the 802.15.4 mode and the core were run on a XIAO ESP32-C5, the ESP-NOW mode not yet.
 
 ## Layout
 
@@ -19,6 +20,7 @@ restart, region and mode. It has no radio modes yet. Built with ESP-IDF v6.1; no
 | `sdkconfig.bench` | USB build: the protocol on the C5's USB port, the log on UART0. For a PC on the bench, or the Tab5's USB-A port (`RADIO_LINK_USB`) |
 | `main/modes.h`, `modes.c` | Where radio modes and SPI modules plug in; tested by `tests/host/test_c5_modes.c` |
 | `main/modes_table.c` | The modes and modules built in, one line each |
+| `main/mode_espnow.c`, `Kconfig.mode_espnow` | ESP-NOW mode: a plain pipe for raw ESP-NOW frames on one channel (send, receive with an optional prefix filter, counters); types 0x40-0x43. The C5 holds no keys: the peers encrypt their own payloads. Codec: `sapp_radio/shared/srp_espnow.[ch]`; Tab5 calls: `sapp_radio/radio_espnow.c`; test: `tests/host/test_srp_espnow.c` |
 | `main/spibus.c`, `Kconfig.mod_spibus` | The modules' shared SPI bus (SPI2: SCK 6, MOSI 7, MISO 2) |
 | `main/mod_cc1101.c`, `Kconfig.mod_cc1101` | CC1101 module (E07-433M20S): CS 3, GDO0 4, optional TX_EN/RX_EN; types 0x50-0x57 |
 | `main/mod_nrf24.c`, `Kconfig.mod_nrf24` | nRF24 module (E01-2G4M27SX): CSN 3, CE 4, IRQ not wired; types 0x58-0x5E. Skips its probe when the CC1101 answered on the same CS |

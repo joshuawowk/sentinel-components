@@ -3,6 +3,7 @@
  * under its Kconfig option, keeping each list NULL-terminated:
  *
  *     extern const c5r_mode_t c5r_mode_wifi;
+extern const c5r_mode_t c5r_mode_espnow;
  *     ...
  *     #if CONFIG_C5R_MODE_WIFI
  *         &c5r_mode_wifi,
@@ -14,6 +15,7 @@
 
 extern const c5r_mode_t c5r_mode_802154;
 extern const c5r_mode_t c5r_mode_wifi;
+extern const c5r_mode_t c5r_mode_espnow;
 
 const c5r_mode_t *const c5r_modes[] = {
 #if CONFIG_C5R_MODE_802154
@@ -21,6 +23,9 @@ const c5r_mode_t *const c5r_modes[] = {
 #endif
 #if CONFIG_C5R_MODE_WIFI
     &c5r_mode_wifi,
+#endif
+#if CONFIG_C5R_MODE_ESPNOW
+    &c5r_mode_espnow,
 #endif
     NULL,
 };
