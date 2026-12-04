@@ -14,6 +14,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
 | `sapp_tls/` | The Tab5's self-signed TLS certificate, shared by an app's HTTPS servers |
 | `sapp_mirror/` | Screen mirror: the app's screen in a browser over HTTPS, with touch and keys from the browser |
+| `sapp_remote/` | Web control while an app runs: the launcher's sign-in, page and API on the app's HTTPS server, and the app's own pages |
 | `sapp_wg/` | WireGuard VPN client: one tunnel to a lab network, without Tailscale |
 | `sapp_usbserial/` | USB serial adapters on USB-A (CDC-ACM, FTDI, CP210x, CH34x, an ESP chip's own USB port) |
 | `sapp_espflash/` | Flashing ESP chips on USB-A: detect, write with MD5 check, erase, back up, from images on the SD card |
@@ -113,6 +114,40 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
   "Screen shared" badge is LVGL's and is not drawn over it.
 - Sentinel Files' `tests/device/test_mirror.sh` is the device test (curl, and the page in
   headless Chromium when Playwright is there).
+
+## Web control while an app runs
+
+The launcher's web control (sentinel-bootloader `docs/web-control.md`, ClickUp CLKUP-3801) answers
+at `https://<Tab5>/` while the launcher is on screen. `sapp_remote` lets an app answer at the same
+address, with the same certificate, password and sessions, so a browser (or a script with a
+token) keeps working when the Tab5 switches between the launcher and the app.
+
+- **Only when the launcher's web control is on.** While it is, the launcher keeps a record in the
+  shared settings sector (`sn_shared`, at `SN_REMOTE_AT` = 0x800, `sapp_core/shared/sn_remote.h`):
+  its certificate and key, the password record, the session key, the latest sign-in time and its
+  sign-out list. Turning web control off, or Wipe secrets, erases it, and `sapp_remote_start()`
+  then returns `ESP_ERR_NOT_FOUND` and serves nothing. An app could read that sector anyway (apps
+  are not isolated from flash); the record holds no password, only its PBKDF2 hash.
+- **Sign-in and sessions** are the launcher's code (`sapp_core/shared/sn_webauth.c`, host-tested):
+  tokens from either side work on both, a browser keeps its cookie, and the page's CSRF token is
+  the same. Lockout after wrong passwords and sign-outs made in the app last until the app exits
+  (they are not written back to the launcher).
+- **API**: `info`, `login`, `logout`, `session`, `status` (`{"app": {...}}`), `return` (back to
+  Sentinel), `apps/start` (another app, by project or shown name, through the launcher's handoff),
+  and `/app/...`, the app's own pages (`sapp_remote_set_handler()`), reached only signed in, with
+  the CSRF token on a browser's writes. Everything else answers 404 until the launcher is back.
+- **The page** is the launcher's (`sapp_remote/page/`, the same files): while an app answers it
+  shows what runs, Return to Sentinel, the app's own pages, and Start.
+- **On the Tab5**: "Remote" in the top-right corner while a session is active (a signed-in request
+  in the last 30 s); a tap there ends every session for the rest of the run.
+- **Audit**: sign-ins and actions go to `/sdcard/sentinel/remote-control.log`, as the launcher
+  writes them, when the app has the SD card mounted.
+- **For an app**: add `sapp_remote` to its components, set `CONFIG_ESP_HTTPS_SERVER_ENABLE=y` and
+  `CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048` (a browser's headers with the session cookie), and call
+  `sapp_remote_start()` after `sapp_init()` and `gfx_init()`. Port 443 and control port 32771:
+  sapp_mirror must keep its own port (8443 by default). The clock comes over from the launcher
+  across the restart; sign-in needs it set.
+- Host tests: `test_webauth`, `test_remote` (the record), `test_json_flat` (the request parser).
 
 ## C5 radio service
 

@@ -1,0 +1,779 @@
+/* Web control while an app runs. See sapp_remote.h. */
+#include "sapp_remote.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "esp_app_desc.h"
+#include "esp_heap_caps.h"
+#include "esp_https_server.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_partition.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "lwip/sockets.h"
+#include "gfx.h"
+#include "json_flat.h"
+#include "sapp.h"
+#include "sapp_handoff.h"
+#include "sn_remote.h"
+#include "sn_shared.h"
+#include "sn_webauth.h"
+
+static const char *TAG = "remote";
+
+#define SESSION_S   (12u * 3600u)           /* as the launcher's */
+#define ACTIVE_US   (30LL * 1000000)
+#define BODY_MAX    1024
+#define SEEN_MAX    8
+#define OUT_MAX     8
+#define MIN_CLOCK   1700000000u
+#define AUDIT_DIR   "/sdcard/sentinel"
+#define AUDIT_FILE  AUDIT_DIR "/remote-control.log"
+#define AUDIT_MAX   (256 * 1024)
+
+extern const uint8_t index_gz_start[] asm("_binary_remote_index_html_gz_start");
+extern const uint8_t index_gz_end[] asm("_binary_remote_index_html_gz_end");
+extern const uint8_t js_gz_start[] asm("_binary_remote_app_js_gz_start");
+extern const uint8_t js_gz_end[] asm("_binary_remote_app_js_gz_end");
+extern const uint8_t css_gz_start[] asm("_binary_remote_app_css_gz_start");
+extern const uint8_t css_gz_end[] asm("_binary_remote_app_css_gz_end");
+
+static SemaphoreHandle_t s_mtx;             /* everything below */
+static sn_remote_t *s_rec;                  /* the launcher's record (PSRAM); NULL: not running */
+static httpd_handle_t s_srv;
+static sapp_remote_handler_t s_handler;
+static sn_lock_t s_lockout;                 /* uptime seconds */
+static uint32_t s_floor;                    /* see the launcher's clock_now() */
+static uint32_t s_cut;                      /* sessions ending before this were ended here */
+static struct {
+    uint8_t id[8];
+    int64_t last_us;
+} s_seen[SEEN_MAX];
+static struct {
+    uint8_t id[8];
+    uint32_t until;
+} s_out[OUT_MAX];                           /* signed out here */
+static int s_n_out;
+
+static void lock(void)
+{
+    xSemaphoreTakeRecursive(s_mtx, portMAX_DELAY);
+}
+
+static void unlock(void)
+{
+    xSemaphoreGiveRecursive(s_mtx);
+}
+
+static uint32_t up_s(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000000);
+}
+
+/* The wall clock, or 0 while it is unset or behind the latest sign-in or sign-out. */
+static uint32_t clock_now(void)
+{
+    time_t t = time(NULL);
+    uint32_t now = t >= (time_t)MIN_CLOCK ? (uint32_t)t : 0;
+    lock();
+    bool behind = now && (uint64_t)now + 300 < s_floor;
+    unlock();
+    return behind ? 0 : now;
+}
+
+/* One line per sign-in and action, as the launcher writes them, when an SD card is mounted. */
+static void audit(const char *ip, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void audit(const char *ip, const char *fmt, ...)
+{
+    char what[160];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(what, sizeof(what), fmt, ap);
+    va_end(ap);
+    for (char *c = what; *c; c++) {
+        if ((unsigned char)*c < 0x20 || *c == 0x7f) {
+            *c = '?';
+        }
+    }
+    ESP_LOGI(TAG, "%s: %s", ip ? ip : "tab5", what);
+    struct stat st;
+    if (stat(AUDIT_DIR, &st) != 0) {
+        return;                             /* no card, or not mounted by this app */
+    }
+    char when[24] = "-";
+    time_t now = (time_t)clock_now();
+    if (now) {
+        struct tm tm;
+        gmtime_r(&now, &tm);
+        strftime(when, sizeof(when), "%Y-%m-%dT%H:%M:%SZ", &tm);
+    }
+    if (stat(AUDIT_FILE, &st) == 0 && st.st_size > AUDIT_MAX) {
+        remove(AUDIT_FILE ".1");
+        rename(AUDIT_FILE, AUDIT_FILE ".1");
+    }
+    FILE *f = fopen(AUDIT_FILE, "a");
+    if (f) {
+        fprintf(f, "%s %s %s (in %s)\n", when, ip ? ip : "tab5", what, sapp_info() ? sapp_info()->id : "app");
+        fclose(f);
+    }
+}
+
+/* ------------------------------------------------------------------ answers */
+
+static void headers_c(httpd_req_t *req, const char *cache)
+{
+    httpd_resp_set_hdr(req, "Content-Security-Policy",
+                       "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; "
+                       "form-action 'self'");
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
+    httpd_resp_set_hdr(req, "Cache-Control", cache);
+}
+
+void sapp_remote_headers(httpd_req_t *req)
+{
+    headers_c(req, "no-store");
+}
+
+static esp_err_t send_json(httpd_req_t *req, const char *status, const char *json)
+{
+    sapp_remote_headers(req);
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t send_err(httpd_req_t *req, const char *status, const char *msg)
+{
+    char e[200], j[240];
+    jf_escape(msg, e, sizeof(e));
+    snprintf(j, sizeof(j), "{\"error\":\"%s\"}", e);
+    return send_json(req, status, j);
+}
+
+static esp_err_t send_err_wait(httpd_req_t *req, const char *status, const char *msg, uint32_t wait)
+{
+    char j[200];
+    snprintf(j, sizeof(j), "{\"error\":\"%s\",\"wait_s\":%lu}", msg, (unsigned long)wait);
+    return send_json(req, status, j);
+}
+
+/* The request's JSON body (at most BODY_MAX bytes, as application/json) into buf; its length,
+ * or -1. Another site's page cannot send application/json without asking first. */
+static int read_body(httpd_req_t *req, char *buf, size_t cap)
+{
+    size_t len = req->content_len;
+    char type[40];
+    if (len == 0 || len >= cap || httpd_req_get_hdr_value_str(req, "Content-Type", type, sizeof(type)) != ESP_OK ||
+        strncasecmp(type, "application/json", 16) != 0 || (type[16] && type[16] != ';' && type[16] != ' ')) {
+        return -1;
+    }
+    size_t got = 0;
+    while (got < len) {
+        int n = httpd_req_recv(req, buf + got, len - got);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            sn_wa_wipe(buf, cap);
+            return -1;
+        }
+        got += (size_t)n;
+    }
+    buf[len] = 0;
+    return (int)len;
+}
+
+static void peer_ip(httpd_req_t *req, char *out, size_t len)
+{
+    strlcpy(out, "?", len);
+    struct sockaddr_storage a;
+    socklen_t al = sizeof(a);
+    if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&a, &al) != 0) {
+        return;
+    }
+    if (a.ss_family == AF_INET) {
+        inet_ntop(AF_INET, &((struct sockaddr_in *)&a)->sin_addr, out, len);
+    }
+#if LWIP_IPV6
+    else if (a.ss_family == AF_INET6) {
+        const uint8_t *b = (const uint8_t *)&((struct sockaddr_in6 *)&a)->sin6_addr;
+        static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+        if (!memcmp(b, mapped, sizeof(mapped))) {
+            snprintf(out, len, "%u.%u.%u.%u", b[12], b[13], b[14], b[15]);
+        } else {
+            inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&a)->sin6_addr, out, len);
+        }
+    }
+#endif
+}
+
+/* ------------------------------------------------------------------- sign-in */
+
+typedef struct {
+    bool cookie;
+    char token[SN_TOKEN_LEN + 1];
+    uint8_t id[8];
+    uint32_t expires;
+    char ip[48];
+} auth_t;
+
+static bool revoked(const uint8_t id[8], uint32_t now)
+{
+    for (uint32_t i = 0; i < s_rec->n_out; i++) {
+        if (s_rec->out[i].until > now && !memcmp(s_rec->out[i].id, id, 8)) {
+            return true;
+        }
+    }
+    for (int i = 0; i < s_n_out; i++) {
+        if (s_out[i].until > now && !memcmp(s_out[i].id, id, 8)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool authorize(httpd_req_t *req, auth_t *a)
+{
+    char hdr[SN_TOKEN_LEN + 16];
+    a->cookie = false;
+    a->token[0] = 0;
+    if (httpd_req_get_hdr_value_str(req, "Authorization", hdr, sizeof(hdr)) == ESP_OK && !strncmp(hdr, "Bearer ", 7)) {
+        strlcpy(a->token, hdr + 7, sizeof(a->token));
+        sn_wa_wipe(hdr, sizeof(hdr));
+    } else {
+        size_t len = sizeof(a->token);
+        if (httpd_req_get_cookie_val(req, "sn_session", a->token, &len) != ESP_OK) {
+            return false;
+        }
+        a->cookie = true;
+    }
+    uint32_t now = clock_now();
+    if (!now || strlen(a->token) != SN_TOKEN_LEN) {
+        return false;
+    }
+    lock();
+    bool ok = s_rec && sn_token_valid(s_rec->key, a->token, now);
+    if (ok) {
+        char exp[9];
+        memcpy(exp, a->token + 20, 8);
+        exp[8] = 0;
+        a->expires = (uint32_t)strtoul(exp, NULL, 16);
+        ok = a->expires > s_cut && sn_wa_unhex(a->token + 3, a->id, 8) && !revoked(a->id, now);
+    }
+    if (ok) {
+        int slot = 0;
+        for (int i = 0; i < SEEN_MAX; i++) {
+            if (!memcmp(s_seen[i].id, a->id, 8)) {
+                slot = i;
+                break;
+            }
+            if (s_seen[i].last_us < s_seen[slot].last_us) {
+                slot = i;
+            }
+        }
+        memcpy(s_seen[slot].id, a->id, 8);
+        s_seen[slot].last_us = esp_timer_get_time();
+    }
+    unlock();
+    return ok;
+}
+
+static bool csrf_ok(httpd_req_t *req, const auth_t *a)
+{
+    char v[SN_CSRF_LEN + 8];
+    if (httpd_req_get_hdr_value_str(req, "X-CSRF-Token", v, sizeof(v)) != ESP_OK) {
+        return false;
+    }
+    lock();
+    bool ok = s_rec && sn_csrf_valid(s_rec->key, a->token, v);
+    unlock();
+    return ok;
+}
+
+static esp_err_t api_info(httpd_req_t *req)
+{
+    char name[96], proj[72], j[220];
+    jf_escape(sapp_info() ? sapp_info()->name : "", name, sizeof(name));
+    jf_escape(esp_app_get_description()->project_name, proj, sizeof(proj));
+    lock();
+    uint32_t wait = sn_lock_wait(&s_lockout, up_s());
+    unlock();
+    snprintf(j, sizeof(j), "{\"api\":1,\"app\":\"%s\",\"name\":\"%s\",\"wait_s\":%lu}", proj, name,
+             (unsigned long)wait);
+    return send_json(req, "200 OK", j);
+}
+
+static esp_err_t api_login(httpd_req_t *req, const char *ip)
+{
+    lock();
+    uint32_t wait = sn_lock_wait(&s_lockout, up_s());
+    unlock();
+    if (wait) {
+        return send_err_wait(req, "429 Too Many Requests", "Too many wrong passwords. Wait, then try again.", wait);
+    }
+    uint32_t now = clock_now();
+    if (!now) {
+        return send_err(req, "503 Service Unavailable",
+                        "The Tab5's clock is not set yet, or is behind the last sign-in. It sets itself on Wi-Fi.");
+    }
+    char body[BODY_MAX], pw[SN_PW_MAX + 2];
+    int n = read_body(req, body, sizeof(body));
+    if (n < 0) {
+        return send_err(req, "400 Bad Request", "Send the password as JSON (Content-Type: application/json).");
+    }
+    bool have = jf_string(body, (size_t)n, "password", pw, sizeof(pw));
+    bool want_token = jf_bool(body, (size_t)n, "token") == 1;
+    sn_wa_wipe(body, sizeof(body));
+    lock();
+    bool good = have && s_rec && sn_pw_check(pw, s_rec->pw);
+    unlock();
+    sn_wa_wipe(pw, sizeof(pw));
+    if (!good) {
+        lock();
+        sn_lock_failed(&s_lockout, up_s());
+        wait = sn_lock_wait(&s_lockout, up_s());
+        unlock();
+        audit(ip, "sign-in refused: wrong password%s", wait ? " (sign-in locked)" : "");
+        return send_err_wait(req, "401 Unauthorized", "Wrong password.", wait);
+    }
+    uint8_t id[8];
+    esp_fill_random(id, sizeof(id));
+    uint32_t expires = now + SESSION_S;
+    char token[SN_TOKEN_LEN + 1], csrf[SN_CSRF_LEN + 1];
+    lock();
+    sn_lock_succeeded(&s_lockout);
+    if (now > s_floor) {
+        s_floor = now;
+    }
+    sn_token_make(s_rec->key, id, expires, token);
+    sn_csrf_make(s_rec->key, token, csrf);
+    unlock();
+    audit(ip, "signed in");
+    char cookie[SN_TOKEN_LEN + 96], j[SN_TOKEN_LEN + SN_CSRF_LEN + 80];
+    snprintf(cookie, sizeof(cookie), "sn_session=%s; Path=/; Max-Age=%u; HttpOnly; Secure; SameSite=Strict", token,
+             (unsigned)SESSION_S);
+    httpd_resp_set_hdr(req, "Set-Cookie", cookie);
+    if (want_token) {
+        snprintf(j, sizeof(j), "{\"csrf\":\"%s\",\"expires\":%lu,\"token\":\"%s\"}", csrf, (unsigned long)expires, token);
+    } else {
+        snprintf(j, sizeof(j), "{\"csrf\":\"%s\",\"expires\":%lu}", csrf, (unsigned long)expires);
+    }
+    esp_err_t e = send_json(req, "200 OK", j);
+    sn_wa_wipe(token, sizeof(token));
+    sn_wa_wipe(cookie, sizeof(cookie));
+    sn_wa_wipe(j, sizeof(j));
+    return e;
+}
+
+static esp_err_t api_logout(httpd_req_t *req, const auth_t *a)
+{
+    uint32_t now = clock_now();
+    lock();
+    if (now > s_floor) {
+        s_floor = now;
+    }
+    int w = 0;
+    for (int i = 0; i < s_n_out; i++) {
+        if (s_out[i].until > now) {
+            s_out[w++] = s_out[i];
+        }
+    }
+    s_n_out = w;
+    if (s_n_out < OUT_MAX) {
+        memcpy(s_out[s_n_out].id, a->id, 8);
+        s_out[s_n_out].until = a->expires;
+        s_n_out++;
+    } else if (a->expires > s_cut) {
+        s_cut = a->expires;                 /* full: end every session up to this one */
+    }
+    for (int i = 0; i < SEEN_MAX; i++) {
+        if (!memcmp(s_seen[i].id, a->id, 8)) {
+            s_seen[i].last_us = 0;
+        }
+    }
+    unlock();
+    audit(a->ip, "signed out");
+    httpd_resp_set_hdr(req, "Set-Cookie", "sn_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict");
+    return send_json(req, "200 OK", "{}");
+}
+
+static esp_err_t api_session(httpd_req_t *req, const auth_t *a)
+{
+    char csrf[SN_CSRF_LEN + 1], ip[96], j[220];
+    lock();
+    sn_csrf_make(s_rec->key, a->token, csrf);
+    unlock();
+    jf_escape(a->ip, ip, sizeof(ip));
+    snprintf(j, sizeof(j), "{\"csrf\":\"%s\",\"expires\":%lu,\"ip\":\"%s\"}", csrf, (unsigned long)a->expires, ip);
+    return send_json(req, "200 OK", j);
+}
+
+static int sessions_locked(void)
+{
+    int n = 0;
+    int64_t now = esp_timer_get_time();
+    for (int i = 0; i < SEEN_MAX; i++) {
+        if (s_seen[i].last_us && now - s_seen[i].last_us < ACTIVE_US) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static esp_err_t api_status(httpd_req_t *req)
+{
+    const esp_app_desc_t *d = esp_app_get_description();
+    char name[96], proj[72], ver[72], ip[16] = "", j[440];
+    jf_escape(sapp_info() ? sapp_info()->name : d->project_name, name, sizeof(name));
+    jf_escape(d->project_name, proj, sizeof(proj));
+    jf_escape(d->version, ver, sizeof(ver));
+    esp_netif_t *nif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t ii;
+    if (nif && esp_netif_get_ip_info(nif, &ii) == ESP_OK && ii.ip.addr) {
+        snprintf(ip, sizeof(ip), IPSTR, IP2STR(&ii.ip));
+    }
+    lock();
+    int sessions = sessions_locked();
+    bool pages = s_handler != NULL;
+    unlock();
+    time_t t = time(NULL);
+    snprintf(j, sizeof(j),
+             "{\"app\":{\"project\":\"%s\",\"name\":\"%s\",\"version\":\"%s\",\"uptime_s\":%lu,\"time\":%lu,"
+             "\"pages\":%s},\"wifi\":{\"ip\":\"%s\"},\"remote\":{\"sessions\":%d}}",
+             proj, name, ver, (unsigned long)up_s(), (unsigned long)(t >= (time_t)MIN_CLOCK ? t : 0),
+             pages ? "true" : "false", ip, sessions);
+    return send_json(req, "200 OK", j);
+}
+
+static void return_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(600));         /* let the answer leave first */
+    sapp_return_to_launcher();
+}
+
+static esp_err_t api_return(httpd_req_t *req, const auth_t *a)
+{
+    audit(a->ip, "returned to Sentinel");
+    esp_err_t e = send_json(req, "202 Accepted", "{}");
+    xTaskCreate(return_task, "remote_ret", 3072, NULL, 5, NULL);
+    return e;
+}
+
+typedef struct {
+    char name[SAPP_HANDOFF_MAX + 1];
+} start_t;
+
+static void start_task(void *arg)
+{
+    start_t *s = arg;
+    vTaskDelay(pdMS_TO_TICKS(600));
+    esp_err_t e = sapp_handoff(s->name, NULL);  /* returns only when it failed */
+    ESP_LOGE(TAG, "handoff to %s: %s", s->name, esp_err_to_name(e));
+    free(s);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t api_start(httpd_req_t *req, const auth_t *a)
+{
+    char body[BODY_MAX];
+    int n = read_body(req, body, sizeof(body));
+    start_t *s = calloc(1, sizeof(*s));
+    if (!s) {
+        return send_err(req, "500 Internal Server Error", "No memory.");
+    }
+    if (n < 0 || !jf_string(body, (size_t)n, "name", s->name, sizeof(s->name)) || !s->name[0]) {
+        free(s);
+        return send_err(req, "400 Bad Request", "Say which app: {\"name\": <its project or shown name>}.");
+    }
+    if (!sapp_handoff_available()) {
+        free(s);
+        return send_err(req, "501 Not Implemented", "The launcher that started this app cannot start another one.");
+    }
+    audit(a->ip, "started %s", s->name);
+    char e1[160], j[200];
+    jf_escape(s->name, e1, sizeof(e1));
+    snprintf(j, sizeof(j), "{\"starting\":\"%s\"}", e1);
+    esp_err_t e = send_json(req, "202 Accepted", j);
+    if (xTaskCreate(start_task, "remote_start", 4096, s, 5, NULL) != pdPASS) {
+        free(s);
+    }
+    return e;
+}
+
+static esp_err_t route(httpd_req_t *req, const char *path, auth_t *a)
+{
+    peer_ip(req, a->ip, sizeof(a->ip));
+    bool get = req->method == HTTP_GET, post = req->method == HTTP_POST;
+    if (!strcmp(path, "/api/v1/info")) {
+        return get ? api_info(req) : send_err(req, "405 Method Not Allowed", "Use GET.");
+    }
+    if (!strcmp(path, "/api/v1/login")) {
+        return post ? api_login(req, a->ip) : send_err(req, "405 Method Not Allowed", "Use POST.");
+    }
+    if (!authorize(req, a)) {
+        return send_err(req, "401 Unauthorized", "Sign in first.");
+    }
+    if (!get && a->cookie && !csrf_ok(req, a)) {
+        return send_err(req, "403 Forbidden", "The page's security token is missing or old. Reload the page.");
+    }
+    if (!strncmp(path, "/app/", 5)) {
+        lock();
+        sapp_remote_handler_t fn = s_handler;
+        unlock();
+        return fn ? fn(req, path) : send_err(req, "404 Not Found", "This app has no pages of its own.");
+    }
+    if (!strcmp(path, "/api/v1/session")) {
+        return get ? api_session(req, a) : send_err(req, "405 Method Not Allowed", "Use GET.");
+    }
+    if (!strcmp(path, "/api/v1/logout")) {
+        return post ? api_logout(req, a) : send_err(req, "405 Method Not Allowed", "Use POST.");
+    }
+    if (!strcmp(path, "/api/v1/status")) {
+        return get ? api_status(req) : send_err(req, "405 Method Not Allowed", "Use GET.");
+    }
+    if (!strcmp(path, "/api/v1/return")) {
+        return post ? api_return(req, a) : send_err(req, "405 Method Not Allowed", "Use POST.");
+    }
+    if (!strcmp(path, "/api/v1/apps/start")) {
+        return post ? api_start(req, a) : send_err(req, "405 Method Not Allowed", "Use POST.");
+    }
+    return send_err(req, "404 Not Found", "Not while an app runs. Return to Sentinel for that.");
+}
+
+static esp_err_t send_file(httpd_req_t *req, const char *type, const uint8_t *start, const uint8_t *end)
+{
+    headers_c(req, "no-cache");
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    httpd_resp_set_type(req, type);
+    return httpd_resp_send(req, (const char *)start, end - start);
+}
+
+static esp_err_t on_request(httpd_req_t *req)
+{
+    char path[128];
+    size_t n = strcspn(req->uri, "?#");
+    if (n >= sizeof(path)) {
+        return send_err(req, "414 URI Too Long", "No such page.");
+    }
+    memcpy(path, req->uri, n);
+    path[n] = 0;
+    if (!strncmp(path, "/api/", 5) || !strncmp(path, "/app/", 5)) {
+        auth_t a;
+        esp_err_t e = route(req, path, &a);
+        sn_wa_wipe(&a, sizeof(a));
+        return e;
+    }
+    if (req->method != HTTP_GET) {
+        return send_err(req, "405 Method Not Allowed", "Use GET.");
+    }
+    if (!strcmp(path, "/") || !strcmp(path, "/index.html")) {
+        return send_file(req, "text/html; charset=utf-8", index_gz_start, index_gz_end);
+    }
+    if (!strcmp(path, "/app.js")) {
+        return send_file(req, "text/javascript; charset=utf-8", js_gz_start, js_gz_end);
+    }
+    if (!strcmp(path, "/app.css")) {
+        return send_file(req, "text/css; charset=utf-8", css_gz_start, css_gz_end);
+    }
+    sapp_remote_headers(req);
+    httpd_resp_set_status(req, "404 Not Found");
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_send(req, "Not found", HTTPD_RESP_USE_STRLEN);
+}
+
+/* --------------------------------------------------------- the indicator */
+
+static lv_obj_t *s_badge;
+
+static void on_badge(lv_event_t *e)
+{
+    (void)e;
+    uint32_t now = clock_now();
+    lock();
+    s_cut = (now ? now : (uint32_t)time(NULL)) + SESSION_S;     /* every token issued until now */
+    memset(s_seen, 0, sizeof(s_seen));
+    unlock();
+    audit(NULL, "every session ended on the Tab5 (for this app's run)");
+}
+
+/* LVGL task: show the badge while a session is active. */
+static void badge_tick(lv_timer_t *t)
+{
+    (void)t;
+    bool on = sapp_remote_active();
+    if (on == lv_obj_has_flag(s_badge, LV_OBJ_FLAG_HIDDEN)) {
+        on ? lv_obj_remove_flag(s_badge, LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(s_badge, LV_OBJ_FLAG_HIDDEN);
+        if (on) {
+            lv_obj_move_foreground(s_badge);
+        }
+    }
+}
+
+static void badge_make(void *arg)
+{
+    esp_timer_handle_t *self = arg;
+    if (!gfx_ready()) {
+        return;                             /* try again in a second */
+    }
+    gfx_lock();
+    s_badge = lv_label_create(lv_layer_top());
+    lv_label_set_text(s_badge, LV_SYMBOL_EYE_OPEN " Remote");
+    lv_obj_set_style_text_color(s_badge, lv_color_hex(0x1A1204), 0);
+    lv_obj_set_style_bg_color(s_badge, lv_color_hex(0xF5A524), 0);
+    lv_obj_set_style_bg_opa(s_badge, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(s_badge, 12, 0);
+    lv_obj_set_style_pad_ver(s_badge, 6, 0);
+    lv_obj_set_style_radius(s_badge, 10, 0);
+    lv_obj_align(s_badge, LV_ALIGN_TOP_RIGHT, -8, 8);
+    lv_obj_add_flag(s_badge, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(s_badge, 16);
+    lv_obj_add_event_cb(s_badge, on_badge, LV_EVENT_CLICKED, NULL);
+    lv_timer_create(badge_tick, 500, NULL);
+    gfx_unlock();
+    esp_timer_stop(*self);
+}
+
+/* ------------------------------------------------------------------ public */
+
+static bool record_load(sn_remote_t *r)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY,
+                                                        SN_SHARED_LABEL);
+    uint8_t hdr[SN_REMOTE_HDR];
+    if (!p || p->size < SN_REMOTE_AT + SN_REMOTE_SIZE || esp_partition_read(p, SN_REMOTE_AT, hdr, sizeof(hdr)) != ESP_OK) {
+        return false;
+    }
+    size_t len = sn_remote_len(hdr, sizeof(hdr));
+    uint8_t *b = len ? malloc(len) : NULL;
+    bool ok = b && esp_partition_read(p, SN_REMOTE_AT, b, len) == ESP_OK && sn_remote_decode(b, len, r);
+    if (b) {
+        sn_wa_wipe(b, len);
+        free(b);
+    }
+    return ok;
+}
+
+esp_err_t sapp_remote_start(void)
+{
+    if (!s_mtx) {
+        s_mtx = xSemaphoreCreateRecursiveMutex();
+    }
+    lock();
+    if (s_srv) {
+        unlock();
+        return ESP_OK;
+    }
+    sn_remote_t *r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_SPIRAM);
+    if (!r || !record_load(r)) {
+        heap_caps_free(r);
+        unlock();
+        ESP_LOGI(TAG, "web control is off in the launcher: not serving");
+        return ESP_ERR_NOT_FOUND;
+    }
+    httpd_ssl_config_t cfg = HTTPD_SSL_CONFIG_DEFAULT();
+    cfg.httpd.uri_match_fn = httpd_uri_match_wildcard;
+    cfg.httpd.max_uri_handlers = 1;
+    cfg.httpd.max_open_sockets = 4;
+    cfg.httpd.lru_purge_enable = true;
+    cfg.httpd.max_resp_headers = 12;
+    cfg.httpd.stack_size = 10240;           /* PBKDF2 and the TLS handshake run on it */
+    cfg.httpd.recv_wait_timeout = 10;
+    cfg.httpd.send_wait_timeout = 10;
+    cfg.httpd.ctrl_port = 32771;            /* sapp_mirror has 32770 */
+    cfg.servercert = (const uint8_t *)r->cert;
+    cfg.servercert_len = strlen(r->cert) + 1;
+    cfg.prvtkey_pem = (const uint8_t *)r->pkey;
+    cfg.prvtkey_len = strlen(r->pkey) + 1;
+    cfg.port_secure = 443;
+    httpd_handle_t srv = NULL;
+    esp_err_t e = httpd_ssl_start(&srv, &cfg);
+    const httpd_uri_t uri = {.uri = "/*", .method = HTTP_ANY, .handler = on_request};
+    if (e == ESP_OK && (e = httpd_register_uri_handler(srv, &uri)) != ESP_OK) {
+        httpd_ssl_stop(srv);
+    }
+    if (e != ESP_OK) {
+        sn_wa_wipe(r, sizeof(*r));
+        heap_caps_free(r);
+        unlock();
+        ESP_LOGE(TAG, "the server did not start: %s", esp_err_to_name(e));
+        return e;
+    }
+    sn_wa_wipe(r->pkey, sizeof(r->pkey));   /* the server keeps its own copy */
+    s_rec = r;
+    s_floor = r->floor;
+    s_srv = srv;
+    static esp_timer_handle_t badge_timer;
+    if (!badge_timer) {
+        const esp_timer_create_args_t ta = {.callback = badge_make, .arg = &badge_timer, .name = "remote_badge"};
+        if (esp_timer_create(&ta, &badge_timer) == ESP_OK) {
+            esp_timer_start_periodic(badge_timer, 1000000);
+        }
+    }
+    unlock();
+    audit(NULL, "remote control on");
+    return ESP_OK;
+}
+
+void sapp_remote_stop(void)
+{
+    if (!s_mtx) {
+        return;
+    }
+    lock();
+    httpd_handle_t srv = s_srv;
+    s_srv = NULL;
+    unlock();
+    if (srv) {
+        httpd_ssl_stop(srv);                /* not under the lock: its handlers take it */
+    }
+    lock();
+    if (s_rec) {
+        sn_wa_wipe(s_rec, sizeof(*s_rec));
+        heap_caps_free(s_rec);
+        s_rec = NULL;
+    }
+    memset(s_seen, 0, sizeof(s_seen));
+    unlock();
+}
+
+bool sapp_remote_running(void)
+{
+    if (!s_mtx) {
+        return false;
+    }
+    lock();
+    bool on = s_srv != NULL;
+    unlock();
+    return on;
+}
+
+bool sapp_remote_active(void)
+{
+    if (!s_mtx) {
+        return false;
+    }
+    lock();
+    bool any = s_srv && sessions_locked() > 0;
+    unlock();
+    return any;
+}
+
+void sapp_remote_set_handler(sapp_remote_handler_t fn)
+{
+    if (!s_mtx) {
+        s_mtx = xSemaphoreCreateRecursiveMutex();
+    }
+    lock();
+    s_handler = fn;
+    unlock();
+}

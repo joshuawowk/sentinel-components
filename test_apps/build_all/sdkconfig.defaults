@@ -177,8 +177,9 @@ CONFIG_BT_BLE_DYNAMIC_ENV_MEMORY=y
 CONFIG_ESP_HOSTED_ENABLE_BT_BLUEDROID=y
 
 
-# sapp_mirror: the screen in a browser over HTTPS. A request carries an Authorization header.
-CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+# sapp_mirror and sapp_remote over HTTPS. A request carries an Authorization header, or a
+# browser's headers with sapp_remote's session cookie: 2048 bytes, as the launcher's.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048
 CONFIG_ESP_HTTPS_SERVER_ENABLE=y
 # The self-signed certificate is made on the Tab5; ESP-IDF 6.x (mbedTLS 4) builds the certificate
 # writer only when these are on (5.4.1 ignores them).

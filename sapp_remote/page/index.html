@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Sentinel Tab5</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Sentinel Tab5</h1>
+  <span id="conn" class="muted"></span>
+  <button id="out" class="ghost" hidden>Sign out</button>
+</header>
+<main>
+  <section id="signin" hidden>
+    <h2>Sign in</h2>
+    <p class="muted">Enter the remote control password set on the Tab5 (Settings, Remote control).</p>
+    <form id="f">
+      <input id="pw" type="password" autocomplete="current-password" required minlength="8" maxlength="64"
+             placeholder="Password" aria-label="Password">
+      <button>Sign in</button>
+    </form>
+    <p id="msg" class="msg" role="status"></p>
+  </section>
+  <section id="dash" hidden>
+    <p id="note" class="note" role="status" hidden></p>
+    <div class="card">
+      <dl id="st"></dl>
+      <button id="restart" class="ghost lo">Restart the Tab5</button>
+      <button id="ret" class="ao">Return to Sentinel</button>
+      <a id="pages" class="ao" href="/app/" hidden>The app's own pages</a>
+    </div>
+    <h2>Apps</h2>
+    <p id="lib" class="muted"></p>
+    <div class="bar">
+      <input id="q" type="search" placeholder="Filter by name" aria-label="Filter apps by name">
+      <button id="check" class="ghost lo">Check for updates</button>
+    </div>
+    <div class="bar lo">
+      <input id="file" type="file" accept=".bin,application/octet-stream" aria-label="App image to upload">
+      <button id="up" class="ghost">Add to the library</button>
+    </div>
+    <ul id="apps"></ul>
+    <h2 class="lo">Settings</h2>
+    <form id="set" class="card grid lo">
+      <label>Brightness <input id="s_br" type="range" min="10" max="100"></label>
+      <label>Time zone <select id="s_tz"></select></label>
+      <label>Dim the screen after <select id="s_dim"></select></label>
+      <label>Turn the screen off after <select id="s_off"></select></label>
+      <button>Save</button>
+    </form>
+    <h2 class="lo">Logs</h2>
+    <div class="bar lo">
+      <button id="log_l" class="ghost">Launcher log</button>
+      <button id="log_r" class="ghost">Remote control log</button>
+    </div>
+    <pre id="log" class="lo" hidden></pre>
+  </section>
+</main>
+</body>
+</html>
