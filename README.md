@@ -158,7 +158,14 @@ token) keeps working when the Tab5 switches between the launcher and the app.
 
 `sapp_radio` connects an app to the ESP32-C5 running `firmware/c5_radio`, Sentinel's own C5
 firmware (ClickUp "C5 radio service"). Every core app uses this one firmware and protocol; the
-offensive-security apps keep their own C5 firmware. State on 2026-12-04: host-tested, and the
+offensive-security apps keep their own C5 firmware. An app that builds `sapp_radio` says so in its
+image (the `radio` field of `sentinel_app.h`, filled in by `sapp_core`; `CONFIG_SAPP_RADIO_IMAGE`
+overrides it, `none` for none), and the launcher's companion radio firmware manager puts the
+radio service on the C5 before it starts the app. Each release carries the service as
+`c5-radio-uart.bin` (link on UART0: the wiring to the Tab5, or a C5 board's USB-UART bridge on
+USB-A) and `c5-radio-usb.bin` (link on the C5's own USB port), merged images written at offset 0,
+with `c5-radio-SHA256SUMS.txt` (`.github/workflows/release.yml`; `workflow_dispatch` with `c5_tag` adds
+them to an earlier release). State on 2026-12-04: host-tested, and the
 802.15.4 and Wi-Fi modes bench-tested on a XIAO ESP32-C5 from a PC over its USB port; not yet run
 with a Tab5.
 
@@ -329,7 +336,9 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   transfer, and the driver aborts the program then. Don't close from the rx callback.
 - The rules (image kinds, `flasher_args.json`, reset sequences per adapter, baud steps, progress,
   MD5, deflate) are plain C with host tests in `tests/host/espflash`.
-- The launcher's companion-radio firmware manager and the field probes are meant to share it.
+- The launcher's companion radio firmware manager (ClickUp CLKUP-3772) builds `sapp_usbserial`
+  and two files of `sapp_espflash` (`flash_port.c`, the loader port, and `resetseq.c`) with only
+  esp-serial-flasher's ESP32-C5 stub, to stay small; the field probes are meant to share it. `CONFIG_SAPP_USBSERIAL_FTDI=n` leaves the FTDI driver out (1.4 KB).
 
 ## Audio
 
