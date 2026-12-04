@@ -52,6 +52,8 @@ static sapp_remote_handler_t s_handler;
 static sn_lock_t s_lockout;                 /* uptime seconds */
 static uint32_t s_floor;                    /* see the launcher's clock_now() */
 static uint32_t s_cut;                      /* sessions ending before this were ended here */
+static bool s_stopping;                     /* sapp_remote_stop() is waiting for the server */
+static bool s_leaving;                      /* a return or another app's start is under way */
 static struct {
     uint8_t id[8];
     int64_t last_us;
@@ -454,6 +456,26 @@ static esp_err_t api_status(httpd_req_t *req)
     return send_json(req, "200 OK", j);
 }
 
+/* The app's exit functions run on these tasks (sapp_on_exit), so they get a roomy stack. */
+#define LEAVE_STACK 6144
+
+/* Only the first return or start leaves: the rest are refused until a start fails. */
+static bool leave_claim(void)
+{
+    lock();
+    bool ok = !s_leaving;
+    s_leaving = true;
+    unlock();
+    return ok;
+}
+
+static void leave_release(void)
+{
+    lock();
+    s_leaving = false;
+    unlock();
+}
+
 static void return_task(void *arg)
 {
     (void)arg;
@@ -463,9 +485,14 @@ static void return_task(void *arg)
 
 static esp_err_t api_return(httpd_req_t *req, const auth_t *a)
 {
+    if (!leave_claim()) {
+        return send_err(req, "409 Conflict", "The app is already leaving.");
+    }
     audit(a->ip, "returned to Sentinel");
     esp_err_t e = send_json(req, "202 Accepted", "{}");
-    xTaskCreate(return_task, "remote_ret", 3072, NULL, 5, NULL);
+    if (xTaskCreate(return_task, "remote_ret", LEAVE_STACK, NULL, 5, NULL) != pdPASS) {
+        leave_release();
+    }
     return e;
 }
 
@@ -480,6 +507,7 @@ static void start_task(void *arg)
     esp_err_t e = sapp_handoff(s->name, NULL);  /* returns only when it failed */
     ESP_LOGE(TAG, "handoff to %s: %s", s->name, esp_err_to_name(e));
     free(s);
+    leave_release();
     vTaskDelete(NULL);
 }
 
@@ -499,13 +527,18 @@ static esp_err_t api_start(httpd_req_t *req, const auth_t *a)
         free(s);
         return send_err(req, "501 Not Implemented", "The launcher that started this app cannot start another one.");
     }
+    if (!leave_claim()) {
+        free(s);
+        return send_err(req, "409 Conflict", "The app is already leaving.");
+    }
     audit(a->ip, "started %s", s->name);
     char e1[160], j[200];
     jf_escape(s->name, e1, sizeof(e1));
     snprintf(j, sizeof(j), "{\"starting\":\"%s\"}", e1);
     esp_err_t e = send_json(req, "202 Accepted", j);
-    if (xTaskCreate(start_task, "remote_start", 4096, s, 5, NULL) != pdPASS) {
+    if (xTaskCreate(start_task, "remote_start", LEAVE_STACK, s, 5, NULL) != pdPASS) {
         free(s);
+        leave_release();
     }
     return e;
 }
@@ -599,8 +632,11 @@ static void on_badge(lv_event_t *e)
 {
     (void)e;
     uint32_t now = clock_now();
+    uint32_t t = now ? now : (uint32_t)time(NULL);
     lock();
-    s_cut = (now ? now : (uint32_t)time(NULL)) + SESSION_S;     /* every token issued until now */
+    /* Every token issued until now: it expires a session after its sign-in, which was at the
+     * latest at s_floor, and the clock may be behind that. */
+    s_cut = (t > s_floor ? t : s_floor) + SESSION_S;
     memset(s_seen, 0, sizeof(s_seen));
     unlock();
     audit(NULL, "every session ended on the Tab5 (for this app's run)");
@@ -673,6 +709,10 @@ esp_err_t sapp_remote_start(void)
         unlock();
         return ESP_OK;
     }
+    if (s_stopping) {
+        unlock();
+        return ESP_ERR_INVALID_STATE;       /* another task is stopping it */
+    }
     sn_remote_t *r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_SPIRAM);
     if (!r || !record_load(r)) {
         heap_caps_free(r);
@@ -710,7 +750,9 @@ esp_err_t sapp_remote_start(void)
     }
     sn_wa_wipe(r->pkey, sizeof(r->pkey));   /* the server keeps its own copy */
     s_rec = r;
-    s_floor = r->floor;
+    if (r->floor > s_floor) {
+        s_floor = r->floor;                 /* a start after a stop keeps the sign-ins made here */
+    }
     s_srv = srv;
     static esp_timer_handle_t badge_timer;
     if (!badge_timer) {
@@ -731,11 +773,14 @@ void sapp_remote_stop(void)
     }
     lock();
     httpd_handle_t srv = s_srv;
-    s_srv = NULL;
-    unlock();
-    if (srv) {
-        httpd_ssl_stop(srv);                /* not under the lock: its handlers take it */
+    if (!srv) {
+        unlock();
+        return;                             /* not running, or another task is stopping it */
     }
+    s_srv = NULL;
+    s_stopping = true;                      /* a start waits: the record stays until the server stops */
+    unlock();
+    httpd_ssl_stop(srv);                    /* not under the lock: its handlers take it */
     lock();
     if (s_rec) {
         sn_wa_wipe(s_rec, sizeof(*s_rec));
@@ -743,6 +788,7 @@ void sapp_remote_stop(void)
         s_rec = NULL;
     }
     memset(s_seen, 0, sizeof(s_seen));
+    s_stopping = false;
     unlock();
 }
 

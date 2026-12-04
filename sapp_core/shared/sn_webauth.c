@@ -280,7 +280,10 @@ bool sn_pw_check(const char *pw, const char *rec)
         return false;
     }
     sn_wa_pbkdf2(pw, strlen(pw), salt, 16, (uint32_t)it, got);
-    return sn_wa_equal(got, want, 32);
+    bool ok = sn_wa_equal(got, want, 32);
+    sn_wa_wipe(got, sizeof(got));
+    sn_wa_wipe(want, sizeof(want));
+    return ok;
 }
 
 /* ------------------------------------------------------------------ tokens */
@@ -324,6 +327,8 @@ void sn_csrf_make(const uint8_t key[SN_SESSION_KEY_LEN], const char *token, char
     hmac_init(&m, key, SN_SESSION_KEY_LEN);
     hmac_run(&m, "csrf.", 5, token, strlen(token), mac);
     sn_wa_hex(mac, 32, out);
+    sn_wa_wipe(&m, sizeof(m));          /* its pad states sign as well as the key */
+    sn_wa_wipe(mac, sizeof(mac));
 }
 
 bool sn_csrf_valid(const uint8_t key[SN_SESSION_KEY_LEN], const char *token, const char *csrf)
