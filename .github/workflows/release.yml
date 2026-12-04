@@ -1,0 +1,45 @@
+name: Release
+
+# Publishes a GitHub release for each docs/releases/<tag>.md whose tag exists and has no release
+# yet. The file's first line is the title ("# v0.14.0: C5 radio service"); the rest is the body.
+# Either order works: merge the notes then push the tag, or push the tag then merge the notes.
+on:
+  push:
+    branches: [main]
+    paths: ["docs/releases/*.md"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Publish releases from docs/releases
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0          # the tags
+      - name: Publish what is missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for f in docs/releases/v*.md; do
+            tag=$(basename "$f" .md)
+            if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              echo "$tag: not tagged yet"
+              continue
+            fi
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "$tag: already released"
+              continue
+            fi
+            title=$(head -n 1 "$f" | sed 's/^#[[:space:]]*//')
+            tail -n +2 "$f" > "$RUNNER_TEMP/notes.md"
+            gh release create "$tag" --verify-tag --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+            echo "$tag: released"
+          done
