@@ -33,8 +33,26 @@
  * task, or inside a call that was reading when they arrived, with the link held: keep the callback
  * short. Radio calls from it return SRP_E_BUSY (radio_info() false).
  *
+ * Region: each connect sets the region the settings ask for, since the C5 keeps whatever the last
+ * app set. The setting is radio_region, "us_ca" (the default) or "lab" (Licensed Laboratory: no
+ * power, duty-cycle or listen-before-talk limits); apps get it from the launcher's Radio region
+ * setting (shared settings, sapp_settings.h). On a unit the launcher marks as sold (shared
+ * radio_sold, which an app cannot override) the C5 refuses Licensed Laboratory and US/Canada is
+ * used. While Licensed Laboratory is in force sapp_radio shows RADIO_LAB_BANNER at the top of the
+ * screen, over the app, on LVGL's system layer (sapp_gfx).
+ *
+ * Transmit log: every CC1101 and nRF24 transmit the C5 accepts is logged, merged into bursts (the
+ * same module, frequency, power and region, each within 1 s of the last, at most 60 s). The last 32
+ * bursts stay in RAM (`radio txlog`), and each one is appended to
+ * <CONFIG_SAPP_RADIO_TXLOG_DIR>/<app id>.csv on the SD card (columns: time, uptime_s, module,
+ * freq_hz, chip_dbm, region, sends, packets, bytes, span_s). Without the card, bursts still among
+ * the last 32 are written when it is back (tried every 10 s). chip_dbm is the chip's output setting
+ * ("min": the CC1101's minimum; "-": not configured by the app since the C5 connected); the
+ * module's amplifier adds to it.
+ *
  * Console: `radio` shows the link and the C5; `radio ping [count] [bytes]`, `radio stat`,
- * `radio rate <bit/s> [rtscts]`, `radio mode <name>`, `radio reboot`.
+ * `radio rate <bit/s> [rtscts]`, `radio mode <name>`, `radio region [us_ca|lab]` (until the app
+ * restarts), `radio txlog`, `radio reboot`.
  */
 #pragma once
 #include <stdbool.h>
@@ -92,7 +110,8 @@ typedef struct {
 esp_err_t radio_init(const radio_cfg_t *cfg);
 
 bool radio_ready(void);
-/* The C5's hello from the last connect. False while no C5 answers. */
+/* The C5's hello from the last connect, with the region and mode in force now (radio_set_mode()
+ * updates the mode). False while no C5 answers. */
 bool radio_info(srp_hello_t *out);
 /* The link rate in use now (UART; 0 on the USB link). */
 uint32_t radio_baud(void);
@@ -107,6 +126,12 @@ int radio_status(srp_status_t *out);
 int radio_set_mode(uint8_t mode);
 /* Text of the C5's error reply to the last call that failed with one ("" when it had none). */
 const char *radio_err_text(void);
+
+/* The region in force on the C5 (srp_region_t), SRP_REGION_NONE before the first connect. */
+uint8_t radio_region(void);
+#define RADIO_LAB_BANNER "Licensed Laboratory: no power limits"
+/* RADIO_LAB_BANNER while Licensed Laboratory is in force, else NULL (sapp_radio shows it itself). */
+const char *radio_region_banner(void);
 
 #ifdef __cplusplus
 }

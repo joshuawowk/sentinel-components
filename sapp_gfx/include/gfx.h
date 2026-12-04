@@ -95,9 +95,11 @@ void gfx_register_cmds(void);
  *     to the next control whose label starts with it;
  *   - Esc presses the control marked with gfx_kbd_mark_escape() (a dialog's Cancel, a page's
  *     Back);
- *   - a text field takes the keys (held keys repeat); on a one-line field Enter is its
- *     on-screen keyboard's Ready (LV_EVENT_READY, to the lv_keyboard bound to it, else to the
- *     field) and Esc its Cancel; a dialog opens with its first text field focused;
+ *   - a text field takes the keys (held keys repeat); on a one-line field Enter and Esc do
+ *     what its on-screen keyboard's OK and close keys do: LV_EVENT_READY (LV_EVENT_CANCEL) to
+ *     the lv_keyboard bound to it, wherever on the screen that is, then to the field. With no
+ *     keyboard Enter goes to the field and Esc leaves. A dialog opens with its first text
+ *     field focused;
  *   - on-screen keyboards (lv_keyboard) are hidden while the keyboard is attached.
  * An object with an LV_EVENT_KEY handler (a PIN pad, say) gets the keys as a text field does,
  * Esc included, and is focused first when nothing else takes keys; it may be the dialog

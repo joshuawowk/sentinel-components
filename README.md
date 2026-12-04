@@ -39,7 +39,10 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   `gfx_kbd_mark_escape()`. Check typing into the app's text fields on a device before a release.
   A terminal that needs every key (Ctrl chords, Tab, Esc, function keys) registers its view with
   `gfx_kbd_set_raw()` and hands one key back as its way out, which then presses the control
-  marked with `gfx_kbd_mark_escape()` as usual.
+  marked with `gfx_kbd_mark_escape()` as usual. A game that needs keys held together (two
+  arrows and a button) calls `board_kbd_set_raw(true)` only while `gfx_pause(true)` holds and
+  reads `board_kbd_get_key()`: every key's press and release by its place, which HID mode can't
+  report (its release names no key).
 - **tab5_board holds both I2C controllers**: controller 0 is the system bus (GPIO31/32) and
   controller 1 the keyboard connector (GPIO0/1), claimed in `board_init()`. An app never opens an
   I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before
@@ -140,6 +143,20 @@ with a Tab5.
   registered with `svc_register()`. The C5 runs one radio mode at a time.
 - **Region.** The C5 starts in US/Canada. It accepts Licensed Laboratory unless the request
   marks the unit as sold (spec: Sentinel-Tab5 `docs/radio-ideas.md`, "Radio regions").
+  `sapp_radio` sets the region at every connect, since the C5 keeps whatever the last app set:
+  the setting `radio_region` (`us_ca`, the default, or `lab`), which apps get from the launcher's
+  Radio region setting, and the launcher's `radio_sold` mark, which an app cannot override. On a
+  sold unit the C5 refuses Licensed Laboratory and `sapp_radio` uses US/Canada. While Licensed
+  Laboratory is in force, `sapp_radio` shows "Licensed Laboratory: no power limits" at the top of
+  the screen over the app (LVGL's system layer, outside the keyboard's focus), and
+  `radio_region()` and `radio_region_banner()` tell the app. `radio region [us_ca|lab]` changes
+  it until the app restarts.
+- **Transmit log.** Every CC1101 and nRF24 transmit the C5 accepts is logged, merged into bursts
+  (the same module, frequency, power and region, each within 1 s of the last, at most 60 s). The
+  last 32 bursts stay in RAM (`radio txlog`); each is appended to
+  `/sdcard/sentinel/txlog/<app id>.csv` (`CONFIG_SAPP_RADIO_TXLOG_DIR`), with the time, module,
+  frequency, the chip's power setting, the region and the counts. Without the card, the bursts
+  still in RAM are written when it is back.
 - **Pins** (Sentinel's C5 build, a XIAO ESP32-C5 on a proto module): the C5's UART0, TX GPIO11
   (XIAO D6) and RX GPIO12 (D7), to the Tab5's UART2 on the M-Bus, TX GPIO37 (pin 14) and RX GPIO38
   (pin 13). RTS/CTS are not wired. These are the defaults (menu "Sentinel radio" on the Tab5,
@@ -198,7 +215,9 @@ with a Tab5.
   sapp_radio), so `net_active()`, `net_ip()`, `net_active_netif()`, mDNS, SNTP and the `netif`
   console command include it. Not yet run on hardware.
 - **Console:** `radio`, `radio ping [COUNT] [BYTES]`, `radio stat`, `radio rate BIT/S [rtscts]`,
-  `radio mode NAME`, `radio reboot`.
+  `radio mode NAME`, `radio region [us_ca|lab]`, `radio txlog`, `radio reboot`.
+- **Needs** `sapp_core`, `sapp_gfx` (the Licensed Laboratory banner) and `sapp_usbserial` (the USB
+  link) in `EXTRA_COMPONENT_DIRS`.
 - **Tests.** `tests/host/test_srp.c` covers the codec and the parser (noise, damage, every split
   point). `test_radio_link.c` runs the app's client against the C5's service core over an
   in-memory link that garbles bytes sent at the wrong rate. `tools/srp.py` speaks the protocol

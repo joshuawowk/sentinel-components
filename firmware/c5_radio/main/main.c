@@ -18,6 +18,7 @@
 #include "freertos/task.h"
 #include "modes.h"
 #include "nvs_flash.h"
+#include "soc/uart_pins.h"
 #include "svc.h"
 
 static const char *TAG = "c5r";
@@ -31,9 +32,16 @@ static SemaphoreHandle_t s_tx_lock;
 #define PORT ((uart_port_t)CONFIG_C5R_UART_NUM)
 #define RTSCTS_WIRED (CONFIG_C5R_UART_RTS_GPIO >= 0 && CONFIG_C5R_UART_CTS_GPIO >= 0)
 
-static int pin(int gpio)
+/* A pin set to -1 is the UART's default pin. UART0's (TX GPIO11, RX GPIO12) are connected here,
+ * not left as they are: with the console on USB-Serial-JTAG (sdkconfig.defaults) the bootloader
+ * releases them (bootloader_console.c, release_default_console_io), so UART_PIN_NO_CHANGE would
+ * leave the link cut off from its pins. UART1 has no default pin. */
+static int pin(int gpio, int uart0_default)
 {
-    return gpio < 0 ? UART_PIN_NO_CHANGE : gpio;
+    if (gpio >= 0) {
+        return gpio;
+    }
+    return PORT == UART_NUM_0 && uart0_default >= 0 ? uart0_default : UART_PIN_NO_CHANGE;
 }
 
 static void link_init(void)
@@ -48,8 +56,9 @@ static void link_init(void)
     };
     ESP_ERROR_CHECK(uart_driver_install(PORT, 8192, 8192, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(PORT, &cfg));
-    ESP_ERROR_CHECK(uart_set_pin(PORT, pin(CONFIG_C5R_UART_TX_GPIO), pin(CONFIG_C5R_UART_RX_GPIO),
-                                 pin(CONFIG_C5R_UART_RTS_GPIO), pin(CONFIG_C5R_UART_CTS_GPIO)));
+    ESP_ERROR_CHECK(uart_set_pin(PORT, pin(CONFIG_C5R_UART_TX_GPIO, U0TXD_GPIO_NUM),
+                                 pin(CONFIG_C5R_UART_RX_GPIO, U0RXD_GPIO_NUM), pin(CONFIG_C5R_UART_RTS_GPIO, -1),
+                                 pin(CONFIG_C5R_UART_CTS_GPIO, -1)));
     ESP_LOGI(TAG, "link: UART%d at %u bit/s", CONFIG_C5R_UART_NUM, (unsigned)SRP_BOOT_BAUD);
 }
 

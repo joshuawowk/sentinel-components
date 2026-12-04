@@ -607,22 +607,63 @@ static void page_scroll(int sign)
     }
 }
 
-/* The on-screen keyboard that types into `ta`, if there is one. */
-static lv_obj_t *bound_keyboard(lv_obj_t *ta)
-{
-    lv_obj_t *parent = lv_obj_get_parent(ta);
-    uint32_t n = parent ? lv_obj_get_child_count(parent) : 0;
-    for (uint32_t i = 0; i < n; i++) {
-        lv_obj_t *c = lv_obj_get_child(parent, i);
 #if LV_USE_KEYBOARD
-        if (is_keyboard(c) && lv_keyboard_get_textarea(c) == ta) {
-            return c;
+static lv_obj_t *keyboard_for(lv_obj_t *o, lv_obj_t *ta, int depth)
+{
+    /* Hidden ones too: an attached A164 hides every on-screen keyboard (show_onscreen_keyboards). */
+    if (is_keyboard(o)) {
+        return lv_keyboard_get_textarea(o) == ta ? o : NULL;
+    }
+    uint32_t n = depth < 16 ? lv_obj_get_child_count(o) : 0;
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *kb = keyboard_for(lv_obj_get_child(o, i), ta, depth + 1);
+        if (kb) {
+            return kb;
         }
-#else
-        (void)c;
-#endif
     }
     return NULL;
+}
+#endif
+
+/* The on-screen keyboard that types into `ta`, if there is one: anywhere on the screen or the
+ * top layer, not only beside the field (an app may keep one keyboard for a whole page). */
+static lv_obj_t *bound_keyboard(lv_obj_t *ta)
+{
+#if LV_USE_KEYBOARD
+    lv_obj_t *kb = keyboard_for(lv_layer_top(), ta, 0);
+    return kb ? kb : keyboard_for(lv_screen_active(), ta, 0);
+#else
+    (void)ta;
+    return NULL;
+#endif
+}
+
+/*
+ * Enter or Esc in a one-line field: what the on-screen keyboard's OK or close key does, so an
+ * app sees the same events from the A164 as from a touch. LVGL sends READY (CANCEL) to the
+ * keyboard, then, if the keyboard is still there, to the field it types into. Without an
+ * on-screen keyboard the field alone gets it. False: Esc with no keyboard, which leaves.
+ */
+static bool field_key(lv_obj_t *field, lv_event_code_t code)
+{
+    lv_obj_t *kb = bound_keyboard(field);
+    if (!kb) {
+        if (code == LV_EVENT_CANCEL) {
+            return false;
+        }
+        lv_obj_send_event(field, code, NULL);
+        return true;
+    }
+#if LV_USE_KEYBOARD
+    if (lv_obj_send_event(kb, code, NULL) != LV_RESULT_OK) {
+        return true;                    /* a handler deleted the keyboard */
+    }
+    lv_obj_t *ta = lv_keyboard_get_textarea(kb);
+    if (ta) {
+        lv_obj_send_event(ta, code, NULL);
+    }
+#endif
+    return true;
 }
 
 static void escape(void)
@@ -773,18 +814,13 @@ static uint32_t handle(board_kbd_event_t ev)
             if (!one_line) {
                 return LV_KEY_ENTER;
             }
-            /* The dialog's OK: the on-screen keyboard's Ready is what the dialog listens to. */
-            lv_obj_send_event(bound_keyboard(f) ? bound_keyboard(f) : f, LV_EVENT_READY, NULL);
+            field_key(f, LV_EVENT_READY);      /* the dialog's OK, as the on-screen OK key */
             return 0;
-        case K_ESC: {
-            lv_obj_t *kb = bound_keyboard(f);
-            if (kb) {
-                lv_obj_send_event(kb, LV_EVENT_CANCEL, NULL);
-            } else {
+        case K_ESC:
+            if (!field_key(f, LV_EVENT_CANCEL)) {
                 escape();
             }
             return 0;
-        }
         case K_TAB: return shift ? LV_KEY_PREV : LV_KEY_NEXT;
         case K_BKSP: return LV_KEY_BACKSPACE;
         case K_DEL: return LV_KEY_DEL;

@@ -4,8 +4,19 @@
 #include "sapp_console.h"
 #include "sapp_radio.h"
 #include "sapp_radio_nrf24.h"
+#include "radio_priv.h"
+#include "radio_txlog.h"
 
 #define TIMEOUT_MS 500
+
+/* The settings in use after this app's last config on this connect, for the transmit log. */
+static srp_nrf_cfg_t s_cfg;
+static uint32_t s_cfg_gen;          /* the connect it was given on (radio_link_gen); 0: none */
+
+static bool have_cfg(void)
+{
+    return s_cfg_gen && s_cfg_gen == radio_link_gen();     /* a reconnect: the C5 may have restarted */
+}
 
 bool radio_nrf_present(void)
 {
@@ -29,9 +40,20 @@ int radio_nrf_config(const srp_nrf_cfg_t *cfg, srp_nrf_cfg_t *actual)
     uint8_t req[SRP_NRF_CFG_LEN], rsp[SRP_NRF_CFG_LEN + 16];
     size_t n = 0;
     srp_nrf_cfg_put(req, sizeof(req), cfg);
+    uint32_t gen = radio_link_gen();
     int rc = radio_call(SRP_T_NRF_CONFIG, req, sizeof(req), rsp, sizeof(rsp), &n, TIMEOUT_MS);
-    if (rc == SRP_OK && actual && !srp_nrf_cfg_get(rsp, n, actual)) {
-        rc = SRP_E_REPLY;
+    srp_nrf_cfg_t got;
+    bool ok = rc == SRP_OK && srp_nrf_cfg_get(rsp, n, &got);
+    if (ok) {
+        s_cfg = got;
+        s_cfg_gen = radio_link_gen() == gen ? gen : 0;
+    }
+    if (rc == SRP_OK && actual) {
+        if (ok) {
+            *actual = got;
+        } else {
+            rc = SRP_E_REPLY;
+        }
     }
     return rc;
 }
@@ -64,7 +86,21 @@ int radio_nrf_tx(const uint8_t *data, uint8_t len, uint16_t repeat, uint16_t gap
     if (n == 0) {
         return SRP_E_TOO_BIG;
     }
-    return radio_call(SRP_T_NRF_TX, req, n, NULL, 0, NULL, TIMEOUT_MS);
+    int rc = radio_call(SRP_T_NRF_TX, req, n, NULL, 0, NULL, TIMEOUT_MS);
+    if (rc == SRP_OK) {
+        uint32_t freq = 0;
+        srp_nrf_info_t i;
+        bool known = have_cfg();
+        if (known) {
+            freq = (2400u + s_cfg.channel) * 1000000u;
+        } else if (radio_nrf_info(&i) == SRP_OK) {
+            freq = (2400u + i.rf_ch) * 1000000u;    /* not configured since this connect */
+        }
+        uint32_t packets = repeat ? repeat : 1;
+        txlog_note("nrf24", freq, known ? s_cfg.tx_dbm : TXLOG_DBM_UNKNOWN, radio_region(), packets,
+                   packets * len);
+    }
+    return rc;
 }
 
 int radio_nrf_stop(void)
