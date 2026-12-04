@@ -13,8 +13,10 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "esp_netif.h"
 #include "usb/usb_types_ch9.h"
 
 #ifdef __cplusplus
@@ -46,6 +48,43 @@ int net_eth_mbps(void);
 
 /* Register the "eth" console command. */
 void net_eth_register_cmds(void);
+
+/*
+ * Raw frames, for diagnostic apps (LLDP/CDP listeners, a DHCP server scan, ARP probes) that
+ * need frames lwIP drops or never sends.
+ *
+ * The hook sees every frame the adapter delivers (14..1600 bytes, as received: destination
+ * MAC first, no FCS) before lwIP does; lwIP still gets every frame. It runs in the USB
+ * client task, once per frame: copy what you need and return, never block or call lwIP.
+ * The adapter's filter passes directed, broadcast and all multicast frames (promiscuous when
+ * it has no MAC address of its own). NULL removes the hook; after net_eth_set_rx_hook(NULL,
+ * NULL) returns, the old hook may still be running for at most the current frame.
+ */
+typedef void (*net_eth_rx_hook_t)(const uint8_t *frame, size_t len, void *ctx);
+void net_eth_set_rx_hook(net_eth_rx_hook_t hook, void *ctx);
+
+/* Send one whole Ethernet frame (destination MAC first, no FCS; 14..1514 bytes) as given,
+ * beside lwIP's traffic. The frame is copied. ESP_ERR_INVALID_STATE without an adapter or a
+ * link, ESP_ERR_INVALID_SIZE for a bad length, ESP_FAIL when every transfer is busy (try
+ * again later). Any task except the USB client task. */
+esp_err_t net_eth_send_raw(const uint8_t *frame, size_t len);
+
+/* The adapter's esp_netif (created the first time an adapter comes up; NULL before). Use it
+ * to read the address, gateway and DNS, or to bind sockets to Ethernet. */
+esp_netif_t *net_eth_netif(void);
+/* The MAC address in use (the adapter's own, or a made-up one when it has none); all zero
+ * before the first adapter came up. */
+void net_eth_mac(uint8_t mac[6]);
+
+typedef struct {
+    uint32_t rx_frames;     /* delivered to lwIP */
+    uint32_t tx_frames;
+    uint32_t tx_drops;      /* every transfer busy, no link, or the adapter refused */
+    uint32_t rx_bad;        /* too short or long, malformed NCM block, no memory */
+    uint32_t recoveries;    /* halted endpoints cleared */
+    uint32_t link_changes;  /* link up/down transitions since start */
+} net_eth_counters_t;
+void net_eth_counters(net_eth_counters_t *out);
 
 #ifdef __cplusplus
 }
