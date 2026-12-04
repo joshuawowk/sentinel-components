@@ -337,6 +337,35 @@ static void sess_restart_target(sess_t *s)
 
 /* ---------------------------------------------------------------- detect */
 
+/* esp-serial-flasher 2.1.0 sets flash_encryption_enabled from the parity of the KEY_PURPOSE bits,
+ * so any chip with key purposes programmed reads as encrypted. Flash encryption is on when
+ * SPI_BOOT_CRYPT_CNT (FLASH_CRYPT_CNT on the ESP32) has an odd number of bits set, as esptool
+ * checks it. Register and mask per chip from esptool 5.7.0 targets/. Returns -1 if unknown. */
+static int read_flash_crypt_on(esp_loader_t *ld, int chip)
+{
+    static const struct {
+        int chip;
+        uint32_t reg, mask;
+    } t[] = {
+        {ESP32_CHIP, 0x3FF5A000, 0x7Fu << 20},
+        {ESP32S2_CHIP, 0x3F41A034, 0x7u << 18},
+        {ESP32C3_CHIP, 0x60008834, 0x7u << 18},
+        {ESP32S3_CHIP, 0x60007034, 0x7u << 18},
+        {ESP32C2_CHIP, 0x60008830, 0x7u << 7},
+        {ESP32C5_CHIP, 0x600B4834, 0x7u << 16},
+        {ESP32C6_CHIP, 0x600B0834, 0x7u << 18},
+        {ESP32P4_CHIP, 0x5012D034, 0x7u << 18},
+        {ESP32C61_CHIP, 0x600B4830, 0x7u << 23},
+    };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        uint32_t v;
+        if (t[i].chip == chip && esp_loader_read_register(ld, t[i].reg, &v) == ESP_LOADER_SUCCESS) {
+            return __builtin_popcount(v & t[i].mask) & 1;
+        }
+    }
+    return -1;
+}
+
 static void job_detect(const job_t *j)
 {
     sess_t s;
@@ -359,7 +388,8 @@ static void job_detect(const job_t *j)
     esp_loader_target_security_info_t sec;
     if (esp_loader_get_security_info(&s.loader, &sec) == ESP_LOADER_SUCCESS) {
         in.sec_known = 1;
-        in.flash_enc = sec.flash_encryption_enabled;
+        int on = read_flash_crypt_on(&s.loader, in.chip_id);
+        in.flash_enc = on >= 0 ? on == 1 : sec.flash_encryption_enabled;
         in.secure_dl = sec.secure_download_mode_enabled;
         in.secure_boot = sec.secure_boot_enabled;
     }
