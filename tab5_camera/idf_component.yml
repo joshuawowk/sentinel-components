@@ -1,0 +1,5 @@
+dependencies:
+  idf: ">=5.4"
+  # V4L2 camera stack: CSI, ISP pipeline, sensor drivers (esp_cam_sensor, SC202CS) and the image
+  # algorithms (esp_ipa). Espressif, for Espressif chips; see its license.
+  espressif/esp_video: "2.6.0"

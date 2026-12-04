@@ -118,7 +118,7 @@ static esp_err_t codecs_new(void)
     ESP_RETURN_ON_FALSE(in_ctrl, ESP_FAIL, TAG, "ES7210 control");
     es7210_codec_cfg_t mc = {
         .ctrl_if = in_ctrl,
-        .mic_selected = ES7120_SEL_MIC1 | ES7120_SEL_MIC2 | ES7120_SEL_MIC3 | ES7120_SEL_MIC4,
+        .mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2 | ES7210_SEL_MIC3 | ES7210_SEL_MIC4,
     };
     const audio_codec_if_t *es7210 = es7210_codec_new(&mc);
     ESP_RETURN_ON_FALSE(es7210, ESP_ERR_NOT_FOUND, TAG, "ES7210 did not answer");

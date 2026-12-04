@@ -130,6 +130,24 @@ esp_err_t board_set_usb_a_5v(bool on) { return e2_set(E2_USB5V, on); }
 esp_err_t board_set_wifi_power(bool on) { return e2_set(E2_WLAN_PWR, on); }
 esp_err_t board_set_charging(bool on) { return e2_set(E2_CHG_EN, on); }
 
+esp_err_t board_camera_reset(void)
+{
+    esp_err_t err = e1_set(E1_CAM_RST, false);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    err |= e1_set(E1_CAM_RST, true);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    return err;
+}
+
+int board_hp_detect_raw(void)
+{
+    uint8_t in = 0;
+    if (!s_e1 || rd(s_e1, PI4_IN, &in, 1) != ESP_OK) {
+        return -1;
+    }
+    return (in & 0x80) ? 1 : 0;
+}
+
 bool board_charging(void)
 {
     uint8_t in = 0;

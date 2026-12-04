@@ -1,0 +1,60 @@
+/*
+ * Barcode and QR code reading for apps: zxing-cpp's readers behind a C API. One decoder for
+ * every app that scans (Asset inventory; camera QR for joining Wi-Fi in the launcher and in
+ * MeshCore Messenger).
+ *
+ * Works on a grey picture (one byte per pixel) or on the luma of a YUYV frame; tab5_camera's
+ * camera_to_grey() makes one from any camera frame. Reading a 640 x 360 picture takes tens of
+ * milliseconds on the P4; pass a smaller picture or fewer formats to go faster.
+ *
+ * Needs CONFIG_COMPILER_CXX_EXCEPTIONS=y in the app (zxing-cpp's decoders use exceptions).
+ */
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Formats, OR-ed together. */
+#define SCAN_QR         0x01u   /* QR Code, Micro QR, rMQR */
+#define SCAN_DATAMATRIX 0x02u
+#define SCAN_PDF417     0x04u   /* PDF417, Compact and MicroPDF417 (driver's licenses, shipping labels) */
+#define SCAN_AZTEC      0x08u
+#define SCAN_LINEAR     0x10u   /* every 1D code: Code 128/39/93, EAN/UPC, ITF, Codabar, DataBar... */
+#define SCAN_ALL        0x1Fu
+
+#define SCAN_TEXT_MAX   512
+
+typedef struct {
+    char format[24];            /* zxing-cpp's name: "QRCode", "Code128", "EAN-13", "DataMatrix"... */
+    char text[SCAN_TEXT_MAX];   /* the content as text, NUL-terminated */
+    bool truncated;             /* the content was longer than SCAN_TEXT_MAX - 1 */
+    int x[4], y[4];             /* corners: top-left, top-right, bottom-right, bottom-left */
+} scan_result_t;
+
+typedef struct {
+    uint32_t formats;           /* SCAN_* (0 = SCAN_ALL) */
+    bool try_harder;            /* slower, finds more (blurred, small, rotated) */
+    bool try_invert;            /* also light-on-dark codes */
+    int max_codes;              /* stop after this many (0 = up to `max` of the call) */
+} scan_opts_t;
+
+/*
+ * Read the codes in a grey picture: `width` x `height` bytes, rows `stride` bytes apart (0 =
+ * width). Up to `max` results go to `out`. Returns how many were found, or -1 on bad arguments or
+ * when out of memory.
+ */
+int scan_grey(const uint8_t *grey, int width, int height, int stride, const scan_opts_t *opts,
+              scan_result_t *out, int max);
+/* The same on a YUYV (Y0 U Y1 V) frame, reading its luma in place. */
+int scan_yuyv(const uint8_t *yuyv, int width, int height, int stride, const scan_opts_t *opts,
+              scan_result_t *out, int max);
+
+/* The upstream version of the decoder ("zxing-cpp 3.2.1"). */
+const char *scan_version(void);
+
+#ifdef __cplusplus
+}
+#endif

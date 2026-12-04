@@ -36,6 +36,8 @@ esp_err_t board_set_usb_a_5v(bool on);
 esp_err_t board_set_wifi_power(bool on);    /* power to the ESP32-C6 */
 esp_err_t board_set_ext_antenna(bool on);
 esp_err_t board_set_charging(bool on);
+/* Pulse the camera sensor's reset line (E1.P6) low for 10 ms; it is high (running) after board_init(). */
+esp_err_t board_camera_reset(void);
 /*
  * The charger's status line (IO expander E2 P6): true while it is charging the pack.
  * M5Stack's BSP calls this bit "USB-C detect", but it reads 0 on a cabled unit whose pack
@@ -50,6 +52,9 @@ void board_power_off(void);                 /* does not return on battery */
  * up reliably. The bootloader sees this as a warm reset.
  */
 void board_restart(void) __attribute__((noreturn));
+
+/* The headphone jack's detect line (IO expander E1.P7) as read: 1, 0, or -1 if unreadable. */
+int board_hp_detect_raw(void);
 
 /* INA226 battery monitor. Returns false if the gauge does not answer. */
 bool board_battery_read(int *millivolts, int *milliamps);
