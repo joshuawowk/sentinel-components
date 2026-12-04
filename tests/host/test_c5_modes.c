@@ -59,6 +59,18 @@ static void cc_init(svc_t *s) { note("Ci"); svc_register(s, T_CC1101_RSSI, h_rss
 static bool nrf_probe(void) { note("Np"); return false; }
 static void nrf_init(svc_t *s) { note("Ni"); svc_register(s, T_NRF24_SCAN, h_rssi); }
 
+/* types at the top of the table (0x80-0xFF, e.g. FPV video's 0x80-0x8F) */
+static int high_arg = -1;
+static int h_high(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
+{
+    (void)s; (void)cap;
+    high_arg = req->len ? req->payload[0] : -1;
+    rsp[0] = req->type;
+    rsp[1] = req->len ? req->payload[0] : 0;
+    *rsp_len = 2;
+    return SRP_OK;
+}
+
 static const c5r_module_t mod_cc = {"cc1101", SRP_CAP_CC1101, cc_probe, cc_init};
 static const c5r_module_t mod_nrf = {"nrf24", SRP_CAP_NRF24, nrf_probe, nrf_init};
 
@@ -172,6 +184,19 @@ int main(void)
     CHECK(set_mode(SRP_MODE_WIFI, NULL) == SRP_OK);
     CHECK(set_mode(SRP_MODE_IDLE, &b) == SRP_OK && b == SRP_MODE_IDLE);
     CHECK(strcmp(trail, "W+W-") == 0 && !c5r_mode_running(SRP_MODE_WIFI));
+
+    /* the handler table covers every type: 0x80 and 0xFF register and dispatch, with the
+     * request's payload; a high type nobody registered is unknown */
+    CHECK(call(0x80, NULL, 0, NULL) == SRP_ERR_UNKNOWN && call(0xFF, NULL, 0, NULL) == SRP_ERR_UNKNOWN);
+    svc_register(&svc, 0x80, h_high);
+    svc_register(&svc, 0xFF, h_high);
+    const uint8_t arg = 0x5A;
+    CHECK(call(0x80, &arg, 1, &b) == SRP_OK && b == 0x80 && high_arg == 0x5A);
+    high_arg = -1;
+    CHECK(call(0xFF, &arg, 1, &b) == SRP_OK && b == 0xFF && high_arg == 0x5A);
+    CHECK(call(0x90, NULL, 0, NULL) == SRP_ERR_UNKNOWN);
+    CHECK(call(0x7F, NULL, 0, NULL) == SRP_ERR_UNKNOWN);
+    CHECK(sizeof(svc.handlers) / sizeof(svc.handlers[0]) == 0x100);
 
     return DONE();
 }

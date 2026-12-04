@@ -214,6 +214,15 @@ with a Tab5.
   the C5 never holds keys (the field probes encrypt each frame). US/Canada: 2.4 GHz channels
   1 to 11 and 5 GHz 36 to 48 and 149 to 165, at the driver's default power. PC bench
   `tools/srp.py espnow`. Not yet run on hardware.
+- **FPV video mode** (`shared/srp_fpv.h`, `shared/fpv_air.h`, `include/sapp_radio_fpv.h`, the
+  C5's `mode_fpv.c`; `SRP_MODE_FPV`, `SRP_CAP_FPV`): receives an ESP32 camera FPV air unit
+  (hx-esp32-cam-fpv raw broadcast, packet version 5) on one channel and transmits nothing. The C5
+  restores lost packets with the air unit's erasure code (Vandermonde over GF(2^8), checked against
+  zfec's output in `tests/host/test_fpv_air.c`), follows one air unit, and sends JPEG frames on part
+  by part, dropping whole frames when the link is busy so the Tab5 always gets the newest one. Also
+  the air unit's own settings and statistics, and a passive channel search (2.4 GHz 1-11, 5 GHz
+  36-64, 100-144, 149-165). Off by default (`CONFIG_C5R_MODE_FPV`) until bench-tested. Not yet run
+  on hardware.
 - **CC1101 module** (`shared/srp_cc1101.h`, `include/sapp_radio_cc1101.h`, the C5's
   `mod_cc1101.c`): an Ebyte E07-433M20S on the C5's SPI bus, probed at boot (`SRP_CAP_CC1101`).
   Sweeps (RSSI against frequency), packet receive and transmit with the app's settings (2-FSK,
