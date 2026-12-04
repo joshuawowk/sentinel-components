@@ -127,12 +127,31 @@ static volatile net_eth_state_t s_state;
 static char s_ip[16];
 static char s_name[64];
 static volatile int s_mbps;
-static volatile uint32_t s_rx_frames, s_tx_frames, s_tx_drops, s_rx_bad, s_recoveries;
+static volatile uint32_t s_rx_frames, s_tx_frames, s_tx_drops, s_rx_bad, s_recoveries, s_link_changes;
+static portMUX_TYPE s_hook_mux = portMUX_INITIALIZER_UNLOCKED;
+static net_eth_rx_hook_t s_hook;        /* net_eth_set_rx_hook(), under s_hook_mux */
+static void *s_hook_ctx;
 
 net_eth_state_t net_eth_state(void) { return s_state; }
 const char *net_eth_name(void) { return s_name; }
 int net_eth_mbps(void) { return s_mbps; }
 void net_eth_ip(char out[16]) { strlcpy(out, s_state == NET_ETH_UP ? s_ip : "", 16); }
+esp_netif_t *net_eth_netif(void) { return s_netif; }
+void net_eth_mac(uint8_t mac[6]) { memcpy(mac, s_mac, 6); }
+
+void net_eth_counters(net_eth_counters_t *out)
+{
+    *out = (net_eth_counters_t){.rx_frames = s_rx_frames, .tx_frames = s_tx_frames, .tx_drops = s_tx_drops,
+                                .rx_bad = s_rx_bad, .recoveries = s_recoveries, .link_changes = s_link_changes};
+}
+
+void net_eth_set_rx_hook(net_eth_rx_hook_t hook, void *ctx)
+{
+    portENTER_CRITICAL(&s_hook_mux);
+    s_hook = hook;
+    s_hook_ctx = ctx;
+    portEXIT_CRITICAL(&s_hook_mux);
+}
 
 static void wake(void)
 {
@@ -335,6 +354,7 @@ static void link_set(bool up)
      * thread, which may be waiting for s_lock in eth_transmit. */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_link = up;
+    s_link_changes++;
     if (up) {
         s_state = NET_ETH_DHCP;
     } else {
@@ -363,6 +383,13 @@ static void deliver(const uint8_t *frame, size_t len, void *ctx)
     if (len < 14 || len > 1600) {
         s_rx_bad++;
         return;
+    }
+    portENTER_CRITICAL(&s_hook_mux);
+    net_eth_rx_hook_t hook = s_hook;
+    void *hook_ctx = s_hook_ctx;
+    portEXIT_CRITICAL(&s_hook_mux);
+    if (hook) {
+        hook(frame, len, hook_ctx);
     }
     /* PSRAM when there is some: internal RAM is what the H.264 encoder runs short of */
     void *p = heap_caps_malloc_prefer(len, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
@@ -476,6 +503,18 @@ out:
         s_tx_drops++;
     }
     return ret;
+}
+
+esp_err_t net_eth_send_raw(const uint8_t *frame, size_t len)
+{
+    if (!frame || len < 14 || len > 1514) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (!s_lock || !s_up || !s_link) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* eth_transmit copies the frame into a transfer and never waits */
+    return eth_transmit(NULL, (void *)frame, len);
 }
 
 static void ctrl_cb(usb_transfer_t *t)
@@ -1068,6 +1107,7 @@ static void cmd_eth(int argc, char **argv)
         strcpy(learned, "-");
     }
     console_line("learned %s%s", learned, s_broken ? "  (stopped after a stuck transfer: restart)" : "");
+    console_line("link changes %lu", (unsigned long)s_link_changes);
     console_ok("eth %s ip %s mbps %d mac " MACSTR " adapter \"%s\" rx %lu tx %lu tx_drop %lu rx_bad %lu recover %lu",
                names[s_state], s_state == NET_ETH_UP ? s_ip : "-", s_mbps, MAC2STR(s_mac), s_name,
                (unsigned long)s_rx_frames, (unsigned long)s_tx_frames, (unsigned long)s_tx_drops,

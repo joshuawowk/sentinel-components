@@ -9,7 +9,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `tab5_board/` | Tab5 board support: IO expanders, panel, touch, keyboard, SD, battery, RTC |
 | `sapp_core/` | App lifecycle, console, settings, app password, crash log, SD-card settings import, app handoff |
 | `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, screenshot and input-injection commands |
-| `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, extra interfaces (the C5's Wi-Fi), network console, mDNS |
+| `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet (with a raw frame hook and raw send for diagnostic apps), extra interfaces (the C5's Wi-Fi), network console, mDNS |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
 | `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
 | `sapp_tls/` | The Tab5's self-signed TLS certificate, shared by an app's HTTPS servers |
