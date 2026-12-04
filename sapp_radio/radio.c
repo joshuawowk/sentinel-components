@@ -494,6 +494,12 @@ int radio_set_mode(uint8_t mode)
     if (rc == SRP_OK && n < 1) {
         rc = SRP_E_REPLY;
     }
+    /* The mode the C5 reports in force, for radio_info() and the `radio` command: the hello
+     * held from the connect would still name the old one. */
+    if (rc == SRP_OK && take_lock(pdMS_TO_TICKS(500))) {
+        s_hello.mode = now;
+        give_lock();
+    }
     return rc;
 }
 
