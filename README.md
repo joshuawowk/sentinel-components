@@ -8,7 +8,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 |---|---|
 | `tab5_board/` | Tab5 board support: IO expanders, panel, touch, keyboard, SD, battery, RTC |
 | `sapp_core/` | App lifecycle, console, settings, app password, crash log, SD-card settings import, app handoff |
-| `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, screenshot and input-injection commands |
+| `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, a video window that bypasses LVGL, screenshot and input-injection commands |
 | `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, extra interfaces (the C5's Wi-Fi), network console, mDNS |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
 | `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
@@ -330,6 +330,45 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
 - The rules (image kinds, `flasher_args.json`, reset sequences per adapter, baud steps, progress,
   MD5, deflate) are plain C with host tests in `tests/host/espflash`.
 - The launcher's companion-radio firmware manager and the field probes are meant to share it.
+
+## Video window
+
+`sapp_gfx`'s video window shows pictures (camera feeds, decoded video) without LVGL drawing them:
+`gfx_video_show()` has the pixel-processing accelerator (PPA) scale each picture to fit, turn it
+to the panel's portrait scan and convert YUV to RGB, all in one pass straight into the back frame
+buffer, which is then swapped. A full-screen image redrawn by LVGL took about 150 ms a picture
+(about 5 a second at best, with the UI task busy most of a core); here it is the accelerator's time
+alone, and the calling task sleeps meanwhile.
+
+```c
+gfx_video_open(0, HDR_H, 1280, 720 - HDR_H);      /* the picture area under a header */
+gfx_video_pic_t pic = {.data = yuv, .fmt = GFX_VIDEO_YUV420, .w = 640, .h = 360};
+if (gfx_video_show(&pic) != ESP_OK) {
+    /* stepped aside (a dialog is up) or no window: show it the LVGL way, as before */
+}
+gfx_video_close();                               /* LVGL draws the place again */
+```
+
+- **Formats:** RGB565 (as the JPEG decoder gives it), RGB888, and the P4's own YUV 4:2:0 layout
+  (the JPEG decoder's and the PPA's: even rows U Y Y, odd rows V Y Y per two pixels; an I420
+  picture from a software H.264 decoder is repacked into it). Limited or full range, BT.601 or
+  BT.709. A part of the picture (`x, y, w, h`) and a row length (`stride`) can be given.
+- **Fit:** the largest scale in steps of 1/16 that fits, centred, with black bars filled once per
+  frame buffer (or `GFX_VIDEO_FILL`: cover the window, cropping the edges). A block shape that
+  would stall the accelerator (hardware bug DIG-734) is avoided by trimming a few pixels at its
+  edges (`vid_geom.c`, host tests in `tests/host/test_vid_geom.c`).
+- **LVGL keeps running:** touch, the Tab5 Keyboard (Esc still presses the control marked with
+  `gfx_kbd_mark_escape()`) and everything outside the window. Anything LVGL draws inside the
+  window on the screen itself is not shown while pictures are, and LVGL does not render there.
+  An LVGL change outside the window goes out with the next picture (within 80 ms otherwise).
+- **It steps aside by itself** while something visible on `lv_layer_top()` overlaps the window
+  (a dialog, a menu, an on-screen keyboard), while another screen is loaded, and during
+  `gfx_pause()`; `gfx_video_show()` returns `ESP_ERR_INVALID_STATE` then, and the app shows its
+  picture the LVGL way (an `lv_image`) until a picture goes through again.
+- Console: `video` (state, the last picture's geometry, frames, fps, accelerator and wait times;
+  `video reset`), and `video demo [s] [fmt] [w h] [fill]` (a moving test picture full screen).
+- `test_apps/video_probe` is the device test (`test_video.sh`): a header around the window,
+  pictures in each format, a dialog over it, Esc, and the frame rates.
 
 ## Audio
 
