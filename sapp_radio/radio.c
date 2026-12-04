@@ -9,8 +9,12 @@
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
+#include "gfx.h"
+#include "lvgl.h"
+#include "radio_txlog.h"
 #include "sapp_console.h"
 #include "sapp_radio.h"
+#include "sapp_settings.h"
 #include "sapp_usbserial.h"
 #include "srp_client.h"
 
@@ -35,6 +39,11 @@ static int s_fails;
 static uint32_t s_last_tx;
 static volatile int s_want;             /* tasks waiting for the lock: the link task steps aside */
 static TaskHandle_t s_holder;           /* who holds the lock (events run inside it) */
+static uint8_t s_region_want = SRP_REGION_US_CA;   /* from the settings (radio_region) */
+static bool s_sold;                     /* the launcher marks the unit as sold (radio_sold) */
+static volatile uint8_t s_region;       /* in force on the C5, as last set or reported */
+static bool s_banner_timer;
+static lv_obj_t *s_banner;              /* RADIO_LAB_BANNER, on LVGL's system layer */
 
 static bool take_lock(TickType_t wait)
 {
@@ -220,6 +229,87 @@ static void on_event(void *ctx, const srp_frame_t *f)
     }
 }
 
+/* --- the region --- */
+
+/* Ask the C5 for the region the settings want; a sold unit falls back to US/Canada when Licensed
+ * Laboratory is refused. Called with the lock held. A negative result is a link failure. */
+static int apply_region(uint8_t now_on_c5)
+{
+    uint8_t want = s_region_want;
+    int rc = srp_set_region(s_cl, want, s_sold);
+    if (rc == SRP_ERR_DENIED && want != SRP_REGION_US_CA) {
+        strlcpy(s_err, s_cl->err_text, sizeof(s_err));
+        ESP_LOGW(TAG, "%s refused (%s): US/Canada", srp_region_str(want), s_err);
+        want = SRP_REGION_US_CA;
+        rc = srp_set_region(s_cl, want, s_sold);
+    }
+    if (rc == SRP_OK) {
+        s_region = want;
+    } else {
+        s_region = now_on_c5;           /* refused: it keeps the one it had */
+        if (rc > 0) {
+            strlcpy(s_err, s_cl->err_text, sizeof(s_err));
+            ESP_LOGW(TAG, "region %s not set: %s %s", srp_region_str(want), srp_err_str(rc), s_err);
+        }
+    }
+    s_hello.region = s_region;
+    return rc;
+}
+
+static void region_from_settings(void)
+{
+    char v[16];
+    s_region_want = cfg_get_str("radio_region", v, sizeof(v)) && !strcmp(v, "lab") ? SRP_REGION_LAB : SRP_REGION_US_CA;
+    s_sold = cfg_get_shared("radio_sold", v, sizeof(v)) && v[0] && strcmp(v, "0") != 0;
+}
+
+/* On the UI task: the banner while Licensed Laboratory is in force. The system layer is above
+ * every screen and dialog and outside the keyboard's focus scopes (sapp_gfx kbd.c). */
+static void banner_tick(lv_timer_t *t)
+{
+    (void)t;
+    bool show = s_region == SRP_REGION_LAB;
+    if (show && !s_banner) {
+        s_banner = lv_label_create(lv_layer_sys());
+        lv_label_set_text(s_banner, RADIO_LAB_BANNER);
+#if LV_FONT_MONTSERRAT_16
+        lv_obj_set_style_text_font(s_banner, &lv_font_montserrat_16, 0);
+#endif
+        lv_obj_set_style_text_color(s_banner, lv_color_white(), 0);
+        lv_obj_set_style_bg_color(s_banner, lv_color_hex(0xB3261E), 0);
+        lv_obj_set_style_bg_opa(s_banner, LV_OPA_90, 0);
+        lv_obj_set_style_radius(s_banner, 6, 0);
+        lv_obj_set_style_pad_hor(s_banner, 10, 0);
+        lv_obj_set_style_pad_ver(s_banner, 5, 0);
+        lv_obj_remove_flag(s_banner, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_align(s_banner, LV_ALIGN_TOP_MID, 0, 6);
+    } else if (!show && s_banner) {
+        lv_obj_delete(s_banner);
+        s_banner = NULL;
+    }
+}
+
+/* From the link task, without the link held. */
+static void banner_start(void)
+{
+    if (!s_banner_timer && gfx_ready()) {
+        gfx_lock();
+        lv_timer_create(banner_tick, 500, NULL);
+        gfx_unlock();
+        s_banner_timer = true;
+    }
+}
+
+uint8_t radio_region(void)
+{
+    return s_region;
+}
+
+const char *radio_region_banner(void)
+{
+    return s_region == SRP_REGION_LAB ? RADIO_LAB_BANNER : NULL;
+}
+
 /* --- connecting --- */
 static void go_rate(uint32_t baud, bool rtscts)
 {
@@ -263,12 +353,16 @@ static int connect(void)
         }
     }
     s_hello = h;
+    rc = apply_region(h.region);        /* every connect: the C5 keeps what the last app set */
+    if (rc < 0) {
+        return rc;
+    }
     s_fails = 0;
     s_restarted = false;
     s_up = true;
-    ESP_LOGI(TAG, "C5 radio service %s (protocol %u.%u) on %s, MAC %02x:%02x:%02x:%02x:%02x:%02x",
+    ESP_LOGI(TAG, "C5 radio service %s (protocol %u.%u) on %s, MAC %02x:%02x:%02x:%02x:%02x:%02x, region %s",
              h.fw_version, h.proto_major, h.proto_minor, on_usb() ? "USB" : "the UART", h.mac[0], h.mac[1],
-             h.mac[2], h.mac[3], h.mac[4], h.mac[5]);
+             h.mac[2], h.mac[3], h.mac[4], h.mac[5], srp_region_str(s_region));
     return SRP_OK;
 }
 
@@ -304,6 +398,8 @@ static void link_task(void *arg)
             srp_pump(s_cl, 20);
         }
         give_lock();
+        txlog_tick();
+        banner_start();
         if (s_want) {
             vTaskDelay(1);      /* a mutex is not handed over: let the waiting caller take it */
         } else {
@@ -538,6 +634,30 @@ static void cmd_radio(int argc, char **argv)
             return;
         }
         console_ok("radio mode: %s", srp_mode_str((uint8_t)mode));
+    } else if (strcmp(sub, "region") == 0) {
+        if (argc > 2) {
+            uint8_t want = strcmp(argv[2], "lab") == 0 ? SRP_REGION_LAB : strcmp(argv[2], "us_ca") == 0 ?
+                           SRP_REGION_US_CA : SRP_REGION_NONE;
+            if (want == SRP_REGION_NONE) {
+                console_err("radio region [us_ca | lab]");
+                return;
+            }
+            if (!s_up || !take_lock(pdMS_TO_TICKS(1000))) {
+                console_err("radio region: %s", srp_err_str(SRP_E_BUSY));
+                return;
+            }
+            s_region_want = want;       /* until the app restarts; the setting is radio_region */
+            int rc = apply_region(s_region);
+            give_lock();
+            if (rc != SRP_OK || s_region != want) {
+                console_err("radio region: %s%s%s; in force: %s", rc == SRP_OK ? "refused" : srp_err_str(rc),
+                            s_err[0] ? ": " : "", s_err, srp_region_str(s_region));
+                return;
+            }
+        }
+        console_ok("radio region: %s%s", srp_region_str(s_region), s_sold ? " (sold unit)" : "");
+    } else if (strcmp(sub, "txlog") == 0) {
+        txlog_print();
     } else if (strcmp(sub, "reboot") == 0) {
         int rc = radio_call(SRP_T_REBOOT, NULL, 0, NULL, 0, NULL, 500);
         if (rc != SRP_OK) {
@@ -546,7 +666,8 @@ static void cmd_radio(int argc, char **argv)
         }
         console_ok("radio reboot: the C5 is restarting");
     } else {
-        console_err("radio [ping [COUNT] [BYTES] | stat | rate BIT/S [rtscts] | mode NAME | reboot]");
+        console_err("radio [ping [COUNT] [BYTES] | stat | rate BIT/S [rtscts] | mode NAME | region [us_ca|lab] | "
+                    "txlog | reboot]");
     }
 }
 
@@ -570,8 +691,8 @@ static esp_err_t start_client(void)
         s_lock = NULL;
         goto no_mem;
     }
-    console_register("radio", "radio [ping [COUNT] [BYTES] | stat | rate BIT/S [rtscts] | mode NAME | reboot]: "
-                     "the C5 radio service", cmd_radio);
+    console_register("radio", "radio [ping [COUNT] [BYTES] | stat | rate BIT/S [rtscts] | mode NAME | "
+                     "region [us_ca|lab] | txlog | reboot]: the C5 radio service", cmd_radio);
     return ESP_OK;
 
 no_mem:
@@ -614,6 +735,7 @@ esp_err_t radio_init(const radio_cfg_t *cfg)
     }
     radio_cfg_t def = RADIO_CFG_DEFAULT();
     s_cfg = cfg ? *cfg : def;
+    region_from_settings();
     if (s_cfg.link == RADIO_LINK_USB) {
         return start_usb();
     }

@@ -4,8 +4,13 @@
 #include "sapp_console.h"
 #include "sapp_radio.h"
 #include "sapp_radio_cc1101.h"
+#include "radio_txlog.h"
 
 #define TIMEOUT_MS 500
+
+/* The settings in use after this app's last config, for the transmit log. */
+static srp_cc_cfg_t s_cfg;
+static bool s_have_cfg;
 
 bool radio_cc_present(void)
 {
@@ -30,8 +35,18 @@ int radio_cc_config(const srp_cc_cfg_t *cfg, srp_cc_cfg_t *actual)
     size_t n = 0;
     srp_cc_cfg_put(req, sizeof(req), cfg);
     int rc = radio_call(SRP_T_CC_CONFIG, req, sizeof(req), rsp, sizeof(rsp), &n, TIMEOUT_MS);
-    if (rc == SRP_OK && actual && !srp_cc_cfg_get(rsp, n, actual)) {
-        rc = SRP_E_REPLY;
+    srp_cc_cfg_t got;
+    bool ok = rc == SRP_OK && srp_cc_cfg_get(rsp, n, &got);
+    if (ok) {
+        s_cfg = got;
+        s_have_cfg = true;
+    }
+    if (rc == SRP_OK && actual) {
+        if (ok) {
+            *actual = got;
+        } else {
+            rc = SRP_E_REPLY;
+        }
     }
     return rc;
 }
@@ -71,7 +86,18 @@ int radio_cc_tx(const uint8_t *data, uint16_t len, uint16_t repeat, uint16_t gap
     if (n == 0) {
         return SRP_E_TOO_BIG;
     }
-    return radio_call(SRP_T_CC_TX, req, n, NULL, 0, NULL, TIMEOUT_MS);
+    int rc = radio_call(SRP_T_CC_TX, req, n, NULL, 0, NULL, TIMEOUT_MS);
+    if (rc == SRP_OK) {
+        uint32_t freq = s_have_cfg ? s_cfg.freq_hz : 0;
+        srp_cc_info_t i;
+        if (!s_have_cfg && radio_cc_info(&i) == SRP_OK) {
+            freq = i.freq_hz;           /* configured before this app started: the power is not known */
+        }
+        uint32_t packets = repeat ? repeat : 1;
+        txlog_note("cc1101", freq, s_have_cfg ? s_cfg.tx_dbm : TXLOG_DBM_UNKNOWN, radio_region(), packets,
+                   packets * len);
+    }
+    return rc;
 }
 
 int radio_cc_stop(void)
