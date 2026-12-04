@@ -282,6 +282,10 @@ on both versions, builds the C5 radio service for the ESP32-C5 on v6.1, and runs
 tests (`tests/host`) on each pull request. Locally: `cd test_apps/build_all && idf.py build`;
 `cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-dir build/host`.
 
+Releases: tag `vX.Y.Z` on `main` and add its notes as `docs/releases/vX.Y.Z.md`, with the title on
+the first line. The Release workflow publishes the GitHub release once both are on GitHub, in
+either order.
+
 ## License
 
 Dual-licensed: [PolyForm Noncommercial 1.0.0](LICENSE) for noncommercial use, and a commercial license
