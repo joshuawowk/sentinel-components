@@ -320,16 +320,33 @@ static void test_tx_rules(void)
     srp_nrf_cfg_t c = cfg_default();
     c.tx_dbm = -18;
 
-    /* US/Canada: 1 and 2 Mbit/s on channel 2 to 80; 250 kbit/s never */
-    const uint8_t rates[] = {SRP_NRF_1M, SRP_NRF_2M};
-    for (unsigned i = 0; i < 2; i++) {
-        c.rate = rates[i];
-        for (unsigned ch = 0; ch <= SRP_NRF_CH_MAX; ch++) {
-            c.channel = (uint8_t)ch;
-            bool ok = srp_nrf_tx_check(SRP_REGION_US_CA, &c) == NULL;
-            CHECK(ok == (ch >= 2 && ch <= 80));
-        }
+    /* US/Canada: 1 Mbit/s on channel 4 to 76, 2 Mbit/s on 6 to 70; 250 kbit/s never */
+    c.rate = SRP_NRF_1M;
+    for (unsigned ch = 0; ch <= SRP_NRF_CH_MAX; ch++) {
+        c.channel = (uint8_t)ch;
+        bool ok = srp_nrf_tx_check(SRP_REGION_US_CA, &c) == NULL;
+        CHECK(ok == (ch >= 4 && ch <= 76));
     }
+    c.rate = SRP_NRF_2M;
+    for (unsigned ch = 0; ch <= SRP_NRF_CH_MAX; ch++) {
+        c.channel = (uint8_t)ch;
+        bool ok = srp_nrf_tx_check(SRP_REGION_US_CA, &c) == NULL;
+        CHECK(ok == (ch >= 6 && ch <= 70));
+    }
+    /* the edges by name, and the reasons fit the C5's error text */
+    c.rate = SRP_NRF_1M;
+    c.channel = 3;
+    CHECK(srp_nrf_tx_check(SRP_REGION_US_CA, &c) != NULL && strlen(srp_nrf_tx_check(SRP_REGION_US_CA, &c)) <= 47);
+    c.channel = 77;
+    CHECK(srp_nrf_tx_check(SRP_REGION_US_CA, &c) != NULL);
+    c.channel = 76;
+    CHECK(srp_nrf_tx_check(SRP_REGION_US_CA, &c) == NULL);
+    c.rate = SRP_NRF_2M;
+    CHECK(srp_nrf_tx_check(SRP_REGION_US_CA, &c) != NULL && strlen(srp_nrf_tx_check(SRP_REGION_US_CA, &c)) <= 47);
+    c.channel = 70;
+    CHECK(srp_nrf_tx_check(SRP_REGION_US_CA, &c) == NULL);
+    c.channel = 5;
+    CHECK(srp_nrf_tx_check(SRP_REGION_US_CA, &c) != NULL);
     c.rate = SRP_NRF_250K;
     for (unsigned ch = 0; ch <= SRP_NRF_CH_MAX; ch++) {
         c.channel = (uint8_t)ch;
@@ -384,6 +401,31 @@ static void test_tx_rules(void)
     }
 }
 
+static void test_rx_rules(void)
+{
+    /* receiving without auto-acknowledge sends nothing: any usable configuration */
+    srp_nrf_cfg_t c = cfg_default();
+    c.flags &= (uint8_t)~SRP_NRF_F_AUTOACK;
+    c.channel = 110;
+    c.rate = SRP_NRF_250K;
+    c.tx_dbm = 0;
+    CHECK(srp_nrf_rx_check(SRP_REGION_US_CA, &c) == NULL);
+    CHECK(srp_nrf_rx_check(SRP_REGION_NONE, &c) == NULL);
+    /* with auto-acknowledge it answers on the same channel, rate and power: the transmit rules */
+    c.flags |= SRP_NRF_F_AUTOACK;
+    CHECK(srp_nrf_rx_check(SRP_REGION_US_CA, &c) != NULL);
+    CHECK(srp_nrf_rx_check(SRP_REGION_LAB, &c) == NULL);
+    c.channel = 40;
+    c.rate = SRP_NRF_1M;
+    CHECK(srp_nrf_rx_check(SRP_REGION_US_CA, &c) != NULL);     /* 0 dBm */
+    c.tx_dbm = -18;
+    CHECK(srp_nrf_rx_check(SRP_REGION_US_CA, &c) == NULL);
+    CHECK(srp_nrf_rx_check(SRP_REGION_NONE, &c) != NULL);
+    c.channel = 126;                                            /* unusable either way */
+    c.flags &= (uint8_t)~SRP_NRF_F_AUTOACK;
+    CHECK(srp_nrf_rx_check(SRP_REGION_LAB, &c) != NULL);
+}
+
 int main(void)
 {
     test_codecs();
@@ -391,5 +433,6 @@ int main(void)
     test_ranges();
     test_registers();
     test_tx_rules();
+    test_rx_rules();
     return DONE();
 }

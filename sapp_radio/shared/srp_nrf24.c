@@ -406,11 +406,23 @@ const char *srp_nrf_tx_check(uint8_t region, const srp_nrf_cfg_t *c)
     if (c->rate == SRP_NRF_250K) {
         return "US/Canada: no transmit at 250 kbit/s";
     }
-    if (c->channel < SRP_NRF_USCA_LO_CH || c->channel > SRP_NRF_USCA_HI_CH) {
-        return "US/Canada: transmit only on channels 2-80";
+    if (c->rate == SRP_NRF_2M) {
+        if (c->channel < SRP_NRF_USCA_2M_LO_CH || c->channel > SRP_NRF_USCA_2M_HI_CH) {
+            return "US/Canada: 2 Mbit/s only on channels 6-70";
+        }
+    } else if (c->channel < SRP_NRF_USCA_1M_LO_CH || c->channel > SRP_NRF_USCA_1M_HI_CH) {
+        return "US/Canada: 1 Mbit/s only on channels 4-76";
     }
     if (c->tx_dbm > SRP_NRF_USCA_MAX_DBM) {
         return "US/Canada: power is limited to -18 dBm";
     }
     return NULL;
+}
+
+const char *srp_nrf_rx_check(uint8_t region, const srp_nrf_cfg_t *c)
+{
+    if (c->flags & SRP_NRF_F_AUTOACK) {
+        return srp_nrf_tx_check(region, c);
+    }
+    return srp_nrf_cfg_check(c);
 }

@@ -158,11 +158,13 @@ not yet run on hardware, because no C5 is wired to a Tab5 yet.
   scan (how often the chip's RPD bit showed a carrier on each channel), packet receive on two
   pipes (3 to 5 byte addresses, CRC, fixed or dynamic length up to 32 bytes), a carrier watch on
   one channel for finding a signal, and transmit with or without auto-acknowledge, with retries
-  counted. Transmit follows the region: in US/Canada only 1 or 2 Mbit/s on channels 2 to 80
-  (2402 to 2480 MHz) at the chip's lowest setting (-18 dBm), which is still about +14 dBm out of
-  the module's PA (FCC 15.247 digital modulation, which needs a 6 dB bandwidth of at least
-  500 kHz, so not 250 kbit/s; the module has no FCC ID of its own); Licensed Laboratory lifts
-  these. Wiring on today's board: CSN GPIO3,
+  counted. Transmit follows the region: in US/Canada only 1 Mbit/s on channels 4 to 76 or
+  2 Mbit/s on channels 6 to 70, keeping the PA's spill out of the restricted band above
+  2483.5 MHz, at the chip's lowest setting (-18 dBm), which is still about +14 dBm out of the
+  module's PA (FCC 15.247 digital modulation, which needs a 6 dB bandwidth of at least 500 kHz,
+  so not 250 kbit/s; the module has no FCC ID of its own). Receiving with auto-acknowledge sends
+  acknowledgements, so it follows the same rules; the scan and the carrier watch never
+  acknowledge. Licensed Laboratory lifts these. Wiring on today's board: CSN GPIO3,
   CE GPIO4 (the CC1101's lines too, so one module at a time: the C5 skips the nRF24 probe when
   the CC1101 answered), IRQ not wired, so the C5 polls the chip. Console `nrf24`; PC bench
   `tools/srp.py nrf`. Not yet run on hardware.

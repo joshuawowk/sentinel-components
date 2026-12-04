@@ -206,6 +206,7 @@ static uint32_t now_ms(void)
 
 typedef struct {
     uint8_t type;                   /* SRP_T_NRF_*; 0 or SRP_T_NRF_STOP: idle */
+    srp_nrf_cfg_t cfg;              /* packets and transmit: the configuration the handler checked */
     union {
         srp_nrf_scan_t scan;
         srp_nrf_carrier_req_t carrier;
@@ -309,6 +310,7 @@ static void job_scan(const srp_nrf_scan_t *sc)
     srp_nrf_cfg_t c;
     srp_nrf_regs_t r;
     current_cfg(&c, &r, true);
+    r.en_aa = 0;                        /* listen only: never acknowledge a packet mid-sweep */
     begin(&r, true);
     uint8_t n = (uint8_t)(sc->last - sc->first + 1);
     uint32_t dwell = sc->dwell_us ? sc->dwell_us : 200;
@@ -342,11 +344,11 @@ out:
     finish();
 }
 
-static void job_packets(void)
+static void job_packets(const srp_nrf_cfg_t *checked)
 {
-    srp_nrf_cfg_t c;
+    srp_nrf_cfg_t c = *checked;         /* what h_packets checked, not a newer CONFIG */
     srp_nrf_regs_t r;
-    current_cfg(&c, &r, true);
+    srp_nrf_build(&c, true, &r);
     bool dyn = srp_nrf_dynamic(&c);
     begin(&r, true);
     while (!superseded()) {
@@ -395,6 +397,7 @@ static void job_carrier(const srp_nrf_carrier_req_t *rq)
     srp_nrf_regs_t r;
     current_cfg(&c, &r, true);
     r.rf_ch = rq->channel;
+    r.en_aa = 0;                        /* listen only: never acknowledge on the watched channel */
     begin(&r, true);
     int64_t every = (int64_t)rq->interval_ms * 1000;
     int64_t next = esp_timer_get_time();
@@ -425,11 +428,11 @@ static void job_carrier(const srp_nrf_carrier_req_t *rq)
     finish();
 }
 
-static void job_tx(const srp_nrf_tx_t *t)
+static void job_tx(const srp_nrf_tx_t *t, const srp_nrf_cfg_t *checked)
 {
-    srp_nrf_cfg_t c;
+    srp_nrf_cfg_t c = *checked;         /* what h_tx checked, not a newer CONFIG */
     srp_nrf_regs_t r;
-    current_cfg(&c, &r, false);
+    srp_nrf_build(&c, false, &r);
     bool noack = (t->flags & SRP_NRF_TXF_NOACK) != 0;
     bool want_ack = (c.flags & SRP_NRF_F_AUTOACK) && !noack;
     uint16_t times = t->repeat ? t->repeat : 1;
@@ -494,11 +497,11 @@ static void task(void *arg)
         s_running = j.type;
         switch (j.type) {
         case SRP_T_NRF_SCAN:    job_scan(&j.u.scan); break;
-        case SRP_T_NRF_PACKETS: job_packets(); break;
+        case SRP_T_NRF_PACKETS: job_packets(&j.cfg); break;
         case SRP_T_NRF_CARRIER: job_carrier(&j.u.carrier); break;
         case SRP_T_NRF_TX:
             j.u.tx.tx.data = j.u.tx.data;
-            job_tx(&j.u.tx.tx);
+            job_tx(&j.u.tx.tx, &j.cfg);
             break;
         default:
             finish();
@@ -577,13 +580,23 @@ static int h_scan(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, si
 
 static int h_packets(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
 {
-    (void)s;
     (void)rsp;
     (void)cap;
     if (req->len < 1) {
         return SRP_ERR_BAD_PAYLOAD;
     }
     job_t j = {.type = req->payload[0] ? SRP_T_NRF_PACKETS : SRP_T_NRF_STOP};
+    if (j.type == SRP_T_NRF_PACKETS) {
+        portENTER_CRITICAL(&s_cfg_mux);
+        j.cfg = s_cfg;
+        portEXIT_CRITICAL(&s_cfg_mux);
+        /* auto-acknowledge answers each packet: the transmit rules apply */
+        const char *no = srp_nrf_rx_check(s->region, &j.cfg);
+        if (no) {
+            svc_err_text(s, no);
+            return SRP_ERR_DENIED;
+        }
+    }
     post(&j);
     *rsp_len = 0;
     return SRP_OK;
@@ -621,11 +634,10 @@ static int h_tx(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size
         svc_err_text(s, why);
         return SRP_ERR_BAD_PAYLOAD;
     }
-    srp_nrf_cfg_t c;
     portENTER_CRITICAL(&s_cfg_mux);
-    c = s_cfg;
+    j.cfg = s_cfg;
     portEXIT_CRITICAL(&s_cfg_mux);
-    const char *no = srp_nrf_tx_check(s->region, &c);
+    const char *no = srp_nrf_tx_check(s->region, &j.cfg);
     if (no) {
         svc_err_text(s, no);
         return SRP_ERR_DENIED;

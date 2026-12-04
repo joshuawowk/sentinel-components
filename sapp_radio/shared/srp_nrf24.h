@@ -228,21 +228,37 @@ const char *srp_nrf_build(const srp_nrf_cfg_t *c, bool rx, srp_nrf_regs_t *out);
 
 /* --- Transmit rules ---
  *
- * US/Canada (FCC Part 15.247 digital modulation, ISED RSS-247): 1 or 2 Mbit/s on channel 2 to 80
- * (2402 to 2480 MHz, the span Bluetooth LE uses, which keeps 3.5 MHz from the restricted band
- * above 2483.5 MHz), at the chip's lowest setting (-18 dBm). That is still about +14 dBm out of
- * the E01's PA, well under 15.247's 1 W but far over 15.249's 50 mV/m at 3 m (about -1.2 dBm
- * EIRP), so the signal must count as digital modulation: 15.247 asks for a 6 dB bandwidth of at
- * least 500 kHz, which 1 and 2 Mbit/s GFSK give and 250 kbit/s may not, so 250 kbit/s does not
- * transmit. The module has no FCC ID of its own. There is no timing rule. A bench measurement
- * (band edge, 6 dB bandwidth) can widen this later. Licensed Laboratory: any channel 0 to 125,
- * any rate, any power. Any other region: refused. The Radio region task may tighten these. */
-#define SRP_NRF_USCA_LO_CH      2u
-#define SRP_NRF_USCA_HI_CH      80u
+ * US/Canada (FCC Part 15.247 digital modulation, ISED RSS-247): 1 Mbit/s on channel 4 to 76 or
+ * 2 Mbit/s on channel 6 to 70, at the chip's lowest setting (-18 dBm); 250 kbit/s does not
+ * transmit. Licensed Laboratory: any channel 0 to 125, any rate, any power. Any other region:
+ * refused. There is no timing rule. The Radio region task may tighten these.
+ *
+ * Power: -18 dBm is still about +14 dBm out of the E01's PA. That is well under 15.247's 1 W but
+ * far over 15.249's 50 mV/m at 3 m (about -1.2 dBm EIRP), so the signal must count as digital
+ * modulation, which needs a 6 dB bandwidth of at least 500 kHz: 1 and 2 Mbit/s GFSK give that,
+ * 250 kbit/s may not.
+ *
+ * Channels: 2483.5 to 2500 MHz is a restricted band (15.205/15.209: 54 dBuV/m average at 3 m,
+ * about -41 dBm EIRP), so emissions there must be about 55 dB under a +14 dBm carrier. The chip's
+ * own adjacent-channel figures are -20 dBc at 2 MHz and -40 dBc at 4 MHz for 1 Mbit/s (4 and
+ * 8 MHz at 2 Mbit/s), before the PA adds regrowth; reaching -55 dBc takes about 5.5 MHz at
+ * 1 Mbit/s and 11 MHz at 2 Mbit/s, which gives channel 76 (2476 MHz, 7.5 MHz from the edge) and
+ * channel 70 (2470 MHz, 13.5 MHz). At the bottom, 15.247(d) wants emissions below 2400 MHz 20 dB
+ * under the in-band level, which channel 2 at 1 Mbit/s just meets with no margin: channel 4 at
+ * 1 Mbit/s and 6 at 2 Mbit/s keep two of the chip's adjacent-channel steps. A bench band-edge
+ * measurement can widen these. The module has no FCC ID of its own. */
+#define SRP_NRF_USCA_1M_LO_CH   4u
+#define SRP_NRF_USCA_1M_HI_CH   76u
+#define SRP_NRF_USCA_2M_LO_CH   6u
+#define SRP_NRF_USCA_2M_HI_CH   70u
 #define SRP_NRF_USCA_MAX_DBM    (-18)
 
 /* Can this configuration transmit in this region? NULL when it may, else the reason. */
 const char *srp_nrf_tx_check(uint8_t region, const srp_nrf_cfg_t *c);
+/* Can this configuration receive in this region? Receiving with SRP_NRF_F_AUTOACK sends
+ * acknowledgements, so it must pass the transmit rules; without it, only the configuration check
+ * applies. NULL when it may, else the reason. */
+const char *srp_nrf_rx_check(uint8_t region, const srp_nrf_cfg_t *c);
 
 #ifdef __cplusplus
 }
