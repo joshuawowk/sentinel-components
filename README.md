@@ -368,9 +368,11 @@ reading and motion detection.
   from a task on the other core the stream failed to start (`dw-gdma: alloc interrupt failed`).
 - With `CONFIG_LCD_DSI_ISR_CACHE_SAFE` (or its old name `CONFIG_LCD_DSI_ISR_IRAM_SAFE`), which
   makes the DW-GDMA interrupt cache-safe, `tab5_camera`'s Kconfig turns on
-  `CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE`. Without it the CSI controller's DMA callback context
-  could land in PSRAM in an app short of internal RAM, and the stream did not start
-  (`user context not in internal RAM`). An existing `sdkconfig` keeps its old value: delete it.
+  `CONFIG_CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE` (ESP-IDF 6). Without it the CSI controller's DMA
+  callback context could land in PSRAM in an app short of internal RAM, and the stream did not
+  start (`user context not in internal RAM`). An existing `sdkconfig` keeps its old value: delete
+  it. ESP-IDF 5.4.1's CSI driver does not compile with its ISR IRAM-safe option, so there an app
+  with the display option may hit that error.
 
 ## Barcode and QR reading
 
