@@ -77,6 +77,19 @@ static bool on_usb(void)
     return s_cfg.link == RADIO_LINK_USB;
 }
 
+/* The C5's own USB-Serial-JTAG (303a:1001) has no line rate. A USB-UART bridge in front of the
+ * C5's UART0 (the Waveshare kit's CH343, say) does: there the link changes rate as on the UART,
+ * the bridge's line coding following the C5's. */
+static bool usb_is_jtag(void)
+{
+    return s_cfg.usb_vid == 0x303a && s_cfg.usb_pid == 0x1001;
+}
+
+static bool has_rate(void)
+{
+    return !on_usb() || !usb_is_jtag();
+}
+
 /* --- USB: the C5's USB-Serial-JTAG through sapp_usbserial --- */
 static StreamBufferHandle_t s_usb_rx;   /* written by the USB driver's task, read under s_lock */
 static volatile bool s_usb_open;
@@ -133,6 +146,11 @@ static bool usb_ready(void)
         }
         s_usb_port = ports[i];
         s_usb_open = true;
+        if (s_cl && has_rate()) {
+            /* The bridge starts at the boot rate; the C5 may still be at the last one (connect() looks). */
+            s_cl->baud = SRP_BOOT_BAUD;
+            s_cl->rtscts = false;
+        }
         ESP_LOGI(TAG, "C5 USB port open: %s (%s)", ports[i].id, ports[i].name);
         return true;
     }
@@ -202,7 +220,15 @@ static int io_set_baud(void *ctx, uint32_t baud, bool rtscts)
 {
     (void)ctx;
     if (on_usb()) {
-        return 0;               /* no rate on USB: connect() and `radio rate` never ask */
+        if (usb_is_jtag()) {
+            return 0;           /* no rate on the C5's own USB: connect() and `radio rate` never ask */
+        }
+        /* A bridge: its line coding follows the C5's UART (no RTS/CTS on these). */
+        if (!usb_ready() || usbser_set_baud(baud) != ESP_OK) {
+            return -1;
+        }
+        xStreamBufferReset(s_usb_rx);
+        return 0;
     }
     uart_port_t port = s_cfg.uart_port;
     uart_wait_tx_done(port, pdMS_TO_TICKS(200));
@@ -334,7 +360,7 @@ static int connect(void)
     int rc = srp_hello(s_cl, &h, on_usb() ? 300 : 150);
     /* where the C5 waits after a start or a quiet spell, then where the last app may have left it */
     const uint32_t rates[] = {SRP_BOOT_BAUD, s_cfg.baud};
-    for (size_t i = 0; i < 2 && rc != SRP_OK && !on_usb(); i++) {
+    for (size_t i = 0; i < 2 && rc != SRP_OK && has_rate(); i++) {
         if (rates[i] == s_cl->baud && i > 0) {
             continue;
         }
@@ -350,7 +376,7 @@ static int connect(void)
         return SRP_E_REPLY;
     }
     uint32_t want = s_cfg.baud < h.max_baud ? s_cfg.baud : h.max_baud;
-    if (!on_usb() && want != s_cl->baud) {
+    if (has_rate() && want != s_cl->baud) {
         rc = srp_set_baud(s_cl, want, flow_wired());
         if (rc != SRP_OK) {
             ESP_LOGW(TAG, "%u bit/s failed (%s); staying at %u bit/s", (unsigned)want, srp_err_str(rc),
@@ -369,9 +395,10 @@ static int connect(void)
     s_restarted = false;
     s_link_gen++;
     s_up = true;
-    ESP_LOGI(TAG, "C5 radio service %s (protocol %u.%u) on %s, MAC %02x:%02x:%02x:%02x:%02x:%02x, region %s",
-             h.fw_version, h.proto_major, h.proto_minor, on_usb() ? "USB" : "the UART", h.mac[0], h.mac[1],
-             h.mac[2], h.mac[3], h.mac[4], h.mac[5], srp_region_str(s_region));
+    ESP_LOGI(TAG, "C5 radio service %s (protocol %u.%u) on %s, %u bit/s, MAC %02x:%02x:%02x:%02x:%02x:%02x, "
+             "region %s", h.fw_version, h.proto_major, h.proto_minor,
+             !on_usb() ? "the UART" : usb_is_jtag() ? "USB" : "a USB-UART bridge", (unsigned)radio_baud(), h.mac[0],
+             h.mac[1], h.mac[2], h.mac[3], h.mac[4], h.mac[5], srp_region_str(s_region));
     return SRP_OK;
 }
 
@@ -396,7 +423,7 @@ static void link_task(void *arg)
             } else {
                 srp_pump(s_cl, 20);
             }
-        } else if (!on_usb() && s_cl->baud != SRP_BOOT_BAUD && now - s_last_tx >= SRP_KEEPALIVE_MS) {
+        } else if (has_rate() && s_cl->baud != SRP_BOOT_BAUD && now - s_last_tx >= SRP_KEEPALIVE_MS) {
             if (srp_ping(s_cl, NULL, 0, 300) == SRP_OK) {
                 s_fails = 0;
             } else if (++s_fails >= FAILS_TO_DROP) {
@@ -435,7 +462,7 @@ bool radio_info(srp_hello_t *out)
 
 uint32_t radio_baud(void)
 {
-    return s_cl && !on_usb() ? s_cl->baud : 0;
+    return s_cl && has_rate() ? s_cl->baud : 0;
 }
 
 void radio_on_event(radio_event_cb_t cb, void *ctx)
@@ -609,8 +636,8 @@ static void cmd_radio(int argc, char **argv)
     } else if (strcmp(sub, "rate") == 0 && argc > 2) {
         uint32_t baud = (uint32_t)strtoul(argv[2], NULL, 10);
         bool rtscts = argc > 3 && strcmp(argv[3], "rtscts") == 0;
-        if (on_usb()) {
-            console_err("radio rate: the USB link has no rate");
+        if (!has_rate()) {
+            console_err("radio rate: the C5's own USB has no rate");
             return;
         }
         if (baud < SRP_BOOT_BAUD) {
@@ -724,7 +751,10 @@ static esp_err_t start_usb(void)
         s_cfg.usb_vid = 0x303a;
         s_cfg.usb_pid = 0x1001;
     }
-    s_cfg.baud = SRP_BOOT_BAUD;
+    /* The C5's own USB has no rate; a USB-UART bridge moves to s_cfg.baud like the UART. */
+    if (usb_is_jtag() || s_cfg.baud < SRP_BOOT_BAUD) {
+        s_cfg.baud = SRP_BOOT_BAUD;
+    }
     s_cfg.rts_gpio = s_cfg.cts_gpio = -1;
     esp_err_t err = usbser_start();
     if (err != ESP_OK) {
