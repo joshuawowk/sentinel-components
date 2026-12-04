@@ -29,6 +29,7 @@ static const char *TAG = "display";
 
 static board_panel_t s_kind;
 static esp_lcd_panel_handle_t s_panel;
+static int s_dma_core = -1;          /* board_display_dma_core() */
 static esp_lcd_panel_io_handle_t s_dbi;
 static uint16_t *s_fbs[BOARD_FB_COUNT];
 static int s_front;                     /* last buffer handed to the panel */
@@ -45,6 +46,7 @@ board_panel_t board_panel(void) { return s_kind; }
 uint16_t *board_framebuffer(void) { return s_fbs[s_front]; }
 uint16_t *board_framebuffer_back(void) { return s_fbs[s_back]; }
 int board_framebuffer_back_index(void) { return s_back; }
+int board_display_dma_core(void) { return s_dma_core; }
 
 const char *board_panel_name(void)
 {
@@ -266,6 +268,8 @@ esp_err_t board_display_init(void)
         dpi.dpi_clock_freq_mhz = real_mhz;                         /* request the exact 80 MHz divider */
     }
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_dpi(bus, &dpi, &s_panel), TAG, "dpi panel");
+    /* The panel's DW-GDMA channel has just allocated the DW-GDMA interrupt, on this core. */
+    s_dma_core = xPortGetCoreID();
 #if ESP_IDF_VERSION_MAJOR >= 6
     ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_enable_dma2d(s_panel), TAG, "dpi dma2d");
 #endif

@@ -63,6 +63,13 @@ uint16_t board_battery_die_id(void);
 
 /* ---- display ---- */
 esp_err_t board_display_init(void);
+/*
+ * The core the display's DMA interrupt is on: the core that ran board_display_init(), or -1
+ * before it. ESP-IDF gives all DW-GDMA channels one interrupt and allocates a channel's only on
+ * that interrupt's core, so another DW-GDMA user (the camera's CSI, tab5_camera) has to set up
+ * its channel from a task on this core.
+ */
+int board_display_dma_core(void);
 board_panel_t board_panel(void);
 const char *board_panel_name(void);
 /*

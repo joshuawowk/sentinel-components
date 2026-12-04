@@ -327,11 +327,10 @@ reading and motion detection.
   `test_apps/build_all/sdkconfig.defaults`.
 - The CSI PHY shares LDO channel 3 (2.5 V) with the display; the camera takes it too, so it also
   works with the display off.
-- `camera_open()` and `camera_close()` do their work on a short task pinned to core 1. The CSI,
-  ISP and DMA interrupts are allocated on the core of the task that starts the stream, and core 0
-  (display, touch, USB, Wi-Fi, the audio codecs) can run out of interrupt lines: from an unpinned
-  task the stream then failed to start once `tab5_audio` was up (`dw-gdma: alloc interrupt
-  failed`).
+- `camera_open()` and `camera_close()` do their work on a short task pinned to the core of the
+  display's DMA interrupt (`board_display_dma_core()`, core 0 without a display). ESP-IDF gives
+  all DW-GDMA channels one interrupt and adds a channel to it only from that interrupt's core:
+  from a task on the other core the stream failed to start (`dw-gdma: alloc interrupt failed`).
 
 ## Barcode and QR reading
 

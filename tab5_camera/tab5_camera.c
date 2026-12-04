@@ -31,12 +31,12 @@ static const char *TAG = "camera";
 #define CAM_NBUF        3
 #define CAM_SCCB_ADDR   0x36        /* SC202CS */
 #define CAM_ANSWER_US   1000000     /* how long the sensor may take to answer after its reset */
-/* The CSI, ISP and DMA interrupts are allocated by the task that starts the stream, on that task's
- * core, and are serviced there. From an app or console task with no core affinity they would land
- * on whichever core it last ran on; core 0, which also holds the display, touch, USB, Wi-Fi and
- * audio interrupts, then runs out of lines ("dw-gdma: alloc interrupt failed" at STREAMON). So
- * opening and closing run on a short task pinned to core 1, the capture task's core. */
-#define CAM_CORE        1
+/* The CSI's DMA channel (DW-GDMA) gets its interrupt by joining the one all DW-GDMA channels
+ * share, which the display's DMA allocated first, and ESP-IDF allows that only from a task on
+ * that interrupt's core (otherwise "dw-gdma: alloc interrupt failed" and STREAMON fails). From
+ * a task with no core affinity the stream started or failed depending on the core it last ran
+ * on. So opening and closing run on a short task pinned to that core:
+ * board_display_dma_core(), or core 0 when no display was started. */
 #define CAM_JOB_STACK   8192        /* esp_video_init(): sensor probe, ISP bring-up, logging */
 
 static int s_fd = -1;
@@ -353,6 +353,12 @@ static void cam_job(void *arg)
     vTaskDelete(NULL);
 }
 
+static int cam_core(void)
+{
+    int core = board_display_dma_core();
+    return core >= 0 ? core : 0;
+}
+
 static esp_err_t on_cam_core(cam_job_t *j)
 {
     j->done = xSemaphoreCreateBinary();
@@ -360,7 +366,7 @@ static esp_err_t on_cam_core(cam_job_t *j)
         return ESP_ERR_NO_MEM;
     }
     UBaseType_t prio = uxTaskPriorityGet(NULL);
-    if (xTaskCreatePinnedToCore(cam_job, "cam_job", CAM_JOB_STACK, j, prio ? prio : 1, NULL, CAM_CORE) != pdPASS) {
+    if (xTaskCreatePinnedToCore(cam_job, "cam_job", CAM_JOB_STACK, j, prio ? prio : 1, NULL, cam_core()) != pdPASS) {
         vSemaphoreDelete(j->done);
         return ESP_ERR_NO_MEM;
     }
