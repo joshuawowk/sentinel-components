@@ -20,6 +20,11 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_espflash/` | Flashing ESP chips on USB-A: detect, write with MD5 check, erase, back up, from images on the SD card |
 | `sapp_radio/` | The link to the C5 radio service, Sentinel's own firmware on the ESP32-C5 |
 | `sapp_rfdec/` | Decoders for 433/315 MHz on-off-keyed remotes (EV1527, PT2262, HT12E) and Oregon Scientific sensors, from the CC1101 module's pulse captures |
+| `tab5_audio/` | Speaker, headphone jack and the two microphones (ES8388 + ES7210 on one I2S port) |
+| `tab5_camera/` | The built-in camera (SC202CS on MIPI-CSI through esp_video): newest-frame capture, grey pictures |
+| `sapp_scan/` | Barcode and QR code reading (zxing-cpp's readers, Apache-2.0) behind a C API |
+| `sapp_usbkbd/` | USB keyboards and barcode scanners on USB-A, as lines of text (scanner lines told from typing) |
+| `tab5_imu/` | The BMI270 motion sensor: acceleration, rotation, temperature (Bosch's Sensor API, BSD-3-Clause) |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
 
@@ -325,6 +330,83 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
 - The rules (image kinds, `flasher_args.json`, reset sequences per adapter, baud steps, progress,
   MD5, deflate) are plain C with host tests in `tests/host/espflash`.
 - The launcher's companion-radio firmware manager and the field probes are meant to share it.
+
+## Audio
+
+`tab5_audio` runs the Tab5's ES8388 codec (speaker and 3.5 mm jack) and ES7210 microphone ADC on
+I2S port 1 in full duplex, through Espressif's esp_codec_dev (Apache-2.0, from the registry):
+`audio_init(48000)`, then `audio_write()` with interleaved stereo frames and `audio_read()` with
+four-channel frames (left microphone, echo reference, right microphone, headset microphone).
+Reads and writes go to the I2S channels directly, with timeouts, and never wait for each other.
+
+- It starts muted with the speaker amplifier off: an app sets `audio_set_volume()` and
+  `audio_speaker(true)` itself. `audio_speaker(false)` leaves sound on the headphone jack only.
+- `audio_headphones()` reads the jack's detect line (IO expander E1.P7); `audio_hp_detect_raw()`
+  gives the level as read.
+- I2S DMA keeps running through the CPU-only reset of `esp_restart()` on the P4, and the ES8388
+  keeps its registers: `audio_init()` registers `audio_stop()` as a shutdown handler.
+- `test_apps/av_probe` is the device test (`test_av.sh`): an acoustic loopback from the speaker
+  into the microphones, volume, mute, speaker off and a rate change.
+
+## Camera
+
+`tab5_camera` streams the Tab5's SC202CS (sold as SC2356, on the screen side) at 1280 x 720 and
+30 fps through Espressif's esp_video (V4L2 on MIPI-CSI, with the ISP's auto exposure and white
+balance), as RGB565, UYVY (the ISP's own YUV 4:2:2) or RGB888. `camera_open()` resets the sensor (E1.P6), waits until it
+answers on the system I2C bus (0x36) and starts esp_video; the sensor module has its own clock. A capture task keeps the newest frame: `camera_get()` hands it out until
+`camera_put()`, and older frames are given back to the driver unseen (`skipped` in
+`camera_status()`). `camera_to_grey()` makes a grey picture, optionally scaled down, for code
+reading and motion detection.
+
+- An app adds the `CONFIG_CAMERA_SC202CS*` and `CONFIG_ESP_VIDEO_*` lines of
+  `test_apps/build_all/sdkconfig.defaults`.
+- The CSI PHY shares LDO channel 3 (2.5 V) with the display; the camera takes it too, so it also
+  works with the display off.
+- `camera_open()` and `camera_close()` do their work on a short task pinned to the core of the
+  display's DMA interrupt (`board_display_dma_core()`, core 0 without a display). ESP-IDF gives
+  all DW-GDMA channels one interrupt and adds a channel to it only from that interrupt's core:
+  from a task on the other core the stream failed to start (`dw-gdma: alloc interrupt failed`).
+
+## Barcode and QR reading
+
+`sapp_scan` reads QR codes (and Micro QR, rMQR), Data Matrix, PDF417, Aztec and the 1D codes
+(Code 128/39/93, EAN/UPC, ITF, Codabar, DataBar) with zxing-cpp 3.2.1's readers, vendored in
+`sapp_scan/zxing-cpp` (Apache-2.0; `PROVENANCE.md` lists the few changes for ESP-IDF).
+`scan_grey()` takes a grey picture, `scan_yuyv()` a YUYV frame's luma in place (a UYVY frame from
+`address + 1`); each result has
+the format's name, the text and the corners.
+
+- zxing-cpp's decoders use C++ exceptions: an app sets `CONFIG_COMPILER_CXX_EXCEPTIONS=y`.
+- The library builds as C++20 even where ESP-IDF 6.1 compiles C++ as C++26.
+- Host tests (`tests/host/scan`) draw QR, Code 128 and EAN-13 codes from module patterns
+  (`scan_vectors.py`) and read them back; `test_apps/av_probe` times a read on the P4 and reads
+  camera frames.
+
+## USB barcode scanners and keyboards
+
+`sapp_usbkbd` opens keyboards on the USB-A port (up to two, through a hub) with Espressif's USB
+host HID driver (esp-usb, Apache-2.0) and turns their key reports into lines of text: a barcode
+scanner in its usual keyboard mode types a code and Enter, and `usbkbd_get_line()` hands it out
+with `fast` set when every key came within `usbkbd_set_max_gap_ms()` (default 30 ms) of the last,
+so an app can tell a scan from a person typing. Boot-protocol and report-protocol keyboards work
+(the report descriptor is checked for a keyboard collection); US layout, keypad included;
+Backspace edits a line and Esc drops it. `usbkbd_set_key_cb()` gives every key as it goes down
+and up. `usbkbd_inject()` types a line as if a scanner had (console commands, device tests).
+
+- The USB host library is shared with `sapp_usbserial` and the app: whichever starts first
+  installs it and runs its event loop.
+- Host tests (`tests/host/test_kbdrep.c`) cover report parsing, phantom and rollover reports,
+  Caps Lock, the US layout, descriptor checks and the line and speed rules.
+
+## Motion sensor
+
+`tab5_imu` runs the Tab5's Bosch BMI270 at 0x68 on the system I2C bus through Bosch's BMI270
+Sensor API (vendored in `tab5_imu/bosch`, BSD-3-Clause, `PROVENANCE.md`). `imu_init()` loads the
+sensor's configuration (8 KB over I2C) and starts the accelerometer (+/-4 g) and gyroscope
+(+/-1000 deg/s) at 100 Hz; `imu_read()` gives both in g and deg/s with the sensor's temperature;
+`imu_sleep()` stops them. For tilt, tamper and "has it moved" checks.
+
+## Building and testing
 
 History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
 the apps release with today) and **v6.1** (where every repo is moving; see the launcher's

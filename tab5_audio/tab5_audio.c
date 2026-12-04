@@ -1,0 +1,308 @@
+/*
+ * Tab5 audio, after M5Stack's BSP (M5Tab5-UserDemo, m5stack_tab5.c, MIT): I2S port 1 as master
+ * in full duplex on MCLK 30, BCLK 27, WS 29, DOUT 26 (to the ES8388), DIN 28 (from the ES7210);
+ * output in standard (Philips) stereo, input in TDM with four slots. esp_codec_dev configures
+ * both codecs over I2C and sets the I2S clocks when a direction is opened; samples are read and
+ * written on the I2S channels directly, so that callers get their timeouts.
+ */
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "driver/i2s_std.h"
+#include "driver/i2s_tdm.h"
+#include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
+#include "board.h"
+#include "tab5_audio.h"
+
+static const char *TAG = "audio";
+
+#define AUD_I2S_PORT    I2S_NUM_1
+#define AUD_MCLK        30
+#define AUD_BCLK        27
+#define AUD_WS          29
+#define AUD_DOUT        26
+#define AUD_DIN         28
+
+static i2s_chan_handle_t s_tx, s_rx;
+static const audio_codec_data_if_t *s_data_if;
+static esp_codec_dev_handle_t s_out, s_in;
+/* One lock per direction, so that a write waiting for room in the DMA queue never holds up the
+ * capture side; a rate change takes both. */
+static SemaphoreHandle_t s_tx_lock, s_rx_lock;
+static uint32_t s_rate;
+static int s_volume;
+static float s_gain = 24.0f;
+static bool s_speaker, s_ready, s_open, s_handler;
+
+static const i2s_std_gpio_config_t *std_gpio(void)
+{
+    static const i2s_std_gpio_config_t g = {
+        .mclk = AUD_MCLK, .bclk = AUD_BCLK, .ws = AUD_WS, .dout = AUD_DOUT, .din = AUD_DIN,
+    };
+    return &g;
+}
+
+static esp_err_t i2s_start(uint32_t rate)
+{
+    i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(AUD_I2S_PORT, I2S_ROLE_MASTER);
+    cc.auto_clear = true;       /* an underrun plays silence, not the last buffer again */
+    cc.dma_desc_num = 6;
+    cc.dma_frame_num = 480;
+    ESP_RETURN_ON_ERROR(i2s_new_channel(&cc, &s_tx, &s_rx), TAG, "i2s channels");
+
+    i2s_std_config_t sc = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(rate),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = *std_gpio(),
+    };
+    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx, &sc), TAG, "i2s tx");
+
+    i2s_tdm_config_t tc = {
+        .clk_cfg = {
+            .sample_rate_hz = rate,
+            .clk_src = I2S_CLK_SRC_DEFAULT,
+            .mclk_multiple = I2S_MCLK_MULTIPLE_256,
+            .bclk_div = 8,
+        },
+        .slot_cfg = {
+            .data_bit_width = I2S_DATA_BIT_WIDTH_16BIT,
+            .slot_bit_width = I2S_SLOT_BIT_WIDTH_AUTO,
+            .slot_mode = I2S_SLOT_MODE_STEREO,
+            .slot_mask = I2S_TDM_SLOT0 | I2S_TDM_SLOT1 | I2S_TDM_SLOT2 | I2S_TDM_SLOT3,
+            .ws_width = I2S_TDM_AUTO_WS_WIDTH,
+            .ws_pol = false,
+            .bit_shift = true,
+            .left_align = false,
+            .big_endian = false,
+            .bit_order_lsb = false,
+            .skip_mask = false,
+            .total_slot = I2S_TDM_AUTO_SLOT_NUM,
+        },
+        .gpio_cfg = {
+            .mclk = AUD_MCLK, .bclk = AUD_BCLK, .ws = AUD_WS, .dout = AUD_DOUT, .din = AUD_DIN,
+        },
+    };
+    ESP_RETURN_ON_ERROR(i2s_channel_init_tdm_mode(s_rx, &tc), TAG, "i2s rx");
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "tx enable");
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_rx), TAG, "rx enable");
+    return ESP_OK;
+}
+
+static esp_err_t codecs_new(void)
+{
+    audio_codec_i2s_cfg_t ic = {.port = AUD_I2S_PORT, .rx_handle = s_rx, .tx_handle = s_tx};
+    s_data_if = audio_codec_new_i2s_data(&ic);
+    ESP_RETURN_ON_FALSE(s_data_if, ESP_FAIL, TAG, "i2s data interface");
+
+    audio_codec_i2c_cfg_t out_i2c = {.port = 0, .addr = ES8388_CODEC_DEFAULT_ADDR, .bus_handle = board_i2c()};
+    const audio_codec_ctrl_if_t *out_ctrl = audio_codec_new_i2c_ctrl(&out_i2c);
+    ESP_RETURN_ON_FALSE(out_ctrl, ESP_FAIL, TAG, "ES8388 control");
+    es8388_codec_cfg_t ec = {
+        .ctrl_if = out_ctrl,
+        .gpio_if = audio_codec_new_gpio(),
+        .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
+        .master_mode = false,
+        .pa_pin = -1,                   /* the amplifier is E1.P1, switched by audio_speaker() */
+        .hw_gain = {.pa_voltage = 5.0, .codec_dac_voltage = 3.3},
+    };
+    const audio_codec_if_t *es8388 = es8388_codec_new(&ec);
+    ESP_RETURN_ON_FALSE(es8388, ESP_ERR_NOT_FOUND, TAG, "ES8388 did not answer");
+    esp_codec_dev_cfg_t oc = {.dev_type = ESP_CODEC_DEV_TYPE_OUT, .codec_if = es8388, .data_if = s_data_if};
+    s_out = esp_codec_dev_new(&oc);
+    ESP_RETURN_ON_FALSE(s_out, ESP_FAIL, TAG, "output device");
+
+    audio_codec_i2c_cfg_t in_i2c = {.port = 0, .addr = ES7210_CODEC_DEFAULT_ADDR, .bus_handle = board_i2c()};
+    const audio_codec_ctrl_if_t *in_ctrl = audio_codec_new_i2c_ctrl(&in_i2c);
+    ESP_RETURN_ON_FALSE(in_ctrl, ESP_FAIL, TAG, "ES7210 control");
+    es7210_codec_cfg_t mc = {
+        .ctrl_if = in_ctrl,
+        .mic_selected = ES7210_SEL_MIC1 | ES7210_SEL_MIC2 | ES7210_SEL_MIC3 | ES7210_SEL_MIC4,
+    };
+    const audio_codec_if_t *es7210 = es7210_codec_new(&mc);
+    ESP_RETURN_ON_FALSE(es7210, ESP_ERR_NOT_FOUND, TAG, "ES7210 did not answer");
+    esp_codec_dev_cfg_t icfg = {.dev_type = ESP_CODEC_DEV_TYPE_IN, .codec_if = es7210, .data_if = s_data_if};
+    s_in = esp_codec_dev_new(&icfg);
+    ESP_RETURN_ON_FALSE(s_in, ESP_FAIL, TAG, "input device");
+    return ESP_OK;
+}
+
+/* Open both directions at `rate`: input (4 channels) first, as M5Stack's BSP does. */
+static esp_err_t codecs_open(uint32_t rate)
+{
+    esp_codec_dev_sample_info_t in = {.bits_per_sample = 16, .channel = AUDIO_IN_CHANNELS, .sample_rate = rate};
+    esp_codec_dev_sample_info_t out = {.bits_per_sample = 16, .channel = 2, .sample_rate = rate};
+    if (esp_codec_dev_open(s_in, &in) != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "open input at %u Hz failed", (unsigned)rate);
+        return ESP_FAIL;
+    }
+    if (esp_codec_dev_open(s_out, &out) != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "open output at %u Hz failed", (unsigned)rate);
+        esp_codec_dev_close(s_in);
+        return ESP_FAIL;
+    }
+    /* The ES8388 keeps its registers across a software reset: start muted, so that nothing
+     * left playing by the last image pops out before the app chooses a volume. */
+    esp_codec_dev_set_out_mute(s_out, s_volume == 0);
+    if (s_volume > 0) {
+        esp_codec_dev_set_out_vol(s_out, s_volume);
+    }
+    esp_codec_dev_set_in_gain(s_in, s_gain);
+    s_open = true;
+    return ESP_OK;
+}
+
+static void codecs_close(void)
+{
+    if (s_open) {
+        esp_codec_dev_set_out_mute(s_out, true);
+        esp_codec_dev_close(s_out);
+        esp_codec_dev_close(s_in);
+        s_open = false;
+    }
+}
+
+esp_err_t audio_init(uint32_t sample_rate)
+{
+    if (s_ready) {
+        return sample_rate == s_rate ? ESP_OK : audio_set_rate(sample_rate);
+    }
+    ESP_RETURN_ON_FALSE(sample_rate >= 8000 && sample_rate <= 48000, ESP_ERR_INVALID_ARG, TAG, "rate");
+    ESP_RETURN_ON_FALSE(board_i2c(), ESP_ERR_INVALID_STATE, TAG, "board_init() first");
+    if (!s_tx_lock) {
+        s_tx_lock = xSemaphoreCreateMutex();
+        s_rx_lock = xSemaphoreCreateMutex();
+    }
+    board_set_speaker_amp(false);
+    s_speaker = false;
+    s_volume = 0;
+    if (!s_tx) {
+        ESP_RETURN_ON_ERROR(i2s_start(sample_rate), TAG, "i2s");
+    }
+    if (!s_out) {
+        ESP_RETURN_ON_ERROR(codecs_new(), TAG, "codecs");
+    }
+    ESP_RETURN_ON_ERROR(codecs_open(sample_rate), TAG, "open");
+    s_rate = sample_rate;
+    if (!s_handler) {
+        esp_register_shutdown_handler(audio_stop);
+        s_handler = true;
+    }
+    s_ready = true;
+    ESP_LOGI(TAG, "ES8388 + ES7210 at %u Hz", (unsigned)sample_rate);
+    return ESP_OK;
+}
+
+bool audio_ready(void) { return s_ready; }
+uint32_t audio_rate(void) { return s_rate; }
+
+esp_err_t audio_set_rate(uint32_t sample_rate)
+{
+    ESP_RETURN_ON_FALSE(s_ready, ESP_ERR_INVALID_STATE, TAG, "audio_init() first");
+    ESP_RETURN_ON_FALSE(sample_rate >= 8000 && sample_rate <= 48000, ESP_ERR_INVALID_ARG, TAG, "rate");
+    if (sample_rate == s_rate) {
+        return ESP_OK;
+    }
+    xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+    xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+    codecs_close();
+    esp_err_t err = codecs_open(sample_rate);
+    if (err == ESP_OK) {
+        s_rate = sample_rate;
+    } else if (codecs_open(s_rate) != ESP_OK) {
+        s_ready = false;
+    }
+    xSemaphoreGive(s_rx_lock);
+    xSemaphoreGive(s_tx_lock);
+    return err;
+}
+
+size_t audio_write(const int16_t *lr, size_t frames, uint32_t timeout_ms)
+{
+    if (!s_ready || !lr || !frames) {
+        return 0;
+    }
+    size_t done = 0;
+    xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+    if (s_ready) {
+        i2s_channel_write(s_tx, lr, frames * 2 * sizeof(int16_t), &done, timeout_ms);
+    }
+    xSemaphoreGive(s_tx_lock);
+    return done / (2 * sizeof(int16_t));
+}
+
+esp_err_t audio_set_volume(int percent)
+{
+    percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    s_volume = percent;
+    if (!s_ready) {
+        return ESP_OK;
+    }
+    int r = esp_codec_dev_set_out_mute(s_out, percent == 0);
+    if (percent > 0) {
+        r |= esp_codec_dev_set_out_vol(s_out, percent);
+    }
+    return r == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
+}
+
+int audio_volume(void) { return s_volume; }
+
+esp_err_t audio_speaker(bool on)
+{
+    esp_err_t err = board_set_speaker_amp(on);
+    if (err == ESP_OK) {
+        s_speaker = on;
+    }
+    return err;
+}
+
+bool audio_speaker_on(void) { return s_speaker; }
+
+int audio_hp_detect_raw(void) { return board_hp_detect_raw(); }
+
+bool audio_headphones(void) { return board_hp_detect_raw() == 1; }
+
+size_t audio_read(int16_t *frames, size_t count, uint32_t timeout_ms)
+{
+    if (!s_ready || !frames || !count) {
+        return 0;
+    }
+    size_t done = 0;
+    xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+    if (s_ready) {
+        i2s_channel_read(s_rx, frames, count * AUDIO_IN_CHANNELS * sizeof(int16_t), &done, timeout_ms);
+    }
+    xSemaphoreGive(s_rx_lock);
+    return done / (AUDIO_IN_CHANNELS * sizeof(int16_t));
+}
+
+esp_err_t audio_set_mic_gain(float db)
+{
+    db = db < 0 ? 0 : db > 37.5f ? 37.5f : db;
+    s_gain = db;
+    if (!s_ready) {
+        return ESP_OK;
+    }
+    return esp_codec_dev_set_in_gain(s_in, db) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
+}
+
+float audio_mic_gain(void) { return s_gain; }
+
+void audio_stop(void)
+{
+    if (!s_tx) {
+        return;
+    }
+    board_set_speaker_amp(false);
+    s_speaker = false;
+    if (s_ready) {
+        codecs_close();
+        s_ready = false;
+    }
+    /* esp_codec_dev_close() leaves the channels enabled; stop their DMA. */
+    i2s_channel_disable(s_tx);
+    i2s_channel_disable(s_rx);
+}
