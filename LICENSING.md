@@ -40,6 +40,7 @@ applies to them.
 | Path | License | From |
 |---|---|---|
 | `usb_host_uvc/` | Apache-2.0 (its `LICENSE`); the Sentinel changes are marked in the source | Espressif's esp-usb |
+| The driver built by `idf_fixes/esp_driver_sdmmc/` | Apache-2.0: ESP-IDF's own `esp_driver_sdmmc`, copied from ESP-IDF at build time and patched (changes marked "Sentinel fix"); `patch_sdmmc.py` holds short excerpts of it | Espressif's ESP-IDF |
 | `tab5_board/panel_tables.c` | As its header says (Apache-2.0 / MIT) | M5Stack's M5Tab5-UserDemo |
 | The key table `s_key_usage` in `tab5_board/keyboard.c` | MIT (the notice above the table) | M5Stack's M5Tab5-Keyboard-Internal-FW |
 | `sapp_wg/wireguard/` | BSD-3-Clause (its `LICENSE`), and MIT for `crypto/refc/x25519.*`; the Sentinel changes are listed in its `PROVENANCE.md` and marked in the source | esphome-libs/wireguard and trombik/esp_wireguard |
