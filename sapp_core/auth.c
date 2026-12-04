@@ -94,10 +94,19 @@ static void cmd_password(int argc, char **argv)
     console_ok("password %s", pw);
 }
 
+static const sapp_auth_guard_t *s_guard;
+
+void sapp_auth_set_guard(const sapp_auth_guard_t *guard)
+{
+    s_guard = guard;
+}
+
 /*
  * auth PASSWORD       unlock this console transport (a network connection, the TinyUSB CDC
  *                     port). Each wrong password costs a second; the third ends the
- *                     connection where the transport can (its drop hook).
+ *                     connection where the transport can (its drop hook). With an app's
+ *                     lockout registered (sapp_auth_set_guard), guesses here count toward it
+ *                     and it blocks "auth" too.
  */
 static void cmd_auth(int argc, char **argv)
 {
@@ -109,9 +118,14 @@ static void cmd_auth(int argc, char **argv)
         console_ok("auth");
         return;
     }
-    if (argc < 2 || !sapp_auth_check(argv[1])) {
+    const sapp_auth_guard_t *g = s_guard;
+    bool blocked = g && g->blocked && g->blocked();
+    if (blocked || argc < 2 || !sapp_auth_check(argv[1])) {
+        if (!blocked && g && g->fail) {
+            g->fail("console");
+        }
         vTaskDelay(pdMS_TO_TICKS(1000));
-        console_err("wrong password");
+        console_err(blocked ? "too many wrong passwords: try again later" : "wrong password");
         if (tp->auth_fails < 255) {
             tp->auth_fails++;
         }
@@ -119,6 +133,9 @@ static void cmd_auth(int argc, char **argv)
             tp->drop(tp);
         }
         return;
+    }
+    if (g && g->ok) {
+        g->ok();
     }
     tp->authed = true;
     console_ok("auth");
