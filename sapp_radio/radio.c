@@ -11,6 +11,7 @@
 #include "freertos/task.h"
 #include "gfx.h"
 #include "lvgl.h"
+#include "radio_priv.h"
 #include "radio_txlog.h"
 #include "sapp_console.h"
 #include "sapp_radio.h"
@@ -42,6 +43,7 @@ static TaskHandle_t s_holder;           /* who holds the lock (events run inside
 static uint8_t s_region_want = SRP_REGION_US_CA;   /* from the settings (radio_region) */
 static bool s_sold;                     /* the launcher marks the unit as sold (radio_sold) */
 static volatile uint8_t s_region;       /* in force on the C5, as last set or reported */
+static volatile uint32_t s_link_gen;    /* connects so far (radio_priv.h) */
 static bool s_banner_timer;
 static lv_obj_t *s_banner;              /* RADIO_LAB_BANNER, on LVGL's system layer */
 
@@ -236,6 +238,7 @@ static void on_event(void *ctx, const srp_frame_t *f)
 static int apply_region(uint8_t now_on_c5)
 {
     uint8_t want = s_region_want;
+    s_err[0] = 0;
     int rc = srp_set_region(s_cl, want, s_sold);
     if (rc == SRP_ERR_DENIED && want != SRP_REGION_US_CA) {
         strlcpy(s_err, s_cl->err_text, sizeof(s_err));
@@ -300,6 +303,11 @@ static void banner_start(void)
     }
 }
 
+uint32_t radio_link_gen(void)
+{
+    return s_link_gen;
+}
+
 uint8_t radio_region(void)
 {
     return s_region;
@@ -359,6 +367,7 @@ static int connect(void)
     }
     s_fails = 0;
     s_restarted = false;
+    s_link_gen++;
     s_up = true;
     ESP_LOGI(TAG, "C5 radio service %s (protocol %u.%u) on %s, MAC %02x:%02x:%02x:%02x:%02x:%02x, region %s",
              h.fw_version, h.proto_major, h.proto_minor, on_usb() ? "USB" : "the UART", h.mac[0], h.mac[1],

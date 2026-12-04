@@ -24,6 +24,7 @@ static const char *TAG = "radio";
 #define QUIET_MS    1000u
 #define LONGEST_MS  60000u
 #define WRITE_EVERY 500u
+#define RETRY_MS    10000u          /* the card was not there: try again after this */
 
 typedef struct {
     uint32_t seq;
@@ -31,7 +32,7 @@ typedef struct {
     uint32_t first_ms, last_ms; /* uptime */
     char module[8];
     uint32_t freq_hz;
-    int8_t chip_dbm;
+    int16_t chip_dbm;
     uint8_t region;
     uint32_t sends, packets, bytes;
 } rec_t;
@@ -41,7 +42,8 @@ static rec_t s_ring[RING];
 static int s_head, s_count;
 static rec_t s_open;                /* the burst being merged; sends 0: none */
 static uint32_t s_seq, s_written;   /* the last burst closed, and the last one written */
-static uint32_t s_next_write;
+static uint32_t s_next_write, s_next_try;
+static bool s_waiting;               /* the last write could not open the file */
 static bool s_warned;
 
 static uint32_t now_ms(void)
@@ -66,7 +68,7 @@ static void close_open(void)
     s_open.sends = 0;
 }
 
-void txlog_note(const char *module, uint32_t freq_hz, int8_t chip_dbm, uint8_t region, uint32_t packets,
+void txlog_note(const char *module, uint32_t freq_hz, int16_t chip_dbm, uint8_t region, uint32_t packets,
                 uint32_t bytes)
 {
     uint32_t now = now_ms();
@@ -106,7 +108,9 @@ static int line(char *out, size_t cap, const rec_t *r)
         gmtime_r(&t, &tm);
         strftime(when, sizeof(when), "%Y-%m-%dT%H:%M:%SZ", &tm);
     }
-    if (r->chip_dbm != TXLOG_DBM_UNKNOWN) {
+    if (r->chip_dbm == TXLOG_DBM_MIN) {
+        strlcpy(dbm, "min", sizeof(dbm));
+    } else if (r->chip_dbm != TXLOG_DBM_UNKNOWN) {
         snprintf(dbm, sizeof(dbm), "%d", r->chip_dbm);
     }
     uint32_t span = (r->last_ms - r->first_ms) / 100;     /* tenths of a second */
@@ -134,6 +138,7 @@ static void make_dirs(const char *dir)
     }
 }
 
+/* False when the file could not be opened: nothing was written, and the caller tries again. */
 static bool append(const rec_t *recs, int n)
 {
     const char *dir = CONFIG_SAPP_RADIO_TXLOG_DIR;
@@ -152,7 +157,7 @@ static bool append(const rec_t *recs, int n)
     }
     if (!f) {
         if (!s_warned) {
-            ESP_LOGW(TAG, "transmit log: %s: %s (kept in RAM only)", path, strerror(errno));
+            ESP_LOGW(TAG, "transmit log: %s: %s (kept in RAM, tried again)", path, strerror(errno));
             s_warned = true;
         }
         return false;
@@ -167,7 +172,10 @@ static bool append(const rec_t *recs, int n)
         line(buf, sizeof(buf), &recs[i]);
         ok = fprintf(f, "%s\n", buf) > 0;
     }
-    return fclose(f) == 0 && ok;
+    if (fclose(f) != 0 || !ok) {
+        ESP_LOGW(TAG, "transmit log: %s: write failed", path);     /* not tried again: no duplicates */
+    }
+    return true;
 }
 
 void txlog_tick(void)
@@ -191,9 +199,13 @@ void txlog_tick(void)
     }
     uint32_t last = s_seq;
     portEXIT_CRITICAL(&s_mux);
-    if (n) {
-        append(out, n);                 /* what could not be written stays in RAM only */
-        s_written = last;
+    if (n && (!s_waiting || (int32_t)(now - s_next_try) >= 0)) {
+        s_waiting = !append(out, n);    /* no card: kept while among the last RING, tried again */
+        if (s_waiting) {
+            s_next_try = now + RETRY_MS;
+        } else {
+            s_written = last;
+        }
     }
 }
 

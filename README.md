@@ -146,8 +146,9 @@ with a Tab5.
 - **Transmit log.** Every CC1101 and nRF24 transmit the C5 accepts is logged, merged into bursts
   (the same module, frequency, power and region, each within 1 s of the last, at most 60 s). The
   last 32 bursts stay in RAM (`radio txlog`); each is appended to
-  `/sdcard/sentinel/txlog/<app id>.csv` (`CONFIG_SAPP_RADIO_TXLOG_DIR`) while the card is there,
-  with the time, module, frequency, the chip's power setting, the region and the counts.
+  `/sdcard/sentinel/txlog/<app id>.csv` (`CONFIG_SAPP_RADIO_TXLOG_DIR`), with the time, module,
+  frequency, the chip's power setting, the region and the counts. Without the card, the bursts
+  still in RAM are written when it is back.
 - **Pins** (Sentinel's C5 build, a XIAO ESP32-C5 on a proto module): the C5's UART0, TX GPIO11
   (XIAO D6) and RX GPIO12 (D7), to the Tab5's UART2 on the M-Bus, TX GPIO37 (pin 14) and RX GPIO38
   (pin 13). RTS/CTS are not wired. These are the defaults (menu "Sentinel radio" on the Tab5,

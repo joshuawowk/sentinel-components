@@ -95,5 +95,31 @@ int main(void)
     s_out[0] = 0;
     txlog_print();
     CHECK(strstr(s_out, "radio txlog: 5 bursts") != NULL);
+
+    /* No card (a file where the folder goes): kept, and written once the card is back. The
+     * CC1101's minimum power reads "min". */
+    remove(CONFIG_SAPP_RADIO_TXLOG_DIR "/tst.csv");
+    remove(CONFIG_SAPP_RADIO_TXLOG_DIR);
+    FILE *blk = fopen(CONFIG_SAPP_RADIO_TXLOG_DIR, "w");
+    CHECK(blk != NULL);
+    if (blk) {
+        fclose(blk);
+    }
+    at(100000);
+    txlog_note("cc1101", 433920000, TXLOG_DBM_MIN, SRP_REGION_US_CA, 1, 5);
+    at(101500);
+    txlog_tick();                                                           /* closed, not written */
+    remove(CONFIG_SAPP_RADIO_TXLOG_DIR);                                   /* the card is back */
+    at(105000);
+    txlog_tick();                                                           /* tried again after 10 s */
+    CHECK(read_csv(l, 80) == 0);
+    at(112000);
+    txlog_tick();
+    n = read_csv(l, 80);
+    CHECK(n == 2);
+    CHECK(n == 2 && !strcmp(tail(l[1]), "cc1101,433920000,min,us_ca,1,1,5,0.0"));
+    at(130000);
+    txlog_tick();
+    CHECK(read_csv(l, 80) == 2);                                            /* once */
     return DONE();
 }

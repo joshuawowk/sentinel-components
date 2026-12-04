@@ -44,9 +44,11 @@
  * Transmit log: every CC1101 and nRF24 transmit the C5 accepts is logged, merged into bursts (the
  * same module, frequency, power and region, each within 1 s of the last, at most 60 s). The last 32
  * bursts stay in RAM (`radio txlog`), and each one is appended to
- * <CONFIG_SAPP_RADIO_TXLOG_DIR>/<app id>.csv on the SD card when it is there (columns: time,
- * uptime_s, module, freq_hz, chip_dbm, region, sends, packets, bytes, span_s). chip_dbm is the
- * chip's output setting; the module's amplifier adds to it.
+ * <CONFIG_SAPP_RADIO_TXLOG_DIR>/<app id>.csv on the SD card (columns: time, uptime_s, module,
+ * freq_hz, chip_dbm, region, sends, packets, bytes, span_s). Without the card, bursts still among
+ * the last 32 are written when it is back (tried every 10 s). chip_dbm is the chip's output setting
+ * ("min": the CC1101's minimum; "-": not configured by the app since the C5 connected); the
+ * module's amplifier adds to it.
  *
  * Console: `radio` shows the link and the C5; `radio ping [count] [bytes]`, `radio stat`,
  * `radio rate <bit/s> [rtscts]`, `radio mode <name>`, `radio region [us_ca|lab]` (until the app
