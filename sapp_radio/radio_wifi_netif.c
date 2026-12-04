@@ -243,7 +243,10 @@ static void task(void *arg)
 {
     (void)arg;
     int fails = 0, misses = 0;
-    int64_t next_poll = 0;
+    /* The C5 may already be bridged (the app restarted, the C5 kept its network): no state event
+     * will come, so ask once before waiting. */
+    poll_state(&misses);
+    int64_t next_poll = esp_timer_get_time() + (int64_t)POLL_MS * 1000;
     for (;;) {
         uint32_t bits = 0;
         xTaskNotifyWait(0, UINT32_MAX, &bits, s_linked ? pdMS_TO_TICKS(POLL_MS) : portMAX_DELAY);

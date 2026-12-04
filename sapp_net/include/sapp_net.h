@@ -117,7 +117,7 @@ uint32_t net_tcp_kicks(void);
 typedef struct {
     const char *name;           /* short, static: "C5 Wi-Fi" */
     esp_netif_t *netif;
-    int route_prio;             /* set on the netif when registered; 0 keeps the netif's own */
+    int route_prio;             /* set on the netif when registered (ESP-IDF 5.5+); 0 keeps the netif's own */
     /* Optional: one line of detail ("5 GHz ch 36, 802.11ax, -52 dBm"). Called from whichever
      * task asks (console, UI): it must be thread-safe and must not block. */
     void (*status)(void *ctx, char *out, size_t len);

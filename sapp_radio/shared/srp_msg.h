@@ -137,6 +137,20 @@ enum {
  *   0x57 SRP_T_CC_STOP     request empty; reply empty
  */
 
+/*
+ * nRF24 module, 0x58-0x5F (SRP_CAP_NRF24). Field-by-field layouts, codecs, the register builder and
+ * the transmit rules are in srp_nrf24.h; in short:
+ *   0x58 SRP_T_NRF_INFO    request empty; reply srp_nrf_info_t (18 bytes)
+ *   0x59 SRP_T_NRF_CONFIG  request srp_nrf_cfg_t (20); reply the values in use (20)
+ *   0x5A SRP_T_NRF_SCAN    request srp_nrf_scan_t (7); reply empty; events srp_nrf_row_t
+ *   0x5B SRP_T_NRF_PACKETS request u8 on; reply empty; events srp_nrf_packet_t
+ *   0x5C SRP_T_NRF_CARRIER request srp_nrf_carrier_req_t (6); reply empty; events srp_nrf_carrier_t
+ *   0x5D SRP_T_NRF_TX      request srp_nrf_tx_t; reply empty, or SRP_ERR_DENIED with the reason;
+ *                          event srp_nrf_txdone_t (8)
+ *   0x5E SRP_T_NRF_STOP    request empty; reply empty
+ *   0x5F unused
+ */
+
 typedef enum {
     SRP_OK              = 0,
     SRP_ERR_UNKNOWN     = 1,    /* the C5 does not know this message type */

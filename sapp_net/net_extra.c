@@ -5,6 +5,7 @@
  * never changes afterwards, so readers on any task need no lock. The up flags are atomics.
  * mDNS state is touched only on the event task.
  */
+#include "esp_idf_version.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -63,6 +64,13 @@ int net_extra_add(const net_extra_t *x)
     if (!x || !x->netif || !x->name) {
         return -1;
     }
+    /* Set the priority before the entry is published. esp_netif_set_route_prio() is ESP-IDF 5.5+;
+     * on 5.4 the netif keeps the route_prio it was created with. */
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 0)
+    if (x->route_prio > 0) {
+        esp_netif_set_route_prio(x->netif, x->route_prio);
+    }
+#endif
     int id = -1;
     taskENTER_CRITICAL(&s_mux);
     int n = atomic_load(&s_n);
@@ -77,9 +85,6 @@ int net_extra_add(const net_extra_t *x)
     if (id < 0) {
         ESP_LOGW(TAG, "extra interface %s: table full", x->name);
         return -1;
-    }
-    if (x->route_prio > 0) {
-        esp_netif_set_route_prio(x->netif, x->route_prio);
     }
     esp_netif_set_hostname(x->netif, net_hostname());
     ESP_LOGI(TAG, "extra interface %d: %s, route priority %d", id, x->name, esp_netif_get_route_prio(x->netif));
