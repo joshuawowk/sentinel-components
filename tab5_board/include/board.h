@@ -136,6 +136,25 @@ bool board_kbd_get(board_kbd_event_t *ev);  /* next key event, if any */
 void board_kbd_inject(const board_kbd_event_t *ev);    /* queue a press + release (testing) */
 /* The newest `max` events, newest first, with their age in ms. */
 int board_kbd_history(board_kbd_event_t *out, uint32_t *age_ms, int max);
+/*
+ * Raw keys (games): the keyboard reports every key's press and release by its place in the
+ * matrix, so keys held together can be told apart (HID mode's release names no key). While raw,
+ * board_kbd_get() gets nothing and board_kbd_get_key() gets the keys; turn it off again before
+ * anything reads board_kbd_get() (sapp_gfx does while LVGL runs: go raw only while
+ * gfx_pause(true) holds). Switching drops the keys queued so far. usage/modifier are what the key
+ * sends in HID mode with nothing else held ("!" is Shift + 1); 0 for sym, which has none.
+ */
+typedef struct {
+    uint8_t row, col;       /* 0-4, 0-13: row 0 is Esc 1 2 ..., row 4 Ctrl Alt Z ... Space */
+    bool pressed;
+    uint8_t usage;          /* HID keyboard usage */
+    uint8_t modifier;       /* HID modifier bits that key adds (Shift for the symbol keys) */
+} board_kbd_key_t;
+esp_err_t board_kbd_set_raw(bool on);
+bool board_kbd_raw(void);
+bool board_kbd_get_key(board_kbd_key_t *k);
+/* Queue one raw event (testing). With usage and modifier 0, they are those of the key at row/col. */
+void board_kbd_inject_key(const board_kbd_key_t *k);
 int board_kbd_scan(uint8_t *found, int max);    /* addresses answering on the keyboard bus */
 void board_kbd_release(void);               /* leave it as it powers up; called by board_restart() */
 

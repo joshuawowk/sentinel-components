@@ -6,6 +6,7 @@
  *
  *   0x00 INT_CFG  0x01 INT_STATUS  0x02 EVENT_NUM (write 0: clear FIFO)  0x03 RGB brightness
  *   0x10 MODE (0 normal, 1 HID, 2 char)  0x11 RGB mode
+ *   0x20 key event (mode 0): bit 7 pressed, bits 6-4 row, bits 3-0 column (FF = FIFO empty)
  *   0x30 HID event: modifier, keycode (keycode 0 = released, FF FF = FIFO empty)
  *   0xFE firmware version  0xFF I2C address (writing it moves the keyboard - never write)
  *
@@ -36,6 +37,7 @@ static const char *TAG = "keyboard";
 #define REG_SYS      0x00       /* INT_CFG, INT_STATUS, EVENT_NUM, brightness */
 #define REG_EVENTS   0x02
 #define REG_MODE     0x10
+#define REG_KEY      0x20
 #define REG_HID      0x30
 #define REG_VERSION  0xFE
 #define REG_ADDRESS  0xFF
@@ -49,6 +51,8 @@ static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_dev;
 static SemaphoreHandle_t s_lock;        /* the bus: poll task and console */
 static QueueHandle_t s_queue;
+static QueueHandle_t s_rawq;            /* board_kbd_key_t, while s_mode is MODE_NORMAL */
+static volatile uint8_t s_mode = MODE_HID;  /* the mode the keyboard is kept in */
 static TaskHandle_t s_task;
 static volatile bool s_present, s_stop, s_parked;
 static uint8_t s_version;
@@ -59,6 +63,54 @@ static struct {
     int64_t us;
 } s_hist[HISTORY];
 static unsigned s_nhist;
+
+/*
+ * The key under each matrix position, as the keyboard's own firmware maps it in HID mode with no
+ * modifier held (M5Tab5-Keyboard-Internal-FW, user_keyboard_handle.c, commit bbfd579): HID usage
+ * and the modifier that key sends with it ("!" is Shift + 1). sym has no HID usage. The table is
+ * taken from that work, under its license:
+ *
+ *   MIT License. Copyright (c) 2026 M5Stack Technology CO LTD
+ *
+ *   Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+ *   and associated documentation files (the "Software"), to deal in the Software without
+ *   restriction, including without limitation the rights to use, copy, modify, merge, publish,
+ *   distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+ *   Software is furnished to do so, subject to the following conditions:
+ *
+ *   The above copyright notice and this permission notice shall be included in all copies or
+ *   substantial portions of the Software.
+ *
+ *   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+ *   BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ *   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+ *   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ *   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */
+#define KB_ROWS 5
+#define KB_COLS 14
+static const uint8_t s_key_usage[KB_ROWS][KB_COLS][2] = {
+    {{0x29, 0}, {0x1E, 0}, {0x1F, 0}, {0x20, 0}, {0x21, 0}, {0x22, 0}, {0x23, 0}, {0x24, 0},
+     {0x25, 0}, {0x26, 0}, {0x27, 0}, {0x2D, 0}, {0x2E, 0x02}, {0x4C, 0}},
+    {{0x35, 0}, {0x1E, 0x02}, {0x1F, 0x02}, {0x20, 0x02}, {0x21, 0x02}, {0x22, 0x02}, {0x23, 0x02},
+     {0x24, 0x02}, {0x25, 0x02}, {0x26, 0x02}, {0x27, 0x02}, {0x2F, 0}, {0x30, 0}, {0x31, 0}},
+    {{0x2B, 0}, {0x14, 0}, {0x1A, 0}, {0x08, 0}, {0x15, 0}, {0x17, 0}, {0x1C, 0}, {0x18, 0},
+     {0x0C, 0}, {0x12, 0}, {0x13, 0}, {0x33, 0}, {0x34, 0}, {0x2A, 0}},
+    {{0x00, 0}, {0xE1, 0}, {0x04, 0}, {0x16, 0}, {0x07, 0}, {0x09, 0}, {0x0A, 0}, {0x0B, 0},
+     {0x0D, 0}, {0x0E, 0}, {0x0F, 0}, {0x52, 0}, {0x2D, 0x02}, {0x28, 0}},
+    {{0xE0, 0}, {0xE2, 0}, {0x1D, 0}, {0x1B, 0}, {0x06, 0}, {0x19, 0}, {0x05, 0}, {0x11, 0},
+     {0x10, 0}, {0x37, 0}, {0x50, 0}, {0x51, 0}, {0x4F, 0}, {0x2C, 0}},
+};
+
+static board_kbd_key_t key_from_raw(uint8_t raw)
+{
+    board_kbd_key_t k = {.row = (raw >> 4) & 7, .col = raw & 15, .pressed = (raw & 0x80) != 0};
+    if (k.row < KB_ROWS && k.col < KB_COLS) {
+        k.usage = s_key_usage[k.row][k.col][0];
+        k.modifier = s_key_usage[k.row][k.col][1];
+    }
+    return k;
+}
 
 static esp_err_t rd(uint8_t reg, uint8_t *out, size_t n)
 {
@@ -82,7 +134,7 @@ static bool connect(void)
     s_mode_found = 0xFF;
     rd(REG_MODE, &s_mode_found, 1);
     if (wr(REG_INT_CFG, 0) != ESP_OK ||             /* polled: no interrupt pin needed */
-        wr(REG_MODE, MODE_HID) != ESP_OK || rd(REG_MODE, &mode, 1) != ESP_OK || mode != MODE_HID ||
+        wr(REG_MODE, s_mode) != ESP_OK || rd(REG_MODE, &mode, 1) != ESP_OK || mode != s_mode ||
         wr(REG_EVENTS, 0) != ESP_OK) {               /* drop anything queued before now */
         return false;
     }
@@ -107,6 +159,7 @@ static void kb_task(void *arg)
                 s_connects++;
                 failures = 0;
                 xQueueReset(s_queue);
+                xQueueReset(s_rawq);
                 ESP_LOGI(TAG, "connected (firmware 0x%02X, found in mode %u)", s_version, s_mode_found);
             }
             xSemaphoreGive(s_lock);
@@ -119,9 +172,22 @@ static void kb_task(void *arg)
             /* A keyboard that was unplugged and replugged, or reset, still answers
              * but is back in normal mode. */
             uint8_t mode = 0;
-            ok = rd(REG_MODE, &mode, 1) == ESP_OK && mode == MODE_HID;
+            ok = rd(REG_MODE, &mode, 1) == ESP_OK && mode == s_mode;
         }
-        for (unsigned i = 0; ok && i < sys[2] && i < 16; i++) {
+        for (unsigned i = 0; ok && s_mode == MODE_NORMAL && i < sys[2] && i < 16; i++) {
+            uint8_t raw;
+            if (rd(REG_KEY, &raw, 1) != ESP_OK) {
+                ok = false;
+                break;
+            }
+            if (raw == 0xFF) {
+                break;                              /* FIFO empty */
+            }
+            board_kbd_key_t k = key_from_raw(raw);
+            xQueueSend(s_rawq, &k, 0);
+            s_events++;
+        }
+        for (unsigned i = 0; ok && s_mode == MODE_HID && i < sys[2] && i < 16; i++) {
             uint8_t hid[2];
             if (rd(REG_HID, hid, 2) != ESP_OK) {
                 ok = false;
@@ -199,7 +265,10 @@ esp_err_t board_kbd_start(void)
         if (!s_queue) {
             s_queue = xQueueCreate(32, sizeof(board_kbd_event_t));
         }
-        if (!s_lock || !s_queue || xTaskCreate(kb_task, "keyboard", 3072, NULL, 3, &s_task) != pdPASS) {
+        if (!s_rawq) {
+            s_rawq = xQueueCreate(32, sizeof(board_kbd_key_t));
+        }
+        if (!s_lock || !s_queue || !s_rawq || xTaskCreate(kb_task, "keyboard", 3072, NULL, 3, &s_task) != pdPASS) {
             s_task = NULL;
             err = ESP_ERR_NO_MEM;
         }
@@ -235,6 +304,51 @@ uint32_t board_kbd_events(void) { return s_events; }
 bool board_kbd_get(board_kbd_event_t *ev)
 {
     return s_queue && xQueueReceive(s_queue, ev, 0) == pdTRUE;
+}
+
+esp_err_t board_kbd_set_raw(bool on)
+{
+    uint8_t want = on ? MODE_NORMAL : MODE_HID;
+    if (!s_lock || !s_queue || !s_rawq) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = ESP_OK;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (want != s_mode) {
+        s_mode = want;
+        if (s_present) {
+            /* A mode change clears the keyboard's FIFO; nothing half-read crosses over. */
+            uint8_t mode = 0xFF;
+            if (wr(REG_MODE, want) != ESP_OK || rd(REG_MODE, &mode, 1) != ESP_OK || mode != want) {
+                err = ESP_FAIL;             /* the poll task reconnects in the wanted mode */
+            }
+            wr(REG_EVENTS, 0);
+        }
+        xQueueReset(s_queue);
+        xQueueReset(s_rawq);
+    }
+    xSemaphoreGive(s_lock);
+    return err;
+}
+
+bool board_kbd_raw(void) { return s_mode == MODE_NORMAL; }
+
+bool board_kbd_get_key(board_kbd_key_t *k)
+{
+    return s_rawq && xQueueReceive(s_rawq, k, 0) == pdTRUE;
+}
+
+void board_kbd_inject_key(const board_kbd_key_t *k)
+{
+    if (!s_rawq) {
+        return;
+    }
+    board_kbd_key_t e = *k;
+    if (!e.usage && !e.modifier) {
+        /* No usage given: the key at that place, as if pressed. */
+        e = key_from_raw((uint8_t)((k->pressed ? 0x80 : 0) | ((k->row & 7) << 4) | (k->col & 15)));
+    }
+    xQueueSend(s_rawq, &e, pdMS_TO_TICKS(200));
 }
 
 void board_kbd_inject(const board_kbd_event_t *ev)
