@@ -5,8 +5,10 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "esp_netif.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -38,9 +40,10 @@ void net_start(void);
  *   wifi  Wi-Fi only; USB Ethernet adapters are ignored
  *   eth   Ethernet only; the ESP32-C6 is not started
  */
-typedef enum { NET_IF_NONE = 0, NET_IF_WIFI, NET_IF_ETH } net_if_t;
+typedef enum { NET_IF_NONE = 0, NET_IF_WIFI, NET_IF_ETH, NET_IF_EXTRA } net_if_t;
 const char *net_mode(void);         /* "auto", "wifi" or "eth" */
 net_if_t net_active(void);          /* the interface the app is reachable on */
+esp_netif_t *net_active_netif(void);    /* its esp_netif, NULL for none */
 /* A network is set up: a saved Wi-Fi network, or net = eth. */
 bool net_configured(void);
 /* Wi-Fi left its network because Ethernet is up (net = auto). */
@@ -93,6 +96,50 @@ void net_register_cmds(void);
  * returns at once (the work runs in the tcpip thread). net_tcp_kicks() counts the resends. */
 void net_tcp_kick(int fd);
 uint32_t net_tcp_kicks(void);
+
+/*
+ * Extra interfaces: an esp_netif that another component brings (the ESP32-C5's Wi-Fi bridge in
+ * sapp_radio, for example), registered by the app so that net_active(), net_ip(),
+ * net_active_netif(), mDNS, SNTP and the `netif` command include it. sapp_net knows nothing
+ * about the provider: it never joins or leaves networks on it, and only calls status().
+ *
+ * The netif's route priority ranks it, as it ranks lwIP's default route: USB Ethernet 150, the
+ * ESP32-C6's Wi-Fi 100. Below 100 the extra interface carries traffic while Wi-Fi has no network;
+ * above, it wins whenever it is up. An extra interface counts as up while its provider says so
+ * (net_extra_changed) and it has an IPv4 address. Registering does not park Wi-Fi as Ethernet
+ * does: an app may use both at once (sockets bound to one interface).
+ *
+ *   int id = net_extra_add(&(net_extra_t){.name = "C5 Wi-Fi", .netif = nif, .route_prio = 90});
+ *   ... the provider got or lost its address:  net_extra_changed(id, true / false);
+ */
+#define NET_EXTRA_MAX 2
+
+typedef struct {
+    const char *name;           /* short, static: "C5 Wi-Fi" */
+    esp_netif_t *netif;
+    int route_prio;             /* set on the netif when registered (ESP-IDF 5.5+); 0 keeps the netif's own */
+    /* Optional: one line of detail ("5 GHz ch 36, 802.11ax, -52 dBm"). Called from whichever
+     * task asks (console, UI): it must be thread-safe and must not block. */
+    void (*status)(void *ctx, char *out, size_t len);
+    void *ctx;
+} net_extra_t;
+
+typedef struct {
+    const char *name;
+    bool up;                    /* provider up and an address */
+    char ip[16];                /* "" without an address */
+    int route_prio;
+    char status[72];            /* from status(), "" without one */
+} net_extra_info_t;
+
+/* Register before the provider can come up (sets the route priority and the DHCP host name).
+ * Returns the id (0..NET_EXTRA_MAX-1), or -1 when the table is full or x is incomplete. */
+int net_extra_add(const net_extra_t *x);
+/* The provider's interface came up with an address (true) or went down (false). Any task. */
+void net_extra_changed(int id, bool up);
+int net_extra_count(void);
+bool net_extra_info(int id, net_extra_info_t *out);
+int net_active_extra(void);     /* the id when net_active() is NET_IF_EXTRA, else -1 */
 
 /*
  * The network console: Sentinel's line protocol over TCP (setting con_port, default 2323,

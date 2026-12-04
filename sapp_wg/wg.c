@@ -403,7 +403,7 @@ static void wg_task(void *arg)
                 m.psk = psk;
             }
             m.endpoint = ep;
-            esp_netif_t *h = esp_netif_get_handle_from_ifkey(nif == NET_IF_ETH ? "ETH_USB" : "WIFI_STA_DEF");
+            esp_netif_t *h = net_active_netif();
             if (!h || esp_netif_get_netif_impl_name(h, m.ifname) != ESP_OK) {
                 st_set(WG_WAIT_NET, NULL);
                 continue;
@@ -426,7 +426,8 @@ static void wg_task(void *arg)
             wgc_ip4_str(c.addr, a);
             wgc_ip4_str(ep, e4);
             ESP_LOGI(TAG, "tunnel %s/%u over %s to %s (%s:%u), %d route(s)", a, c.prefix,
-                     nif == NET_IF_ETH ? "Ethernet" : "Wi-Fi", c.host, e4, c.port, c.nroutes);
+                     nif == NET_IF_ETH ? "Ethernet" : nif == NET_IF_EXTRA ? "an extra interface" : "Wi-Fi", c.host, e4,
+                     c.port, c.nroutes);
             xSemaphoreTake(s_lock, portMAX_DELAY);
             snprintf(s_st.addr, sizeof(s_st.addr), "%s/%u", a, c.prefix);
             snprintf(s_st.endpoint, sizeof(s_st.endpoint), "%s:%u", c.host, c.port);

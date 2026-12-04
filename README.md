@@ -9,7 +9,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `tab5_board/` | Tab5 board support: IO expanders, panel, touch, keyboard, SD, battery, RTC |
 | `sapp_core/` | App lifecycle, console, settings, app password, crash log, SD-card settings import, app handoff |
 | `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, screenshot and input-injection commands |
-| `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, network console, mDNS |
+| `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, extra interfaces (the C5's Wi-Fi), network console, mDNS |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
 | `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
 | `sapp_tls/` | The Tab5's self-signed TLS certificate, shared by an app's HTTPS servers |
@@ -175,6 +175,14 @@ with a Tab5.
   CE GPIO4 (the CC1101's lines too, so one module at a time: the C5 skips the nRF24 probe when
   the CC1101 answered), IRQ not wired, so the C5 polls the chip. Console `nrf24`; PC bench
   `tools/srp.py nrf`. Not yet run on hardware.
+- **Wi-Fi bridge as a network interface** (`include/sapp_radio_wifi_netif.h`): in bridge mode the
+  C5 joins a 2.4 or 5 GHz network and passes Ethernet frames, and `radio_wifi_netif_start()` turns
+  that into an esp_netif on the Tab5 (DHCP, route priority 90, below the ESP32-C6's Wi-Fi at 100,
+  so it carries traffic when the C6 has no network). Frames from lwIP go through a ring and a
+  sender task, so lwIP's thread never waits on the radio link; a full ring drops the frame. An app
+  registers it with sapp_net's `net_extra_add()` (a generic hook: sapp_net does not depend on
+  sapp_radio), so `net_active()`, `net_ip()`, `net_active_netif()`, mDNS, SNTP and the `netif`
+  console command include it. Not yet run on hardware.
 - **Console:** `radio`, `radio ping [COUNT] [BYTES]`, `radio stat`, `radio rate BIT/S [rtscts]`,
   `radio mode NAME`, `radio reboot`.
 - **Tests.** `tests/host/test_srp.c` covers the codec and the parser (noise, damage, every split
