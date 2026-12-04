@@ -1,0 +1,10 @@
+dependencies:
+  idf: ">=5.4"
+  # The HID class driver (C API, from the esp-usb project). 1.2.1 fixes the clean-up after an
+  # unplug that left a device unusable until it was plugged in again.
+  espressif/usb_host_hid: "^1.2.1"
+  # ESP-IDF 6 moved the USB host library out of IDF into the registry.
+  espressif/usb:
+    version: "^1.0.0"
+    rules:
+      - if: "idf_version >=6.0"

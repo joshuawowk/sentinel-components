@@ -36,6 +36,8 @@ esp_err_t board_set_usb_a_5v(bool on);
 esp_err_t board_set_wifi_power(bool on);    /* power to the ESP32-C6 */
 esp_err_t board_set_ext_antenna(bool on);
 esp_err_t board_set_charging(bool on);
+/* Pulse the camera sensor's reset line (E1.P6) low for 10 ms; it is high (running) after board_init(). */
+esp_err_t board_camera_reset(void);
 /*
  * The charger's status line (IO expander E2 P6): true while it is charging the pack.
  * M5Stack's BSP calls this bit "USB-C detect", but it reads 0 on a cabled unit whose pack
@@ -51,6 +53,9 @@ void board_power_off(void);                 /* does not return on battery */
  */
 void board_restart(void) __attribute__((noreturn));
 
+/* The headphone jack's detect line (IO expander E1.P7) as read: 1, 0, or -1 if unreadable. */
+int board_hp_detect_raw(void);
+
 /* INA226 battery monitor. Returns false if the gauge does not answer. */
 bool board_battery_read(int *millivolts, int *milliamps);
 /* INA226 die ID register (0x2260 on a genuine part), read once at init; 0 if it never answered. */
@@ -58,6 +63,13 @@ uint16_t board_battery_die_id(void);
 
 /* ---- display ---- */
 esp_err_t board_display_init(void);
+/*
+ * The core the display's DMA interrupt is on: the core that ran board_display_init(), or -1
+ * before it. ESP-IDF gives all DW-GDMA channels one interrupt and allocates a channel's only on
+ * that interrupt's core, so another DW-GDMA user (the camera's CSI, tab5_camera) has to set up
+ * its channel from a task on this core.
+ */
+int board_display_dma_core(void);
 board_panel_t board_panel(void);
 const char *board_panel_name(void);
 /*

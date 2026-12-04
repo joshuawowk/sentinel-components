@@ -1,0 +1,4 @@
+dependencies:
+  idf: ">=5.4"
+  # ES8388 and ES7210 drivers (Espressif, for Espressif chips; see its license)
+  espressif/esp_codec_dev: "1.6.2"
