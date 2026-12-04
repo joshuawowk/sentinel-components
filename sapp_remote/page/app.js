@@ -2,8 +2,11 @@
 // Sentinel Tab5 remote control: sign in, the Tab5's state, its apps, settings and logs. API v1
 // (docs/web-control.md). The launcher answers it, and so does an app that serves web control
 // (sapp_remote): then the status names the app, and only Start and Return to Sentinel apply.
+// The launcher pushes its state over a WebSocket (/api/v1/events); the page asks every 3 s while
+// that is not open, and always while an app runs.
 const $ = id => document.getElementById(id);
 let csrf = '', apps = [], timer = 0, misses = 0, mySeq = 0, myWhat = '', mode = '';
+let ws = null, wsTimer = 0, wsTries = 0;
 
 async function call(path, opts = {}) {
   const o = {method: opts.method || 'GET', headers: {}, credentials: 'same-origin', cache: 'no-store'};
@@ -41,13 +44,71 @@ function show(signedIn) {
   $('out').hidden = !signedIn;
   clearInterval(timer);
   timer = 0;
+  unlive();
   if (signedIn) {
     mode = '';
     refresh(true);
-    timer = setInterval(refresh, 3000);
+    poll();
   } else {
     csrf = '';
     $('pw').focus();
+  }
+}
+
+function poll() {
+  if (!timer) timer = setInterval(refresh, 3000);
+}
+
+// The launcher's state as it changes, and at least every 10 s. Closed (a restart, an app, a
+// session ended): ask every 3 s again, and open it again later.
+function live() {
+  wsTimer = 0;
+  if (ws || mode !== 'launcher' || $('dash').hidden) return;
+  let s;
+  try {
+    s = new WebSocket(`wss://${location.host}/api/v1/events`);
+  } catch (e) {
+    return;
+  }
+  ws = s;
+  s.last = Date.now();
+  s.onopen = () => {
+    s.dog = setInterval(() => { if (Date.now() - s.last > 25000) lost(s); }, 5000);
+  };
+  s.onmessage = e => {
+    s.last = Date.now();
+    wsTries = 0;
+    clearInterval(timer);       // pushed now: no need to ask
+    timer = 0;
+    let m;
+    try { m = JSON.parse(e.data); } catch (x) { return; }
+    if (m.status) gotStatus(m.status, false);
+  };
+  s.onclose = () => lost(s);
+}
+
+function lost(s) {
+  if (ws !== s) return;
+  ws = null;
+  clearInterval(s.dog);
+  s.onclose = null;
+  try { s.close(); } catch (e) { /* closed already */ }
+  if ($('dash').hidden) return;
+  poll();
+  refresh();                    // a session that ended signs the page out
+  wsTimer = setTimeout(live, Math.min(30000, 2000 * 2 ** wsTries++));
+}
+
+function unlive() {
+  clearTimeout(wsTimer);
+  wsTimer = 0;
+  wsTries = 0;
+  const s = ws;
+  ws = null;
+  if (s) {
+    clearInterval(s.dog);
+    s.onclose = null;
+    try { s.close(); } catch (e) { /* closed already */ }
   }
 }
 
@@ -69,12 +130,31 @@ function size(b) {
   return b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.round(b / 1024) + ' KB';
 }
 
+// The state as label and value rows, and a button in a last row. Rebuilt only when the rows
+// change, so that a button stays clickable while the values change twice a second.
+function setRows(rows, button) {
+  const dl = $('st'), key = rows.map(r => r[0]).join('|') + (button ? '|+' : '');
+  if (dl.dataset.k !== key) {
+    dl.dataset.k = key;
+    dl.replaceChildren(...rows.flatMap(([k]) => [el('dt', '', k), el('dd')]));
+    if (button) {
+      const dd = el('dd');
+      dd.append(button);
+      dl.append(el('dt'), dd);
+    }
+  }
+  const dds = dl.querySelectorAll('dd');
+  rows.forEach(([, v], i) => { if (dds[i].textContent !== v) dds[i].textContent = v; });
+}
+
+const cancelBtn = el('button', 'ghost', 'Cancel');
+cancelBtn.addEventListener('click', () => post('/api/v1/job/cancel', {}, 'Cancelling.'));
+
 // An app's status: what runs, and the way back.
 function renderApp(s) {
   const a = s.app, w = s.wifi || {}, r = s.remote || {};
-  const rows = [['Running', `${a.name}${a.version ? ' ' + a.version : ''}, up ${Math.floor((a.uptime_s || 0) / 60)} min`],
-                ['Wi-Fi', w.ip || 'not connected'], ['Remote', `${r.sessions || 0} signed in`]];
-  $('st').replaceChildren(...rows.flatMap(([k, v]) => [el('dt', '', k), el('dd', '', v)]));
+  setRows([['Running', `${a.name}${a.version ? ' ' + a.version : ''}, up ${Math.floor((a.uptime_s || 0) / 60)} min`],
+           ['Wi-Fi', w.ip || 'not connected'], ['Remote', `${r.sessions || 0} signed in`]]);
   $('pages').hidden = !a.pages;
   $('pages').textContent = `${a.name}'s own pages`;
 }
@@ -101,8 +181,7 @@ function renderStatus(s) {
     if (j.question) {
       rows.push(['On the Tab5', `${j.question_title}: ${j.question_text} (answer it on the Tab5)`]);
     } else {
-      cancel = el('button', 'ghost', 'Cancel');
-      cancel.addEventListener('click', () => post('/api/v1/job/cancel', {}, 'Cancelling.'));
+      cancel = cancelBtn;
     }
   } else if (j.state === 'failed') {
     rows.push(['Last job', `${j.type}: ${j.message}`]);
@@ -115,16 +194,7 @@ function renderStatus(s) {
   }
   const r = s.remote || {};
   rows.push(['Remote', `${r.sessions || 0} signed in`]);
-  const dl = $('st');
-  dl.replaceChildren();
-  for (const [k, v] of rows) {
-    dl.append(el('dt', '', k), el('dd', '', v));
-  }
-  if (cancel) {
-    const dd = el('dd');
-    dd.append(cancel);
-    dl.append(el('dt'), dd);
-  }
+  setRows(rows, cancel);
 }
 
 function renderApps() {
@@ -194,31 +264,38 @@ async function refresh(withApps) {
     const r = await call('/api/v1/status');
     if (r.status === 401) return signedOut();
     if (!r.ok) throw new Error(r.status);
-    if (misses > 1) {           // back after a restart or an app: the notes are old, the list may be too
-      note('');
-      withApps = true;
-    }
-    misses = 0;
-    $('conn').textContent = '';
-    const m = r.j.app ? 'app' : 'launcher';
-    if (m !== mode) {
-      if (mode) note('');       // what it said was about the other one
-      mode = m;
-      document.body.classList.toggle('in-app', m === 'app');
-      if (m === 'launcher') {
-        loadSettings();
-        withApps = true;
-      } else {
-        $('lib').textContent = '';
-        renderApps();
-      }
-    }
-    renderStatus(r.j);
-    if (withApps === true && mode === 'launcher') await loadApps();
+    await gotStatus(r.j, withApps === true);
   } catch (e) {
     misses++;
     $('conn').textContent = misses > 1 ? 'Not answering. Retrying...' : '';
   }
+}
+
+// A status, asked for or pushed.
+async function gotStatus(s, withApps) {
+  if ($('dash').hidden) return;
+  if (misses > 1) {             // back after a restart or an app: the notes are old, the list may be too
+    note('');
+    withApps = true;
+  }
+  misses = 0;
+  $('conn').textContent = '';
+  const m = s.app ? 'app' : 'launcher';
+  if (m !== mode) {
+    if (mode) note('');         // what it said was about the other one
+    mode = m;
+    document.body.classList.toggle('in-app', m === 'app');
+    if (m === 'launcher') {
+      loadSettings();
+      withApps = true;
+    } else {
+      $('lib').textContent = '';
+      renderApps();
+    }
+  }
+  renderStatus(s);
+  if (mode === 'launcher' && !ws && !wsTimer) live();
+  if (withApps && mode === 'launcher') await loadApps();
 }
 
 async function start(a, b) {
