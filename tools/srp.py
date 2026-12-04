@@ -16,6 +16,11 @@ which carries the protocol on the C5's own USB port, then
     tools/srp.py --port /dev/ttyACM0 cc pulses 433.92e6 [seconds]
     tools/srp.py --port /dev/ttyACM0 cc packets [seconds]
     tools/srp.py --port /dev/ttyACM0 cc stop
+    tools/srp.py --port /dev/ttyACM0 nrf info                  # nRF24 module (srp_nrf24.h)
+    tools/srp.py --port /dev/ttyACM0 nrf scan [first last] [seconds]    # one number: seconds
+    tools/srp.py --port /dev/ttyACM0 nrf carrier 40 [seconds]
+    tools/srp.py --port /dev/ttyACM0 nrf packets [seconds]
+    tools/srp.py --port /dev/ttyACM0 nrf stop
     tools/srp.py selftest            # codec checks against the C encoder's bytes; no device
 
 Wi-Fi mode (each command switches the C5 into Wi-Fi mode first when it is not in it; the C5 keeps
@@ -54,6 +59,7 @@ ERRORS = {1: "unknown message", 2: "bad request", 3: "busy", 4: "not allowed", 5
 MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now"]
 REGIONS = {0: "none", 1: "US/Canada", 2: "Licensed Laboratory"}
 T_CC_INFO, T_CC_CONFIG, T_CC_SWEEP, T_CC_PACKETS, T_CC_PULSES, T_CC_RSSI, T_CC_TX, T_CC_STOP = range(0x50, 0x58)
+T_NRF_INFO, T_NRF_CONFIG, T_NRF_SCAN, T_NRF_PACKETS, T_NRF_CARRIER, T_NRF_TX, T_NRF_STOP = range(0x58, 0x5F)
 
 
 def crc8(data):
@@ -826,6 +832,70 @@ def wifi_cmd(link, a):
         print("disconnected")
 
 
+def nrf_scan_req(first, last, dwell_us=0, samples=20, repeat=0):
+    """SRP_T_NRF_SCAN request, srp_nrf_scan_t (7 bytes)."""
+    return struct.pack("<BBHBH", first, last, dwell_us, samples, repeat)
+
+
+def nrf_carrier_req(channel, interval_ms=20, batch=50, samples=50):
+    """SRP_T_NRF_CARRIER request, srp_nrf_carrier_req_t (6 bytes)."""
+    return struct.pack("<BHHB", channel, interval_ms, batch, samples)
+
+
+def show_nrf_event(t, pl):
+    """One nRF24 event as a line (layouts in sapp_radio/shared/srp_nrf24.h)."""
+    if t == T_NRF_SCAN and len(pl) >= 5:
+        sweep, first, n, samples = struct.unpack_from("<HBBB", pl)
+        hits = pl[5:5 + n]
+        busy = sorted(((h, first + i) for i, h in enumerate(hits) if h), reverse=True)[:6]
+        print("sweep %d: channels %d-%d, %d passes, %s" % (
+            sweep, first, first + n - 1, samples,
+            ", ".join("ch %d (%d MHz) %d%%" % (ch, 2400 + ch, 100 * h // samples) for h, ch in busy)
+            if busy else "quiet"))
+    elif t == T_NRF_CARRIER and len(pl) >= 8:
+        t_ms, ch, samples, n = struct.unpack_from("<IBBH", pl)
+        hits = pl[8:8 + n]
+        print("carrier ch %d (%d MHz) at %u ms: %s of %d" % (ch, 2400 + ch, t_ms, " ".join(str(h) for h in hits), samples))
+    elif t == T_NRF_PACKETS and len(pl) >= 7:
+        t_ms, pipe, rpd, n = struct.unpack_from("<IBBB", pl)
+        print("packet at %u ms, pipe %d, RPD %d: %s" % (t_ms, pipe, rpd, pl[7:7 + n].hex()))
+    elif t == T_NRF_TX and len(pl) >= 8:
+        sent, acked, retries, lost = struct.unpack_from("<HHHH", pl)
+        print("sent %d, acked %d, retries %d, lost %d" % (sent, acked, retries, lost))
+    else:
+        print("event 0x%02x, %d bytes" % (t, len(pl)))
+
+
+def nrf_command(link, args):
+    sub = args[0] if args else "info"
+    num = [float(a) for a in args[1:]]
+    if sub == "info":
+        pl = link.call(T_NRF_INFO)
+        plus, st, job, ch, rf, cfg, pk, ok, fail = struct.unpack_from("<BBBBBBIII", pl)
+        print("nRF24%s status 0x%02x, job 0x%02x, channel %d (%d MHz), RF_SETUP 0x%02x, CONFIG 0x%02x, "
+              "%d packets, %d sent, %d failed" % ("L01+" if plus else "", st, job, ch, 2400 + ch, rf, cfg, pk, ok, fail))
+        return
+    if sub == "stop":
+        link.call(T_NRF_STOP)
+        print("stopped")
+        return
+    if sub == "scan":
+        first, last = (int(num[0]), int(num[1])) if len(num) >= 2 else (0, 125)
+        link.call(T_NRF_SCAN, nrf_scan_req(first, last))
+        secs = num[2] if len(num) >= 3 else num[0] if len(num) == 1 else 5
+    elif sub == "carrier" and num:
+        link.call(T_NRF_CARRIER, nrf_carrier_req(int(num[0])))
+        secs = num[1] if len(num) > 1 else 5
+    elif sub == "packets":
+        link.call(T_NRF_PACKETS, b"\x01")
+        secs = num[0] if num else 10
+    else:
+        raise RadioError("nrf: info, scan, carrier CH, packets or stop")
+    for t, pl in link.pump(secs):
+        show_nrf_event(t, pl)
+    link.call(T_NRF_STOP)
+
+
 def selftest():
     fails = 0
 
@@ -951,6 +1021,11 @@ def selftest():
     check(wifi_band_str(14) == "2.4 GHz" and wifi_band_str(36) == "5 GHz", "wifi band names")
     check(parse_mac("A0:b1:c2:d3:e4:f5") == bytes.fromhex("a0b1c2d3e4f5") and parse_ip("8.8.4.4") == bytes([8, 8, 4, 4]),
           "wifi address parsers")
+    # nRF24 payloads: the layouts that tests/host/test_nrf24.c checks in C
+    check(nrf_scan_req(0, 125, 300, 20, 5).hex() == "007d2c01140500", "nrf scan request")
+    check(nrf_carrier_req(40, 20, 100, 50).hex() == "281400640032", "nrf carrier request")
+    check(struct.calcsize("<BBBBBBIII") == 18, "nrf info size")
+    check(struct.calcsize("<HHHH") == 8, "nrf txdone size")
     print("selftest: %s" % ("ok" if fails == 0 else "%d failed" % fails))
     return 1 if fails else 0
 
@@ -959,7 +1034,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="serial port of the C5 (bench build: its USB port)")
     ap.add_argument("--baud", type=int, default=115200)
-    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "selftest",
+    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "nrf", "selftest",
                                     "154-config", "154-scan", "154-rx", "154-tx", "154-stats",
                                     "wifi-scan", "wifi-connect", "wifi-state", "wifi-ping", "wifi-ftm", "wifi-csi",
                                     "wifi-config", "wifi-disconnect"])
@@ -1033,6 +1108,8 @@ def main():
         elif a.cmd.startswith("wifi-"):
             wifi_cmd(link, a)
             return 0
+        elif a.cmd == "nrf":
+            nrf_command(link, a.args)
     except (RadioError, ValueError) as e:
         print("error:", e)
         return 1

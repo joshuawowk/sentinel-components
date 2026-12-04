@@ -128,8 +128,8 @@ not yet run on hardware, because no C5 is wired to a Tab5 yet.
   without a good frame, and `sapp_radio` pings once a second to keep the rate, so the next app
   finds the C5 at 115200.
 - **Messages so far:** hello (firmware version, protocol, C5 MAC, capabilities, region, mode),
-  ping, status, link rate, restart, region and mode, and the CC1101 module's (below). There are
-  no radio modes yet. 802.15.4,
+  ping, status, link rate, restart, region and mode, and the CC1101 and nRF24 modules' (below).
+  There are no radio modes yet. 802.15.4,
   the Thread radio co-processor, Wi-Fi, BLE, ESP-NOW and the SPI modules each come with the task
   that needs them, as message types registered with `svc_register()`. The C5 runs one 2.4 GHz
   mode at a time.
@@ -152,6 +152,22 @@ not yet run on hardware, because no C5 is wired to a Tab5 yet.
   (FCC 15.231(e), ISED RSS-210); Licensed Laboratory lifts these. Wiring on today's board: CS
   GPIO3, GDO0 GPIO4 (the nRF24's lines too, so one module at a time), GDO2 not wired. Console
   `cc1101`; PC bench `tools/srp.py cc`. Not yet run on hardware.
+- **nRF24 module** (`shared/srp_nrf24.h`, `include/sapp_radio_nrf24.h`, the C5's `mod_nrf24.c`):
+  an Ebyte E01-2G4M27SX (nRF24L01+ with a PA and an LNA) on the C5's SPI bus, probed at boot
+  (`SRP_CAP_NRF24`). Channels 0 to 125 (2400 to 2525 MHz) at 250 kbit/s, 1 and 2 Mbit/s. A channel
+  scan (how often the chip's RPD bit showed a carrier on each channel), packet receive on two
+  pipes (3 to 5 byte addresses, CRC, fixed or dynamic length up to 32 bytes), a carrier watch on
+  one channel for finding a signal, and transmit with or without auto-acknowledge, with retries
+  counted. Transmit follows the region: in US/Canada only 1 Mbit/s on channels 4 to 76 or
+  2 Mbit/s on channels 6 to 70, keeping the PA's spill out of the restricted band above
+  2483.5 MHz, at the chip's lowest setting (-18 dBm), which is still about +14 dBm out of the
+  module's PA (FCC 15.247 digital modulation, which needs a 6 dB bandwidth of at least 500 kHz,
+  so not 250 kbit/s; the module has no FCC ID of its own). Receiving with auto-acknowledge sends
+  acknowledgements, so it follows the same rules; the scan and the carrier watch never
+  acknowledge. Licensed Laboratory lifts these. Wiring on today's board: CSN GPIO3,
+  CE GPIO4 (the CC1101's lines too, so one module at a time: the C5 skips the nRF24 probe when
+  the CC1101 answered), IRQ not wired, so the C5 polls the chip. Console `nrf24`; PC bench
+  `tools/srp.py nrf`. Not yet run on hardware.
 - **Console:** `radio`, `radio ping [COUNT] [BYTES]`, `radio stat`, `radio rate BIT/S [rtscts]`,
   `radio mode NAME`, `radio reboot`.
 - **Tests.** `tests/host/test_srp.c` covers the codec and the parser (noise, damage, every split
