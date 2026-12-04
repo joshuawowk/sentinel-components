@@ -17,6 +17,9 @@
  * short (copy and signal a task), and make no radio calls from them (they return SRP_E_BUSY).
  * Pointers a callback receives, and the CSI samples, are valid only during the callback. Set the
  * callbacks before the C5 can send the events; they are plain pointers, not locked.
+ *
+ * Bridge mode as a network interface: sapp_radio_wifi_netif.h. Once started, it takes state and
+ * data events from radio_wifi_handle_event() before the callbacks below, which still fire.
  */
 #pragma once
 #include <stdbool.h>

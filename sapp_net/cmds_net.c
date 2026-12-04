@@ -76,6 +76,28 @@ static void cmd_wifi(int argc, char **argv)
                ip[0] ? ip : "-", net_rssi(), c6[0] ? c6 : "-", net_hostname(), psn, (unsigned long)net_tcp_kicks());
 }
 
+/* netif: which interface carries the app's traffic, and each extra interface (sapp_net.h). */
+static void cmd_netif(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    static const char *const names[] = {"none", "wifi", "eth", "extra"};
+    for (int i = 0; i < net_extra_count(); i++) {
+        net_extra_info_t x;
+        if (net_extra_info(i, &x)) {
+            console_line("extra %d \"%s\" %s ip %s prio %d%s%s", i, x.name, x.up ? "up" : "down", x.ip[0] ? x.ip : "-",
+                         x.route_prio, x.status[0] ? " " : "", x.status);
+        }
+    }
+    char ip[16];
+    net_ip(ip);
+    net_if_t a = net_active();
+    int ex = net_active_extra();
+    net_extra_info_t x;
+    console_ok("netif active %s%s%s ip %s mode %s", names[a], ex >= 0 ? " " : "",
+               ex >= 0 && net_extra_info(ex, &x) ? x.name : "", ip[0] ? ip : "-", net_mode());
+}
+
 /* Cap one connection's send buffer below TCP_SND_BUF (a test aid; lwIP has no SO_SNDBUF).
  * pcb->snd_buf counts free space and ACKs only return what was used, so lowering it on a
  * fresh connection caps the data it can have queued and in flight for good. Runs in the
@@ -300,5 +322,6 @@ void net_register_cmds(void)
                      cmd_tcpblast);
     console_register("udpblast", "udpblast HOST PORT [SECONDS] [KBPS] [SIZE]: paced UDP send test (tools/udp_sink.py)",
                      cmd_udpblast);
+    console_register("netif", "netif: the interface the app uses, and the extra interfaces", cmd_netif);
     console_register("wifi", "wifi [scan | connect <ssid> [pass] | forget | ant [int|ext]]: Wi-Fi status and setup", cmd_wifi);
 }
