@@ -20,6 +20,7 @@
 #include "lwip/sockets.h"
 #include "gfx.h"
 #include "json_flat.h"
+#include "remote_feed.h"
 #include "sapp.h"
 #include "sapp_handoff.h"
 #include "sn_remote.h"
@@ -63,6 +64,15 @@ static struct {
     uint32_t until;
 } s_out[OUT_MAX];                           /* signed out here */
 static int s_n_out;
+
+/* The phone's position and the app's alerts: kept before and after the server runs. */
+#define FIX_FRESH_US (60LL * 1000000)
+static portMUX_TYPE s_feed = portMUX_INITIALIZER_UNLOCKED;  /* everything below */
+static bool s_loc_on;
+static rf_fix_t s_fix;
+static int64_t s_fix_us;                    /* uptime it arrived; 0: none */
+static rf_ring_t s_ring;
+static char s_run[9];                       /* new each start of the app */
 
 static void lock(void)
 {
@@ -434,7 +444,7 @@ static int sessions_locked(void)
 static esp_err_t api_status(httpd_req_t *req)
 {
     const esp_app_desc_t *d = esp_app_get_description();
-    char name[96], proj[72], ver[72], ip[16] = "", j[440];
+    char name[96], proj[72], ver[72], ip[16] = "", j[520];
     jf_escape(sapp_info() ? sapp_info()->name : d->project_name, name, sizeof(name));
     jf_escape(d->project_name, proj, sizeof(proj));
     jf_escape(d->version, ver, sizeof(ver));
@@ -447,12 +457,16 @@ static esp_err_t api_status(httpd_req_t *req)
     int sessions = sessions_locked();
     bool pages = s_handler != NULL;
     unlock();
+    portENTER_CRITICAL(&s_feed);
+    bool loc = s_loc_on;
+    uint32_t alert_seq = s_ring.seq;
+    portEXIT_CRITICAL(&s_feed);
     time_t t = time(NULL);
     snprintf(j, sizeof(j),
              "{\"app\":{\"project\":\"%s\",\"name\":\"%s\",\"version\":\"%s\",\"uptime_s\":%lu,\"time\":%lu,"
-             "\"pages\":%s},\"wifi\":{\"ip\":\"%s\"},\"remote\":{\"sessions\":%d}}",
+             "\"pages\":%s,\"location\":%s,\"alert_seq\":%lu},\"wifi\":{\"ip\":\"%s\"},\"remote\":{\"sessions\":%d}}",
              proj, name, ver, (unsigned long)up_s(), (unsigned long)(t >= (time_t)MIN_CLOCK ? t : 0),
-             pages ? "true" : "false", ip, sessions);
+             pages ? "true" : "false", loc ? "true" : "false", (unsigned long)alert_seq, ip, sessions);
     return send_json(req, "200 OK", j);
 }
 
@@ -543,6 +557,68 @@ static esp_err_t api_start(httpd_req_t *req, const auth_t *a)
     return e;
 }
 
+/* POST /api/v1/location: the phone's position, once the app turned it on. */
+static esp_err_t api_location(httpd_req_t *req)
+{
+    portENTER_CRITICAL(&s_feed);
+    bool on = s_loc_on;
+    portEXIT_CRITICAL(&s_feed);
+    if (!on) {
+        return send_err(req, "404 Not Found", "This app does not use the phone's location.");
+    }
+    char body[BODY_MAX];
+    int n = read_body(req, body, sizeof(body));
+    rf_fix_t f;
+    if (n < 0 || !rf_fix_parse(body, (size_t)n, &f)) {
+        return send_err(req, "400 Bad Request",
+                        "Send {\"lat\", \"lon\", \"acc_m\", \"time\"} (and \"alt_m\", \"speed_mps\", \"course_deg\") in range.");
+    }
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_feed);
+    s_fix = f;
+    s_fix_us = now ? now : 1;
+    portEXIT_CRITICAL(&s_feed);
+    sapp_remote_headers(req);
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static void run_id_locked(void)
+{
+    if (!s_run[0]) {
+        snprintf(s_run, sizeof(s_run), "%08lx", (unsigned long)esp_random());
+    }
+}
+
+/* GET /api/v1/alerts?after=<seq>: the app's alerts newer than seq. */
+static esp_err_t api_alerts(httpd_req_t *req)
+{
+    char q[64], v[16];
+    uint32_t after = 0;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "after", v, sizeof(v)) == ESP_OK) {
+        after = (uint32_t)strtoul(v, NULL, 10);
+    }
+    rf_ring_t *r = heap_caps_malloc(sizeof(*r), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *j = heap_caps_malloc(RF_JSON_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!r || !j) {
+        heap_caps_free(r);
+        heap_caps_free(j);
+        return send_err(req, "500 Internal Server Error", "No memory.");
+    }
+    char run[sizeof(s_run)];
+    portENTER_CRITICAL(&s_feed);
+    run_id_locked();
+    memcpy(r, &s_ring, sizeof(*r));
+    memcpy(run, s_run, sizeof(run));
+    portEXIT_CRITICAL(&s_feed);
+    size_t n = rf_alerts_json(r, run, after, j, RF_JSON_MAX);
+    esp_err_t e = send_json(req, "200 OK", n ? j : "{}");
+    heap_caps_free(r);
+    heap_caps_free(j);
+    return e;
+}
+
 static esp_err_t route(httpd_req_t *req, const char *path, auth_t *a)
 {
     peer_ip(req, a->ip, sizeof(a->ip));
@@ -579,6 +655,12 @@ static esp_err_t route(httpd_req_t *req, const char *path, auth_t *a)
     }
     if (!strcmp(path, "/api/v1/apps/start")) {
         return post ? api_start(req, a) : send_err(req, "405 Method Not Allowed", "Use POST.");
+    }
+    if (!strcmp(path, "/api/v1/location")) {
+        return post ? api_location(req) : send_err(req, "405 Method Not Allowed", "Use POST.");
+    }
+    if (!strcmp(path, "/api/v1/alerts")) {
+        return get ? api_alerts(req) : send_err(req, "405 Method Not Allowed", "Use GET.");
     }
     return send_err(req, "404 Not Found", "Not while an app runs. Return to Sentinel for that.");
 }
@@ -822,4 +904,46 @@ void sapp_remote_set_handler(sapp_remote_handler_t fn)
     lock();
     s_handler = fn;
     unlock();
+}
+
+void sapp_remote_location(bool on)
+{
+    portENTER_CRITICAL(&s_feed);
+    s_loc_on = on;
+    if (!on) {
+        s_fix_us = 0;
+    }
+    portEXIT_CRITICAL(&s_feed);
+}
+
+bool sapp_remote_location_get(sapp_fix_t *fix)
+{
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_feed);
+    bool ok = s_loc_on && s_fix_us && now - s_fix_us < FIX_FRESH_US;
+    rf_fix_t f = s_fix;
+    int64_t at = s_fix_us;
+    portEXIT_CRITICAL(&s_feed);
+    if (!ok) {
+        return false;
+    }
+    fix->lat = f.lat;
+    fix->lon = f.lon;
+    fix->acc_m = f.acc_m;
+    fix->alt_m = f.alt_m;
+    fix->speed_mps = f.speed_mps;
+    fix->course_deg = f.course_deg;
+    fix->time = f.time;
+    fix->age_ms = (uint32_t)((now - at) / 1000);
+    return true;
+}
+
+void sapp_remote_notify(const char *title, const char *text)
+{
+    time_t t = time(NULL);
+    portENTER_CRITICAL(&s_feed);
+    run_id_locked();
+    uint32_t seq = rf_alert_add(&s_ring, t >= (time_t)MIN_CLOCK ? (uint32_t)t : 0, title, text);
+    portEXIT_CRITICAL(&s_feed);
+    ESP_LOGI(TAG, "alert %lu", (unsigned long)seq);
 }

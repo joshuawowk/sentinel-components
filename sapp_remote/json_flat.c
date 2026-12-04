@@ -2,6 +2,7 @@
 #include "json_flat.h"
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -245,6 +246,79 @@ int jf_bool(const char *s, size_t len, const char *key)
         return 0;
     }
     return -1;
+}
+
+bool jf_number(const char *s, size_t len, const char *key, double *out)
+{
+    rd_t r = {s, len, 0};
+    if (!find(&r, key)) {
+        return false;
+    }
+    /* JSON's grammar: -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)? */
+    size_t i = r.i, n = r.n;
+    const char *t = r.s;
+    if (i < n && t[i] == '-') {
+        i++;
+    }
+    if (i < n && t[i] == '0') {
+        i++;
+    } else if (i < n && t[i] >= '1' && t[i] <= '9') {
+        while (i < n && t[i] >= '0' && t[i] <= '9') {
+            i++;
+        }
+    } else {
+        return false;
+    }
+    if (i < n && t[i] == '.') {
+        size_t d = ++i;
+        while (i < n && t[i] >= '0' && t[i] <= '9') {
+            i++;
+        }
+        if (i == d) {
+            return false;
+        }
+    }
+    if (i < n && (t[i] == 'e' || t[i] == 'E')) {
+        i++;
+        if (i < n && (t[i] == '+' || t[i] == '-')) {
+            i++;
+        }
+        size_t d = i;
+        while (i < n && t[i] >= '0' && t[i] <= '9') {
+            i++;
+        }
+        if (i == d) {
+            return false;
+        }
+    }
+    if (i < n && strchr("0123456789+-.eE", t[i])) {
+        return false;                       /* such as 01 or 1.2.3 */
+    }
+    char buf[40];
+    size_t l = i - r.i;
+    if (l >= sizeof(buf)) {
+        return false;
+    }
+    memcpy(buf, t + r.i, l);
+    buf[l] = 0;
+    *out = strtod(buf, NULL);
+    return true;
+}
+
+bool jf_absent(const char *s, size_t len, const char *key)
+{
+    rd_t r = {s, len, 0};
+    if (find(&r, key)) {
+        return r.i + 4 <= r.n && !memcmp(r.s + r.i, "null", 4);
+    }
+    /* Not found: absent only when s is a well-formed object. */
+    rd_t w = {s, len, 0};
+    ws(&w);
+    if (w.i >= w.n || w.s[w.i] != '{' || !skip(&w, 0)) {
+        return false;
+    }
+    ws(&w);
+    return w.i == w.n;
 }
 
 bool jf_escape(const char *in, char *out, size_t cap)
