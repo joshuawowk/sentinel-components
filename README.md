@@ -114,7 +114,9 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
   Keys typed while a request is out go together in the next one (the Tab5 serves one request at
   a time). Input needs the header `X-Requested-With: sentinel-mirror`, so another site's page cannot send
   it with the browser's stored password. Five wrong passwords in a minute block logins for a
-  minute.
+  minute, but not for a browser that already gave the right password, so wrong guesses from
+  another host cannot cut off a viewer. Wrong passwords also count toward the device-wide
+  lockout in `sapp_auth.h`, which the network console shares.
 - An app calls `mirror_init()` after `gfx_init()` and `net_start()`, adds `sapp_mirror` and
   `sapp_tls` to its components and the HTTPS lines of `test_apps/build_all/sdkconfig.defaults` to its settings.
 - A view that draws straight into the frame buffers (`gfx_pause()`) is mirrored too, but the
@@ -349,6 +351,11 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   2026-12-03, with an ESP32 (rev 3.1, 4 MB flash) behind a CP2102 on a Tab5, it detected the chip,
   backed up its 4 MB, wrote a `hello_world` build folder with the MD5 check and showed the board's
   output; on this component it wrote the 4 MB backup back as a merged image in 61 s, checked.
+- **Refused writes (since v0.21.0):** a write is refused, before anything is written, when the
+  target reports flash encryption on, secure boot on or secure download mode (a plain image would
+  leave it unbootable), and when its flash size cannot be detected and the image does not give
+  one (`flash_size` in `flasher_args.json`). An ESP32 cannot report its security state, so it is
+  not checked there.
 - A compressed block waits as long as what it writes takes (40 s per MB, at least 3 s, as esptool
   allows): one 1 KB block of a blank area can stand for a megabyte of flash, and the library's own
   1 s per block made large merged images fail.

@@ -142,8 +142,12 @@ bool net_extra_info(int id, net_extra_info_t *out);
 int net_active_extra(void);     /* the id when net_active() is NET_IF_EXTRA, else -1 */
 
 /*
- * The network console: Sentinel's line protocol over TCP (setting con_port, default 2323,
- * 0 = off). A connection must send "auth <password>" (the app password) first.
+ * The network console: Sentinel's line protocol over TCP (setting con_port). Off by default
+ * since v0.21.0 (con_port 0; it was 2323): set con_port, for example to 2323, to turn it on.
+ * A connection must send "auth <password>" (the app password) first. It is clear text: the
+ * password and every command can be read by anyone who sees the network traffic, so turn it
+ * on only on a network you trust. Wrong passwords count toward the device-wide lockout
+ * (sapp_auth.h) and each one makes that connection wait a second.
  */
 void netcon_start(void);
 

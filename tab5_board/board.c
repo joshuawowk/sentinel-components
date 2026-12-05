@@ -151,7 +151,7 @@ int board_hp_detect_raw(void)
 bool board_charging(void)
 {
     uint8_t in = 0;
-    return rd(s_e2, PI4_IN, &in, 1) == ESP_OK && (in & E2_CHG_STAT);
+    return s_e2 && rd(s_e2, PI4_IN, &in, 1) == ESP_OK && (in & E2_CHG_STAT);
 }
 
 void board_power_off(void)
@@ -335,23 +335,34 @@ static void i2c_bus_recover(int sda, int scl)
 
 esp_err_t board_init(void)
 {
-    if (s_bus) {
+    /* Done only when every step worked: a call after a partial failure carries on from the
+     * step that failed instead of reporting success with the rails never set up. */
+    static bool s_inited;
+    if (s_inited) {
         return ESP_OK;
     }
-    i2c_bus_recover(31, 32);
-    s_lock = xSemaphoreCreateMutex();
-    i2c_master_bus_config_t bus_cfg = {
-        .i2c_port = 0,
-        .sda_io_num = 31,
-        .scl_io_num = 32,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .flags.enable_internal_pullup = true,
-    };
-    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_bus), TAG, "i2c bus");
-    board_kbd_claim_bus();      /* controller 1 is the keyboard's, before any app bus (keyboard.c) */
-    ESP_RETURN_ON_ERROR(board_i2c_add(0x43, 400000, &s_e1), TAG, "E1");
-    ESP_RETURN_ON_ERROR(board_i2c_add(0x44, 400000, &s_e2), TAG, "E2");
+    if (!s_bus) {
+        i2c_bus_recover(31, 32);
+        if (!s_lock) {
+            s_lock = xSemaphoreCreateMutex();
+        }
+        i2c_master_bus_config_t bus_cfg = {
+            .i2c_port = 0,
+            .sda_io_num = 31,
+            .scl_io_num = 32,
+            .clk_source = I2C_CLK_SRC_DEFAULT,
+            .glitch_ignore_cnt = 7,
+            .flags.enable_internal_pullup = true,
+        };
+        ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_bus), TAG, "i2c bus");
+        board_kbd_claim_bus();  /* controller 1 is the keyboard's, before any app bus (keyboard.c) */
+    }
+    if (!s_e1) {
+        ESP_RETURN_ON_ERROR(board_i2c_add(0x43, 400000, &s_e1), TAG, "E1");
+    }
+    if (!s_e2) {
+        ESP_RETURN_ON_ERROR(board_i2c_add(0x44, 400000, &s_e2), TAG, "E2");
+    }
     ESP_RETURN_ON_ERROR(expanders_init(), TAG, "expanders");
     ina_init();
     if (board_i2c_add(0x32, 400000, &s_rtc) != ESP_OK) {
@@ -364,5 +375,6 @@ esp_err_t board_init(void)
             wr8(s_rtc, 0x1E, (uint8_t)(c0 & ~0x40));
         }
     }
+    s_inited = true;
     return ESP_OK;
 }

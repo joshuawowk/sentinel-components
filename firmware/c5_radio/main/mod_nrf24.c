@@ -219,6 +219,7 @@ static uint32_t now_ms(void)
 typedef struct {
     uint8_t type;                   /* SRP_T_NRF_*; 0 or SRP_T_NRF_STOP: idle */
     srp_nrf_cfg_t cfg;              /* packets and transmit: the configuration the handler checked */
+    uint8_t region;                 /* the region the handler checked it under */
     union {
         srp_nrf_scan_t scan;
         srp_nrf_carrier_req_t carrier;
@@ -248,9 +249,15 @@ static QueueHandle_t s_linkq;           /* ESB link uplink packets (SRP_NRF_LINK
 static uint8_t s_link_ev[SRP_NRF_LINK_EV_HDR + 12 * (2 + SRP_NRF_PAYLOAD_MAX)];
 
 /* True when a newer request is waiting: the running job ends. */
+/* A transmitting job (transmit, carrier, link) was checked under one region: it ends when the
+ * region changes, so a job accepted under Licensed Laboratory never runs on under US/Canada. */
+static volatile bool s_job_gated;
+static volatile uint8_t s_job_region;
+
+/* True when a newer request is waiting, or the region changed under a transmitting job. */
 static bool superseded(void)
 {
-    return uxQueueMessagesWaiting(s_jobs) > 0;
+    return uxQueueMessagesWaiting(s_jobs) > 0 || (s_job_gated && s_svc->region != s_job_region);
 }
 
 static void take(void) { xSemaphoreTake(s_spi, portMAX_DELAY); }
@@ -690,6 +697,8 @@ static void task(void *arg)
         s_running = 0;
         xQueueReceive(s_jobs, &j, portMAX_DELAY);
         s_running = j.type;
+        s_job_region = j.region;
+        s_job_gated = j.type == SRP_T_NRF_TX || j.type == SRP_T_NRF_CARRIER || j.type == SRP_T_NRF_LINK;
         switch (j.type) {
         case SRP_T_NRF_SCAN:    job_scan(&j.u.scan); break;
         case SRP_T_NRF_PACKETS: job_packets(&j.cfg); break;
@@ -787,6 +796,7 @@ static int h_packets(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap,
     if (j.type == SRP_T_NRF_PACKETS) {
         portENTER_CRITICAL(&s_cfg_mux);
         j.cfg = s_cfg;
+        j.region = s->region;
         portEXIT_CRITICAL(&s_cfg_mux);
         /* auto-acknowledge answers each packet: the transmit rules apply */
         const char *no = srp_nrf_rx_check(s->region, &j.cfg);
@@ -805,6 +815,7 @@ static int h_carrier(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap,
     (void)rsp;
     (void)cap;
     job_t j = {.type = SRP_T_NRF_CARRIER};
+    j.region = s->region;
     if (!srp_nrf_carrier_req_get(req->payload, req->len, &j.u.carrier)) {
         return SRP_ERR_BAD_PAYLOAD;
     }
@@ -834,6 +845,7 @@ static int h_tx(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size
     }
     portENTER_CRITICAL(&s_cfg_mux);
     j.cfg = s_cfg;
+    j.region = s->region;
     portEXIT_CRITICAL(&s_cfg_mux);
     const char *no = srp_nrf_tx_check(s->region, &j.cfg);
     if (no) {
@@ -884,6 +896,7 @@ static int h_link(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, si
         const char *why = srp_nrf_link_check(&j.u.link);
         portENTER_CRITICAL(&s_cfg_mux);
         j.cfg = s_cfg;
+        j.region = s->region;
         portEXIT_CRITICAL(&s_cfg_mux);
         srp_nrf_regs_t r;
         if (!why) {

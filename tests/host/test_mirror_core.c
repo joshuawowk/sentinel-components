@@ -161,6 +161,37 @@ static void test_lockout(void)
     CHECK(!mi_lockout_blocked(&l, t + 11));
 }
 
+static void test_peers(void)
+{
+    mi_peers_t p;
+    mi_peers_clear(&p);
+    uint8_t a[16] = {192, 168, 1, 10}, b[16] = {192, 168, 1, 11}, z[16] = {0};
+    CHECK(!mi_peers_has(&p, a));
+    CHECK(!mi_peers_has(&p, z));            /* an empty slot is not the all-zero address */
+    mi_peers_add(&p, a, 100);
+    CHECK(mi_peers_has(&p, a));
+    CHECK(!mi_peers_has(&p, b));
+    mi_peers_drop(&p, a);                   /* a wrong password from a trusted peer */
+    CHECK(!mi_peers_has(&p, a));
+    /* Full: the oldest makes room. */
+    for (int i = 0; i < MI_PEERS; i++) {
+        uint8_t x[16] = {10, 0, 0, (uint8_t)i};
+        mi_peers_add(&p, x, 200 + i);
+    }
+    uint8_t first[16] = {10, 0, 0, 0}, second[16] = {10, 0, 0, 1};
+    mi_peers_add(&p, first, 300);           /* seen again: now the newest */
+    mi_peers_add(&p, a, 400);
+    CHECK(mi_peers_has(&p, a));
+    CHECK(mi_peers_has(&p, first));
+    CHECK(!mi_peers_has(&p, second));
+    mi_peers_add(&p, a, 500);               /* no duplicate slot */
+    int n = 0;
+    for (int i = 0; i < MI_PEERS; i++) {
+        n += p.seen_us[i] && memcmp(p.addr[i], a, 16) == 0;
+    }
+    CHECK(n == 1);
+}
+
 static void test_hash(void)
 {
     uint32_t a[4] = {1, 2, 3, 4}, b[4] = {1, 2, 3, 5};
@@ -177,6 +208,7 @@ int main(void)
     test_body();
     test_basic();
     test_lockout();
+    test_peers();
     test_hash();
     return DONE();
 }

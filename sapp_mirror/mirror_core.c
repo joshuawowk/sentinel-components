@@ -258,6 +258,53 @@ void mi_lockout_ok(mi_lockout_t *l)
     l->next = 0;
 }
 
+void mi_peers_clear(mi_peers_t *p)
+{
+    memset(p, 0, sizeof(*p));
+}
+
+static int peer_find(const mi_peers_t *p, const uint8_t addr[16])
+{
+    for (int i = 0; i < MI_PEERS; i++) {
+        if (p->seen_us[i] && memcmp(p->addr[i], addr, 16) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+bool mi_peers_has(const mi_peers_t *p, const uint8_t addr[16])
+{
+    return peer_find(p, addr) >= 0;
+}
+
+void mi_peers_add(mi_peers_t *p, const uint8_t addr[16], int64_t now_us)
+{
+    if (now_us < 1) {
+        now_us = 1;
+    }
+    int i = peer_find(p, addr);
+    if (i < 0) {
+        i = 0;
+        for (int k = 1; k < MI_PEERS; k++) {        /* a free slot, else the oldest */
+            if (p->seen_us[k] < p->seen_us[i]) {
+                i = k;
+            }
+        }
+        memcpy(p->addr[i], addr, 16);
+    }
+    p->seen_us[i] = now_us;
+}
+
+void mi_peers_drop(mi_peers_t *p, const uint8_t addr[16])
+{
+    int i = peer_find(p, addr);
+    if (i >= 0) {
+        p->seen_us[i] = 0;
+        memset(p->addr[i], 0, 16);
+    }
+}
+
 /* ---- frames ---- */
 
 uint32_t mi_hash(const uint32_t *words, size_t n)

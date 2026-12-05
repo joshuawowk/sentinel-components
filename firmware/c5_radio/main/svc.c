@@ -130,7 +130,15 @@ static int h_set_region(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t c
         svc_err_text(s, "unknown region");
         return SRP_ERR_BAD_PAYLOAD;
     }
-    if (region == SRP_REGION_LAB && sold) {
+    /* Once a request says "sold", Licensed Laboratory stays locked until the C5 restarts: a
+     * later request cannot drop the flag to unlock it. RAM only, so a bench unit that saw the
+     * flag gets lab mode back with a restart. The lock is advisory: the C5 has no sold state of
+     * its own and trusts the Tab5 side (README, rule 6). */
+    static bool sold_seen;
+    if (sold) {
+        sold_seen = true;
+    }
+    if (region == SRP_REGION_LAB && (sold || sold_seen)) {
         svc_err_text(s, "Licensed Laboratory is locked on sold units");
         return SRP_ERR_DENIED;
     }

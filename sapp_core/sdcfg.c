@@ -10,8 +10,9 @@
  * Settings from the SD card: /sdcard/sentinel/<app id>.ini, KEY=VALUE per line, the same
  * format as Sentinel's config.ini (blank lines and lines starting with # or ; are ignored,
  * a value may be "quoted"). Read once: afterwards the file is renamed to <id>.ini.done and
- * every secret value in it (keys ending in _pass, _pw, _token, _key) is overwritten with
- * spaces, so a password does not stay on the card. Values are never logged.
+ * every secret value in it (keys ending in _pass, _pw, _token, _key, in any case) is
+ * overwritten with spaces, so a password does not stay on the card. That holds whether or not
+ * the line was imported (a bad key name, NVS unavailable). Values are never logged.
  */
 static const char *TAG = "sdcfg";
 
@@ -27,6 +28,24 @@ static bool valid_key(const char *k)
         }
     }
     return true;
+}
+
+/* For blanking only: a setting's secret suffix, or a line that merely looks like one (a bad
+ * key name such as "wifi-pass" is not imported, but its value is still a password). */
+static bool looks_secret(const char *k)
+{
+    if (cfg_is_secret(k)) {
+        return true;
+    }
+    static const char *const sfx[] = {"pass", "pw", "password", "passwd", "token", "key", "secret", "psk"};
+    size_t n = strlen(k);
+    for (size_t i = 0; i < sizeof(sfx) / sizeof(sfx[0]); i++) {
+        size_t m = strlen(sfx[i]);
+        if (n >= m && strcmp(k + n - m, sfx[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static char *trim(char *s)
@@ -55,6 +74,10 @@ int sapp_sdcfg_import(const char *mount)
     while (fgets(line, sizeof(line), f)) {
         lineno++;
         long next = ftell(f);
+        size_t raw = strlen(line), eol = 0;     /* the line break, if the line has one */
+        while (eol < raw && (line[raw - 1 - eol] == '\n' || line[raw - 1 - eol] == '\r')) {
+            eol++;
+        }
         char *p = trim(line);
         char *eq = strchr(p, '=');
         if (*p && *p != '#' && *p != ';' && eq) {
@@ -73,17 +96,20 @@ int sapp_sdcfg_import(const char *mount)
             } else if (cfg_set_str(key, val) == ESP_OK) {
                 imported++;
                 ESP_LOGI(TAG, "imported %s", key);
-                if (cfg_is_secret(key)) {
-                    /* Blank the value in place: from after '=' to the end of the line. */
-                    long vstart = pos + (long)(eq + 1 - line);
-                    long vend = next;
-                    fseek(f, vstart, SEEK_SET);
-                    for (long i = vstart; i < vend - 1; i++) {
-                        fputc(' ', f);
-                    }
-                    fflush(f);
-                    fseek(f, next, SEEK_SET);
+            } else {
+                ESP_LOGW(TAG, "%s line %d: %s not stored", path, lineno, key);
+            }
+            if (looks_secret(key)) {
+                /* Blank the value in place, imported or not: from after '=' to the end of
+                 * the line, keeping the line break (a last line may have none). */
+                long vstart = pos + (long)(eq + 1 - line);
+                long vend = next - (long)eol;
+                fseek(f, vstart, SEEK_SET);
+                for (long i = vstart; i < vend; i++) {
+                    fputc(' ', f);
                 }
+                fflush(f);
+                fseek(f, next, SEEK_SET);
             }
         }
         pos = next;

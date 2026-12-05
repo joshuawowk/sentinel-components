@@ -198,11 +198,14 @@ esp_err_t sapp_init(const sapp_info_t *info)
         sapp_usb_c_to_console();
     }
     logring_init();
+    /* An app never erases NVS, not even when nvs_flash_init() asks for it (no free pages, or
+     * pages written by a newer NVS format): that would throw away the app password, the TLS
+     * and WireGuard keys and every setting without asking. The app runs on without its
+     * settings (the error is returned and logged) and the user decides what to do. */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_LOGW(TAG, "NVS unreadable (%s); erasing it", esp_err_to_name(err));
-        nvs_flash_erase();
-        err = nvs_flash_init();
+        ESP_LOGE(TAG, "NVS unreadable (%s): not erased; settings are unavailable this run",
+                 esp_err_to_name(err));
     }
     if (err == ESP_OK) {
         err = cfg_init();
