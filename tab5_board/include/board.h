@@ -93,6 +93,9 @@ int board_framebuffer_back_index(void);     /* 0 .. BOARD_FB_COUNT-1 */
  */
 bool board_framebuffer_put(const uint16_t *src, int w, int h, int quarter_turns, int x, int y,
                            void (*done)(void *arg), void *arg);
+/* The same for the w x h block at (sx, sy) of a picture whose rows are src_w pixels long. */
+bool board_framebuffer_put_part(const uint16_t *src, int src_w, int sx, int sy, int w, int h, int quarter_turns,
+                                int x, int y, void (*done)(void *arg), void *arg);
 /* Rows [y0, y1) of the back buffer were written by the CPU (pushes them out of the cache). */
 void board_framebuffer_commit(int y0, int y1);
 /*

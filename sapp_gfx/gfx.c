@@ -12,6 +12,8 @@
 #include "sapp_console.h"
 #include "gfx.h"
 #include "gfx_kbd.h"
+#include "gfx_priv.h"
+#include "vid_geom.h"
 
 static const char *TAG = "gfx";
 
@@ -81,7 +83,20 @@ void gfx_early_init(void)
 }
 
 bool gfx_ready(void) { return s_disp != NULL && s_ui_running; }
-void gfx_lock(void) { xSemaphoreTakeRecursive(s_lock, portMAX_DELAY); }
+/* Tasks blocked in gfx_lock(): gfx_video_show() lets them in before it takes the lock again. */
+static volatile uint32_t s_lock_waiting;
+
+void gfx_lock(void)
+{
+    if (xSemaphoreTakeRecursive(s_lock, 0) == pdTRUE) {
+        return;
+    }
+    __atomic_fetch_add(&s_lock_waiting, 1, __ATOMIC_RELAXED);
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    __atomic_fetch_sub(&s_lock_waiting, 1, __ATOMIC_RELAXED);
+}
+
+bool gfx_priv_lock_wanted(void) { return __atomic_load_n(&s_lock_waiting, __ATOMIC_RELAXED) != 0; }
 void gfx_unlock(void) { xSemaphoreGiveRecursive(s_lock); }
 int gfx_rotation(void) { return s_rot; }
 uint32_t gfx_idle_ms(void) { return s_disp ? lv_display_get_inactive_time(s_disp) : 0; }
@@ -175,18 +190,56 @@ static void add_area(lv_area_t *list, int *n, const lv_area_t *a)
     }
 }
 
+/* The parts of a outside hole (see vid_rect_minus): 0 to 4 of them. */
+static int area_minus(const lv_area_t *a, const lv_area_t *hole, lv_area_t out[4])
+{
+    vid_rect_t ra = {a->x1, a->y1, a->x2, a->y2}, rh = {hole->x1, hole->y1, hole->x2, hole->y2}, p[4];
+    int n = vid_rect_minus(&ra, &rh, p);
+    for (int i = 0; i < n; i++) {
+        out[i] = (lv_area_t){p[i].x1, p[i].y1, p[i].x2, p[i].y2};
+    }
+    return n;
+}
+
 /* LV_EVENT_RENDER_START: the areas this refresh will draw are now final. Drop the
- * stale areas they cover; the rest is copied before the first write (back_buffer_ready). */
+ * stale areas they cover; the rest is copied before the first write (back_buffer_ready).
+ * While the video window shows pictures nothing LVGL draws inside it is shown (flush_cb leaves
+ * it out): areas wholly inside it are not rendered at all, areas that leave one rectangle
+ * outside it are cut down to that, and the window is never anyone's stale area - every picture
+ * fills it, and a buffer LVGL swaps gets the latest picture's (vid_lvgl_done). */
 static void plan_sync_cb(lv_event_t *e)
 {
     (void)e;
+    vid_render_start();
+    lv_area_t win;
+    bool clip = vid_clip(&win);
+    lv_area_t parts[4];
+    if (clip) {
+        for (uint32_t j = 0; j < s_disp->inv_p; j++) {
+            if (s_disp->inv_area_joined[j]) {
+                continue;
+            }
+            int n = area_minus(&s_disp->inv_areas[j], &win, parts);
+            if (n == 0) {
+                s_disp->inv_area_joined[j] = 1;     /* LVGL skips joined areas */
+            } else if (n == 1) {
+                s_disp->inv_areas[j] = parts[0];
+            }
+        }
+    }
     int b = board_framebuffer_back_index();
     s_ndrawn = 0;
     for (uint32_t j = 0; j < s_disp->inv_p; j++) {
         if (!s_disp->inv_area_joined[j]) {
-            lv_area_t a = s_disp->inv_areas[j];
-            lv_display_rotate_area(s_disp, &a);
-            add_area(s_drawn, &s_ndrawn, &a);
+            int n = 1;
+            parts[0] = s_disp->inv_areas[j];
+            if (clip) {
+                n = area_minus(&s_disp->inv_areas[j], &win, parts);
+            }
+            for (int i = 0; i < n; i++) {
+                lv_display_rotate_area(s_disp, &parts[i]);
+                add_area(s_drawn, &s_ndrawn, &parts[i]);
+            }
         }
     }
     int k = 0;
@@ -233,6 +286,14 @@ static void back_buffer_ready(void)
     s_perf_cur.sync_us += us_since(t1);
 }
 
+static void put_wait(void);
+
+void gfx_priv_back_ready(void)
+{
+    put_wait();
+    back_buffer_ready();
+}
+
 /* A background copy has finished (interrupt context). */
 static void put_done(void *arg)
 {
@@ -274,6 +335,46 @@ static void flush_wait_cb(lv_display_t *disp)
     lv_display_flush_ready(disp);
 }
 
+/*
+ * Copies `part` of a rendered chunk (`area`, w pixels wide, at px) into the back buffer: by the
+ * accelerator when it takes the shape, else rotated by the CPU. With `may_leave` an accelerator
+ * copy is left running (flush_wait_cb collects it) and true is returned.
+ */
+static bool put_part(const uint8_t *px, int32_t w, const lv_area_t *area, const lv_area_t *part,
+                     lv_display_rotation_t rot, bool may_leave)
+{
+    lv_area_t dst = *part;
+    lv_display_rotate_area(s_disp, &dst);
+    int32_t sx = part->x1 - area->x1, sy = part->y1 - area->y1;
+    int32_t pw = lv_area_get_width(part), ph = lv_area_get_height(part);
+    s_put_busy = true;
+    s_put_geom[0] = (int)pw, s_put_geom[1] = (int)ph, s_put_geom[2] = (int)rot, s_put_geom[3] = (int)dst.x1;
+    s_put_geom[4] = (int)dst.y1;
+    if (!s_ppa_failed &&
+        board_framebuffer_put_part((const uint16_t *)px, w, sx, sy, pw, ph, rot, dst.x1, dst.y1, put_done, NULL)) {
+        if (may_leave) {
+            return true;
+        }
+        put_wait();
+        return false;
+    }
+    s_put_busy = false;
+    s_perf_cur.cpu_chunks++;
+    const uint8_t *src = px + ((size_t)sy * (size_t)w + (size_t)sx) * 2;
+    uint16_t *out = board_framebuffer_back() + (size_t)dst.y1 * BOARD_LCD_W + dst.x1;
+    if (rot == LV_DISPLAY_ROTATION_0) {
+        for (int32_t y = 0; y < ph; y++) {
+            memcpy(out + (size_t)y * BOARD_LCD_W, src + (size_t)y * w * 2, (size_t)pw * 2);
+        }
+    } else {
+        lv_draw_sw_rotate(src, out, pw, ph, w * 2, BOARD_LCD_W * 2, rot, LV_COLOR_FORMAT_RGB565);
+    }
+    int64_t tc = esp_timer_get_time();
+    board_framebuffer_commit(dst.y1, dst.y2 + 1);
+    s_perf_cur.commit_us += us_since(tc);
+    return false;
+}
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
     /* LVGL has collected the previous chunk's copy already (flush_wait_cb); make sure,
@@ -283,44 +384,32 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     back_buffer_ready();
     int64_t t0 = esp_timer_get_time();
     lv_display_rotation_t rot = lv_display_get_rotation(disp);
-    lv_area_t dst = *area;
-    lv_display_rotate_area(disp, &dst);
     int32_t w = lv_area_get_width(area), h = lv_area_get_height(area);
     s_perf_cur.chunks++;
     s_perf_cur.px += (uint32_t)(w * h);
     bool last = lv_display_flush_is_last(disp);
 
+    /* The parts outside the video window, while it shows pictures (usually all of the chunk). */
+    lv_area_t parts[4], win;
+    int n = 1;
+    parts[0] = *area;
+    if (vid_clip(&win)) {
+        n = area_minus(area, &win, parts);
+    }
     /* Copied in the background while LVGL renders the next chunk into the other draw
      * buffer; flush_wait_cb() collects it. The last must be in place before the swap. */
-    s_put_busy = true;
-    s_put_geom[0] = (int)w, s_put_geom[1] = (int)h, s_put_geom[2] = (int)rot, s_put_geom[3] = (int)dst.x1;
-    s_put_geom[4] = (int)dst.y1;
-    if (!s_ppa_failed && board_framebuffer_put((const uint16_t *)px, w, h, rot, dst.x1, dst.y1, put_done, NULL)) {
-        s_perf_cur.flush_us += us_since(t0);
-        if (!last && s_two_buffers) {
+    for (int i = 0; i < n; i++) {
+        if (put_part(px, w, area, &parts[i], rot, i == n - 1 && !last && s_two_buffers)) {
+            s_perf_cur.flush_us += us_since(t0);
             return;
         }
-        put_wait();
-    } else {
-        s_put_busy = false;
-        s_perf_cur.cpu_chunks++;
-        uint16_t *out = board_framebuffer_back() + (size_t)dst.y1 * BOARD_LCD_W + dst.x1;
-        if (rot == LV_DISPLAY_ROTATION_0) {
-            for (int32_t y = 0; y < h; y++) {
-                memcpy(out + (size_t)y * BOARD_LCD_W, px + (size_t)y * w * 2, (size_t)w * 2);
-            }
-        } else {
-            lv_draw_sw_rotate(px, out, w, h, w * 2, BOARD_LCD_W * 2, rot, LV_COLOR_FORMAT_RGB565);
-        }
-        int64_t tc = esp_timer_get_time();
-        board_framebuffer_commit(dst.y1, dst.y2 + 1);
-        s_perf_cur.commit_us += us_since(tc);
-        s_perf_cur.flush_us += us_since(t0);
     }
+    s_perf_cur.flush_us += us_since(t0);
 
     if (last) {
         /* Every other buffer now lacks what this refresh drew. Show this one from
-         * the next frame boundary on. */
+         * the next frame boundary on - or, while the video window shows pictures, with
+         * the next picture, which goes into this same buffer. */
         int b = board_framebuffer_back_index();
         for (int i = 0; i < BOARD_FB_COUNT; i++) {
             for (int j = 0; i != b && j < s_ndrawn; j++) {
@@ -328,7 +417,9 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
             }
         }
         s_ndrawn = 0;
-        board_framebuffer_swap();
+        if (!vid_lvgl_done()) {
+            board_framebuffer_swap();
+        }
     }
     lv_display_flush_ready(disp);
 }
@@ -545,6 +636,7 @@ static volatile bool s_paused;           /* gfx_pause(): someone else owns the p
 void gfx_pause(bool pause)
 {
     gfx_lock();
+    vid_pause(pause);
     s_paused = pause;
     if (!pause) {
         /* Whatever was drawn meanwhile is in none of LVGL's books: paint everything. */
@@ -577,6 +669,7 @@ static void ui_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
+        vid_ui_tick();
         int64_t t1 = esp_timer_get_time();
         int64_t now = t1;
         if (s_indev && lv_indev_get_scroll_obj(s_indev)) {

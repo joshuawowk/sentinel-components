@@ -22,6 +22,7 @@
 #include "espflash/flasher.h"
 #include "tc358743.h"
 #include "usb/uvc_host.h"
+#include "sdmmc_fix.h"
 
 static const void *const used[] = {
     (const void *)sapp_init,        /* sapp_core */
@@ -48,6 +49,7 @@ static const void *const used[] = {
     (const void *)board_init,       /* tab5_board */
     (const void *)tc358743_probe,   /* tc358743 */
     (const void *)uvc_host_install, /* usb_host_uvc */
+    (const void *)sdmmc_fix_get_stats, /* idf_fixes/esp_driver_sdmmc */
 };
 
 void app_main(void)

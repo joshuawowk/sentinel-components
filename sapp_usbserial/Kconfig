@@ -1,0 +1,10 @@
+menu "USB serial adapters (sapp_usbserial)"
+
+    config SAPP_USBSERIAL_FTDI
+        bool "FTDI adapters"
+        default y
+        help
+            Opening FTDI chips (0403:xxxx) needs esp-usb's FTDI driver, about 1.4 KB of flash.
+            Firmware that only reaches ESP chips' own USB ports and CP210x or CH34x bridges,
+            such as the launcher, can leave it out; an FTDI adapter then fails to open.
+endmenu
