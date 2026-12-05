@@ -46,9 +46,14 @@ guessed:
   blocks, with any unused tail of an alphanumeric message filled with non-printing characters (End
   of Message / End of Text / Null).
 
-The synchronisation (`0x7CD215D8`) and idle (`0x7A89C197`) codewords are the well-known POCSAG
-constants (the decoder's host tests round-trip them); M.584-2 gives them as the bit tables of §1.3.1
-and §1.3.4, which did not extract cleanly from the PDF text layer, so they were cross-checked
+The synchronisation and idle codewords are the well-known POCSAG constants `0x7CD215D8` and
+`0x7A89C197` (the decoder's host tests round-trip them). M.584-2 gives them as bit tables:
+§1.3.1 Table 1 reads out, bit for bit, as `0x7CD215D8` exactly (checked in the PDF text layer and the
+page-3 image). **The idle Table 2 (§1.3.4) does not**: both the text layer and the page-4 image read
+`0x7A`**`C9`**`C197`, which differs from the universal idle `0x7A89C197` by one bit (ITU bit 10, the
+x^22 position). `0x7AC9C197` is not a valid BCH(31,21) codeword (non-zero syndrome `0x1EE`, odd
+parity), whereas `0x7A89C197` is - so the printed Table 2 appears to carry a one-bit typo, and the
+decoder uses the valid, universally-implemented `0x7A89C197`. That value was also cross-checked
 against a public, non-GPL copy of the POCSAG specification ("Specification for a standard Code
 Format for use in Wide Area Radiopaging Systems", hosted at The Fringe,
 <http://fringe.davesource.com/Fringe/Hacking/Phreaking/Pagers/POCSAG_Format.html>, read 2026-12-05;

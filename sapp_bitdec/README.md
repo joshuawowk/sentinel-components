@@ -88,6 +88,12 @@ flags a page that ended because the input ran out rather than on an idle/address
   (`try_inverted`, default on) and reports `inverted`; `BITDEC_PRESYNC` takes the polarity from
   `opts->inverted` (sync on `0x15D8` normal, `0xEA27` inverted). The convention should be pinned on
   the bench once a real receiver exists.
+- **Filter phantom pages on the quality fields.** A POCSAG codeword is only 31 BCH bits, so random
+  RF noise decodes into the occasional "page" - in a 200k-packet fuzz, nearly every noise-page had
+  `corrected > 0` or `errors > 0`. Treat a page with any of `corrected`, `errors`, `incomplete` or
+  `truncated` set as suspect; a clean real page has all four zero/false. `bitdec_pocsag_format`
+  appends them as markers (`[corrected 2] [errors 1] [incomplete] [truncated]`) so a phantom does not
+  read like a real page in a log.
 - **Where the protocol details came from** and what was assumed: [`CLEAN-ROOM.md`](CLEAN-ROOM.md).
 
 ## Also here

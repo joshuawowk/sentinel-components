@@ -60,8 +60,9 @@ typedef struct {
     char     alpha[BITDEC_POCSAG_TEXT_MAX + 1];     /* the 7-bit alphanumeric reading */
     uint16_t msg_codewords;      /* message codewords used for this page */
     bool     truncated;          /* message bits exceeded the buffer (both readings then cut) */
-    bool     incomplete;         /* page ended because the input ran out, not an idle/address
-                                  * codeword: the message may continue past what was captured */
+    bool     incomplete;         /* page did NOT end on a clean idle/address codeword - the input ran
+                                  * out (flush / chunk end / broken batch) or an uncorrectable
+                                  * codeword cut it: the message may be unfinished or untrustworthy */
     uint8_t  corrected;          /* codewords fixed by single-bit correction */
     uint8_t  errors;             /* uncorrectable codewords (each ends the page) */
     bool     inverted;           /* the batch was received with inverted FSK polarity */
@@ -146,6 +147,9 @@ size_t bitdec_pocsag(const uint8_t *data, size_t nbits, int16_t rssi_x2, uint32_
 /* A one-line text form for logs and the UI:
  *   "POCSAG 1234567 fn 3 alpha \"CALL 112\""  /  "POCSAG 1234567 fn 0 num \"12345\""  /
  *   "POCSAG 1234567 fn 1 tone"
+ * Any quality fields that are set are appended as markers, so a noise-induced phantom page does not
+ * read like a real one in a log:
+ *   "POCSAG 1234567 fn 0 num \"12\" [corrected 2] [errors 1] [incomplete] [truncated]"
  * Returns the length written (not counting the terminating zero); the text is cut to fit cap. */
 size_t bitdec_pocsag_format(const bitdec_pocsag_msg_t *m, char *buf, size_t cap);
 

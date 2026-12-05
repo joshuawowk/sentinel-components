@@ -133,7 +133,8 @@ static void ctx_push(bitdec_pocsag_ctx_t *ctx, uint32_t value, unsigned count)
     }
 }
 
-/* Clear the page in progress, keeping the last feed's rssi/t for the next page. */
+/* Clear the page in progress. rssi_x2/t_ms are left as-is: they are re-latched when the next
+ * address codeword opens a page, so their value between pages does not matter. */
 static void ctx_reset_page(bitdec_pocsag_ctx_t *ctx)
 {
     ctx->active = false;
@@ -206,12 +207,16 @@ static void ctx_emit(bitdec_pocsag_ctx_t *ctx, bitdec_pocsag_msg_t *out, size_t 
 }
 
 /* Apply one already-polarity-corrected, BCH-fixed codeword to the context. frame_no (0..7) is the
- * codeword's frame number, used for an address codeword's low RIC bits. */
+ * codeword's frame number, used for an address codeword's low RIC bits. rssi_x2/t_ms are the stamp
+ * of the packet carrying this codeword; they are latched onto the page when the address codeword
+ * OPENS it, so a page carried across packets keeps the stamp of the packet that started it (not the
+ * one that closed it). */
 static void process_codeword(bitdec_pocsag_ctx_t *ctx, uint32_t cw, int fix, bool inverted,
-                             unsigned frame_no, bitdec_pocsag_msg_t *out, size_t max, size_t *nout)
+                             unsigned frame_no, int16_t rssi_x2, uint32_t t_ms,
+                             bitdec_pocsag_msg_t *out, size_t max, size_t *nout)
 {
-    if (fix < 0) {                               /* uncorrectable: end the current page */
-        if (ctx->active) { ctx->errors++; ctx_emit(ctx, out, max, nout, false); }
+    if (fix < 0) {                               /* uncorrectable: end the current page (cut) */
+        if (ctx->active) { ctx->errors++; ctx_emit(ctx, out, max, nout, true); }
         return;
     }
     if (cw == POCSAG_IDLE) {
@@ -224,6 +229,8 @@ static void process_codeword(bitdec_pocsag_ctx_t *ctx, uint32_t cw, int fix, boo
         ctx->address = (((cw >> 13) & 0x3FFFFu) << 3) | (uint32_t)(frame_no & 7u);
         ctx->function = (uint8_t)((cw >> 11) & 3u);
         ctx->inverted = inverted;
+        ctx->rssi_x2 = rssi_x2;                  /* latch the opening packet's stamp */
+        ctx->t_ms = t_ms;
         if (fix) ctx->corrected++;
     } else {                                     /* message codeword */
         if (ctx->active) {
@@ -250,8 +257,9 @@ size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t 
     bitcur_t c;
     bitcur_init(&c, data, nbits);
     size_t nout = 0;
-    ctx->rssi_x2 = rssi_x2;
-    ctx->t_ms = t_ms;
+    /* rssi_x2/t_ms are latched onto a page when its address codeword opens it (see
+     * process_codeword), not stored here - a page carried across packets must keep the stamp of the
+     * packet that opened it, not the one that closes it. */
 
     if (mode == BITDEC_PRESYNC) {
         /* The chunk begins at the first codeword of a batch; no leading sync. If the chunk holds
@@ -270,7 +278,7 @@ size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t 
             uint32_t cw = win32(&c, pos);
             if (inv) cw = ~cw;
             int fix = pocsag_fix(&cw);
-            process_codeword(ctx, cw, fix, inv, idx / 2u, out, max, &nout);
+            process_codeword(ctx, cw, fix, inv, idx / 2u, rssi_x2, t_ms, out, max, &nout);
             idx++;
             pos += 32;
         }
@@ -304,7 +312,7 @@ size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t 
             uint32_t cw = win32(&c, pos);
             if (inverted) cw = ~cw;
             int fix = pocsag_fix(&cw);
-            process_codeword(ctx, cw, fix, inverted, idx / 2u, out, max, &nout);
+            process_codeword(ctx, cw, fix, inverted, idx / 2u, rssi_x2, t_ms, out, max, &nout);
         }
         /* if the next 32 bits are a sync codeword the page continues across the batch boundary;
          * otherwise the branch above ends it. */
@@ -370,6 +378,20 @@ size_t bitdec_pocsag_format(const bitdec_pocsag_msg_t *m, char *buf, size_t cap)
         at = put(buf, cap, at, m->numeric);
         at = put(buf, cap, at, "\"");
     }
+    /* Quality markers: without these a noise-induced phantom page reads like a real one in a log.
+     * Callers should treat a page with any of these set as suspect (see README). */
+    if (m->corrected) {
+        at = put(buf, cap, at, " [corrected ");
+        at = put_u32(buf, cap, at, m->corrected);
+        at = put(buf, cap, at, "]");
+    }
+    if (m->errors) {
+        at = put(buf, cap, at, " [errors ");
+        at = put_u32(buf, cap, at, m->errors);
+        at = put(buf, cap, at, "]");
+    }
+    if (m->incomplete) at = put(buf, cap, at, " [incomplete]");
+    if (m->truncated)  at = put(buf, cap, at, " [truncated]");
     return at;
 }
 

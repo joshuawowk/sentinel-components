@@ -489,6 +489,149 @@ static void test_presync_inverted(void)
     CHECK(w[0].address != 1000000);
 }
 
+/* A page opened in one packet and closed in a later one keeps the stamp (rssi/t) of the packet that
+ * OPENED it, not the one that closed it: the stamp is latched at the address codeword. */
+static void test_carried_page_stamp(void)
+{
+    uint8_t d[5] = {1, 2, 3, 4, 5};
+    uint32_t p1[16];
+    fill_idle(p1);
+    p1[0] = enc_address(1000000, 0);
+    for (int i = 1; i <= 15; i++) p1[i] = enc_numeric(d, 5);   /* no terminator: page stays open */
+    uint32_t p2[16];
+    fill_idle(p2);
+    p2[0] = enc_numeric(d, 5);                  /* continues; p2[1..15] idle ends it */
+
+    uint8_t b1[64], b2[64];
+    size_t n1 = build_codewords(b1, p1);
+    size_t n2 = build_codewords(b2, p2);
+
+    bitdec_pocsag_ctx_t ctx;
+    bitdec_pocsag_init(&ctx);
+    bitdec_pocsag_msg_t m[4];
+    size_t got = bitdec_pocsag_feed(&ctx, b1, n1 * 8, BITDEC_PRESYNC, -40, 1000, NULL, m, 4);
+    CHECK(got == 0);
+    got += bitdec_pocsag_feed(&ctx, b2, n2 * 8, BITDEC_PRESYNC, -90, 60000, NULL, m + got, 4 - got);
+    CHECK(got == 1);
+    CHECK(m[0].address == 1000000);
+    CHECK(m[0].rssi_x2 == -40);                 /* opening packet, not the closing -90 */
+    CHECK(m[0].t_ms == 1000);                   /* opening packet, not the closing 60000 */
+}
+
+/* A message spanning three hardware-sync packets carries across both boundaries. Three full batches
+ * of message are longer than the buffer, so it also exercises truncation across packets. */
+static void test_three_packet_span(void)
+{
+    uint8_t d[5] = {1, 2, 3, 4, 5};
+    uint32_t p1[16], p2[16], p3[16];
+    fill_idle(p1); fill_idle(p2); fill_idle(p3);
+    p1[0] = enc_address(1000000, 0);
+    for (int i = 1; i <= 15; i++) p1[i] = enc_numeric(d, 5);   /* 15 msg codewords */
+    for (int i = 0; i <= 15; i++) p2[i] = enc_numeric(d, 5);   /* 16 msg codewords */
+    p3[0] = enc_numeric(d, 5);                  /* 1 msg codeword; p3[1..15] idle ends it */
+
+    uint8_t b1[64], b2[64], b3[64];
+    size_t n1 = build_codewords(b1, p1);
+    size_t n2 = build_codewords(b2, p2);
+    size_t n3 = build_codewords(b3, p3);
+
+    bitdec_pocsag_ctx_t ctx;
+    bitdec_pocsag_init(&ctx);
+    bitdec_pocsag_msg_t m[4];
+    size_t got = bitdec_pocsag_feed(&ctx, b1, n1 * 8, BITDEC_PRESYNC, -50, 1, NULL, m, 4);
+    got += bitdec_pocsag_feed(&ctx, b2, n2 * 8, BITDEC_PRESYNC, -50, 2, NULL, m + got, 4 - got);
+    CHECK(got == 0);                            /* still open after two packets */
+    got += bitdec_pocsag_feed(&ctx, b3, n3 * 8, BITDEC_PRESYNC, -50, 3, NULL, m + got, 4 - got);
+    got += bitdec_pocsag_flush(&ctx, m + got, 4 - got);
+    CHECK(got == 1);
+    CHECK(m[0].address == 1000000);
+    CHECK(m[0].msg_codewords == 32);            /* 15 + 16 + 1 */
+    CHECK(m[0].truncated == true);              /* 32 * 20 = 640 bits > the 560-bit buffer */
+    CHECK(m[0].incomplete == false);            /* ended on the idle in packet 3 */
+}
+
+/* An address codeword arriving in a later packet while a page is still open ends the open page
+ * cleanly (incomplete=false) and starts a new one. */
+static void test_late_address_while_open(void)
+{
+    uint8_t d[5] = {1, 2, 3, 4, 5};
+    uint32_t p1[16];
+    fill_idle(p1);
+    p1[0] = enc_address(1000000, 0);
+    for (int i = 1; i <= 15; i++) p1[i] = enc_numeric(d, 5);   /* no terminator: page A open */
+    uint32_t p2[16];
+    fill_idle(p2);
+    p2[0] = enc_address(2000000, 0);            /* a new address: ends page A, opens page B */
+    p2[1] = enc_numeric(d, 5);                  /* p2[2..15] idle ends page B */
+
+    uint8_t b1[64], b2[64];
+    size_t n1 = build_codewords(b1, p1);
+    size_t n2 = build_codewords(b2, p2);
+
+    bitdec_pocsag_ctx_t ctx;
+    bitdec_pocsag_init(&ctx);
+    bitdec_pocsag_msg_t m[4];
+    size_t got = bitdec_pocsag_feed(&ctx, b1, n1 * 8, BITDEC_PRESYNC, -50, 1, NULL, m, 4);
+    CHECK(got == 0);                            /* page A still open */
+    got += bitdec_pocsag_feed(&ctx, b2, n2 * 8, BITDEC_PRESYNC, -50, 2, NULL, m + got, 4 - got);
+    got += bitdec_pocsag_flush(&ctx, m + got, 4 - got);
+    CHECK(got == 2);
+    CHECK(m[0].address == 1000000);
+    CHECK(m[0].incomplete == false);            /* ended by the next address, a clean terminator */
+    CHECK(m[0].msg_codewords == 15);
+    CHECK(m[1].address == 2000000);
+}
+
+/* A corrupted idle codeword (its parity bit flipped) in a PRESYNC batch is still recognised as the
+ * idle terminator after parity repair, not kept as message bits or emitted as a phantom page. */
+static void test_corrupted_idle_presync(void)
+{
+    uint8_t d[5] = {1, 2, 3, 4, 5};
+    uint32_t cw[16];
+    fill_idle(cw);
+    cw[0] = enc_address(1000000, 0);
+    cw[1] = enc_numeric(d, 5);                  /* cw[2] idle terminates the page */
+    uint8_t buf[64];
+    size_t n = build_codewords(buf, cw);
+    buf[11] ^= 0x01;                            /* flip the parity bit of the idle at cw[2] */
+
+    bitdec_pocsag_ctx_t ctx;
+    bitdec_pocsag_init(&ctx);
+    bitdec_pocsag_msg_t m[4];
+    size_t got = bitdec_pocsag_feed(&ctx, buf, n * 8, BITDEC_PRESYNC, 0, 0, NULL, m, 4);
+    got += bitdec_pocsag_flush(&ctx, m + got, 4 - got);
+    CHECK(got == 1);                            /* one page; the repaired idle terminated it */
+    CHECK(m[0].address == 1000000);
+    CHECK(strcmp(m[0].numeric, "12345") == 0);
+    CHECK(m[0].incomplete == false);            /* a (repaired) idle is a clean terminator */
+}
+
+/* bitdec_pocsag_format appends quality markers so a phantom page does not read like a real one. */
+static void test_format_markers(void)
+{
+    char buf[128];
+    bitdec_pocsag_msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.proto = BITDEC_POCSAG;
+    m.address = 1000000;
+    m.has_message = true;
+    strcpy(m.numeric, "12");
+
+    bitdec_pocsag_format(&m, buf, sizeof(buf));
+    CHECK(strstr(buf, "num \"12\"") != NULL);
+    CHECK(strchr(buf, '[') == NULL);            /* a clean page carries no markers */
+
+    m.corrected = 2;
+    m.errors = 1;
+    m.incomplete = true;
+    m.truncated = true;
+    bitdec_pocsag_format(&m, buf, sizeof(buf));
+    CHECK(strstr(buf, "[corrected 2]") != NULL);
+    CHECK(strstr(buf, "[errors 1]") != NULL);
+    CHECK(strstr(buf, "[incomplete]") != NULL);
+    CHECK(strstr(buf, "[truncated]") != NULL);
+}
+
 /* truncated reflects the message exceeding the buffer, not an artificial per-reading cap: a long
  * numeric message that overflows the buffer sets it; a long alpha message that fits does not, even
  * though its numeric reading runs past 80 digits. Both are fed via PRESYNC so one page can hold
@@ -569,6 +712,11 @@ int main(void)
     test_page_split_across_packets();
     test_presync_embedded_sync();
     test_presync_inverted();
+    test_carried_page_stamp();
+    test_three_packet_span();
+    test_late_address_while_open();
+    test_corrupted_idle_presync();
+    test_format_markers();
     test_truncation();
     test_incomplete();
     test_inverted_polarity();
