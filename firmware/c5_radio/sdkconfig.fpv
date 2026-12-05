@@ -1,0 +1,3 @@
+# Adds the FPV video mode (receive only) to the build: off by default until bench-tested.
+#   idf.py -B build-fpv -D SDKCONFIG=build-fpv/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.fpv" build
+CONFIG_C5R_MODE_FPV=y

@@ -122,7 +122,7 @@ jobs:
     container: espressif/idf:v6.1
     steps:
       - uses: actions/checkout@v4
-      - name: Build the firmware and its bench variant
+      - name: Build the firmware, its bench variant, and the FPV mode (off by default)
         shell: bash
         working-directory: firmware/c5_radio
         run: |
@@ -130,3 +130,5 @@ jobs:
           idf.py build
           idf.py -B build-bench -D SDKCONFIG=build-bench/sdkconfig \
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
+          idf.py -B build-fpv -D SDKCONFIG=build-fpv/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.fpv" build

@@ -7,6 +7,7 @@ README's "C5 radio service" section describes the protocol and the link.
 State on 2026-12-03, version 0.1.0: the service core answers hello, ping, status, link rate,
 restart, region and mode. Later (2026-12-03 and 2026-12-04) the 802.15.4, Wi-Fi and ESP-NOW modes and the CC1101 and
 nRF24 modules were added; the 802.15.4 mode and the core were run on a XIAO ESP32-C5, the ESP-NOW mode not yet.
+Later on 2026-12-04 the FPV video mode (receive only, off by default) was added.
 
 ## Layout
 
@@ -17,10 +18,12 @@ nRF24 modules were added; the 802.15.4 mode and the core were run on a XIAO ESP3
 | `main/Kconfig.projbuild` | Menu "C5 radio service": the link, UART pins, fastest rate |
 | `sdkconfig.defaults` | Target esp32c5, 8 MB flash; the log on the C5's USB port, so the UART carries only the protocol |
 | `partitions.csv` | NVS, PHY data and one 3 MB app, for all the radio modes together |
+| `sdkconfig.fpv` | Adds the FPV video mode to either build: `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.fpv"` (CI builds it so the mode keeps compiling) |
 | `sdkconfig.bench` | USB build: the protocol on the C5's USB port, the log on UART0. For a PC on the bench, or the Tab5's USB-A port (`RADIO_LINK_USB`) |
 | `main/modes.h`, `modes.c` | Where radio modes and SPI modules plug in; tested by `tests/host/test_c5_modes.c` |
 | `main/modes_table.c` | The modes and modules built in, one line each |
 | `main/mode_espnow.c`, `Kconfig.mode_espnow` | ESP-NOW mode: a plain pipe for raw ESP-NOW frames on one channel (send, receive with an optional prefix filter, counters); types 0x40-0x43. The C5 holds no keys: the peers encrypt their own payloads. Codec: `sapp_radio/shared/srp_espnow.[ch]`; Tab5 calls: `sapp_radio/radio_espnow.c`; test: `tests/host/test_srp_espnow.c` |
+| `main/mode_fpv.c`, `Kconfig.mode_fpv` | FPV video mode, receive only: listens on one channel for an ESP32 camera FPV air unit (hx-esp32-cam-fpv raw broadcast, packet version 5), restores lost packets with the erasure code, and sends the newest whole JPEG frame the link can carry on to the Tab5; also a passive channel search. Types 0x80-0x84. Off by default (`CONFIG_C5R_MODE_FPV`) until bench-tested; `sdkconfig.fpv` switches it on. Codecs: `sapp_radio/shared/fpv_air.[ch]`, `srp_fpv.[ch]`; Tab5 calls: `sapp_radio/radio_fpv.c`; tests: `tests/host/test_fpv_air.c`, `test_srp_fpv.c` |
 | `main/spibus.c`, `Kconfig.mod_spibus` | The modules' shared SPI bus (SPI2: SCK 6, MOSI 7, MISO 2) |
 | `main/mod_cc1101.c`, `Kconfig.mod_cc1101` | CC1101 module (E07-433M20S): CS 3, GDO0 4, optional TX_EN/RX_EN; types 0x50-0x57 |
 | `main/mod_nrf24.c`, `Kconfig.mod_nrf24` | nRF24 module (E01-2G4M27SX): CSN 3, CE 4, IRQ not wired; types 0x58-0x5E. Skips its probe when the CC1101 answered on the same CS |
@@ -39,7 +42,7 @@ any mode, is probed at boot, and is offered only when it answers.
    option. Leave `svc.c`, `svc.h`, `main.c` and the link code alone; changes there go through the
    service core's owner.
 2. **Message types.** Take them from the range in `srp_msg.h`: 0x10 802.15.4, 0x20 Wi-Fi, 0x30 BLE,
-   0x40 ESP-NOW, 0x50 CC1101, 0x58 nRF24, 0x60 LoRa. Document each request, reply and event
+   0x40 ESP-NOW, 0x50 CC1101, 0x58 nRF24, 0x60 LoRa, 0x80 FPV video. Document each request, reply and event
    payload there, little-endian. A payload may only grow at the end. Events use the same types
    with `SRP_F_EVENT`. The protocol version changes only with the service core.
 3. **Lifecycle.** `init()` registers the message types with `svc_register()` once at boot (for a
