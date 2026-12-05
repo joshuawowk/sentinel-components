@@ -1195,7 +1195,10 @@ static int h_csi(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, siz
      * two for each frame: the L-LTF only when acquire_csi_force_lltf is set (ESP-IDF
      * wifi-vendor-features.rst, CSI). acquire_csi_legacy alone covers 11a/g frames only, so an
      * 11n or 11ax access point gave no records at all. A request for the L-LTF alone therefore
-     * acquires every frame type and forces the L-LTF. */
+     * acquires every frame type and forces the L-LTF, HE frames sent with DCM or beamforming
+     * included. The gateway ping replies that make the CSI traffic are unicast frames, which an
+     * access point may beamform to the C5: without these two, only the odd frame gave a record,
+     * in bursts far below the ping rate. */
     bool lltf_only = ltf == SRP_WIFI_CSI_LLTF;
     cfg.acquire_csi_legacy = (ltf & SRP_WIFI_CSI_LLTF) != 0;
     cfg.acquire_csi_force_lltf = lltf_only;
@@ -1204,6 +1207,8 @@ static int h_csi(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, siz
     cfg.acquire_csi_vht = lltf_only;
     cfg.acquire_csi_su = lltf_only || (ltf & SRP_WIFI_CSI_HE) != 0;
     cfg.acquire_csi_mu = lltf_only;
+    cfg.acquire_csi_dcm = lltf_only;
+    cfg.acquire_csi_beamformed = lltf_only;
     cfg.acquire_csi_he_stbc_mode = 2;
     s_csi_on = true;
     if (esp_wifi_set_csi_rx_cb(csi_cb, NULL) != ESP_OK || esp_wifi_set_csi_config(&cfg) != ESP_OK ||
