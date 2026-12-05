@@ -127,6 +127,12 @@ add_executable(test_rfdec test_rfdec.c ${RFDEC}/rfdec.c)
 target_include_directories(test_rfdec PRIVATE ${RFDEC}/include)
 add_test(NAME test_rfdec COMMAND test_rfdec)
 
+# sapp_bitdec: FSK/NRZ bitstream decoders (POCSAG) and shared bit helpers (plain C).
+set(BITDEC ${CMAKE_CURRENT_LIST_DIR}/../../sapp_bitdec)
+add_executable(test_bitdec test_bitdec.c ${BITDEC}/bitdec.c)
+target_include_directories(test_bitdec PRIVATE ${BITDEC}/include)
+add_test(NAME test_bitdec COMMAND test_bitdec)
+
 # sapp_ethdec: Ethernet frame decoders, link statistics and PCAP files (plain C).
 set(ETHDEC ${CMAKE_CURRENT_LIST_DIR}/../../sapp_ethdec)
 add_executable(test_ethdec test_ethdec.c ${ETHDEC}/ethd_frame.c ${ETHDEC}/ethd_l2.c ${ETHDEC}/ethd_l3.c

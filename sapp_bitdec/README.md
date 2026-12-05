@@ -1,0 +1,55 @@
+# sapp_bitdec
+
+Decoders for FSK/NRZ bitstream radio protocols, as the CC1101 packet job delivers them
+(`sapp_radio`: `srp_cc_packet_t.data` + `.len`). The input is a **bitstream** - bytes plus a bit
+count - not the pulse/gap timings that [`sapp_rfdec`](../sapp_rfdec) decodes. Plain C99, no
+ESP-IDF, no heap. `tests/host/test_bitdec.c` runs it on a PC. Header: `include/bitdec.h`.
+
+| Protocol | What comes out |
+|---|---|
+| POCSAG (ITU-R M.584) | 21-bit capcode (RIC), function 0-3, and both the numeric and the 7-bit alphanumeric reading of the message; per-page error-correction counts |
+
+```c
+bitdec_pocsag_msg_t m[8];
+size_t n = bitdec_pocsag(pkt.data, (size_t)pkt.len * 8, pkt.rssi_x2, pkt.t_ms, NULL, m, 8);
+for (size_t i = 0; i < n; i++) {
+    char line[96];
+    bitdec_pocsag_format(&m[i], line, sizeof line);   /* "POCSAG 1234567 fn 3 alpha \"CALL 112\"" */
+}
+```
+
+## Feeding it from the radio
+
+POCSAG is 512/1200/2400 bps 2-FSK, NRZ. Configure the CC1101 packet job (`SRP_T_CC_CONFIG`,
+`srp_cc_cfg_t`) for 2-FSK at the chosen rate and either:
+
+- **Hardware sync** on one half of the frame-synchronisation codeword `0x7CD215D8`, e.g. `0x15D8`,
+  with a fixed length of one batch (16 x 32 bits = 64 bytes). Each batch then arrives byte-aligned
+  at its first codeword. The chip consumes the sync word, so the decoder never sees it; feed the
+  batch bytes and the decoder re-synchronises on them.
+- **Carrier sense** (`SRP_CC_SYNC_CS`, no sync word) with a fixed length. The bytes are then not
+  bit-aligned; the decoder does a bit-level search for the sync codeword itself.
+
+Either way, `bitdec_pocsag()` scans the whole bitstream for the sync codeword (both FSK
+polarities when `try_inverted`), reads each batch's codewords, follows a message across batch
+boundaries, and corrects single-bit errors (BCH(31,21) plus the even-parity bit).
+
+## Things to know
+
+- **Receive frequency is the open problem, not this code.** North American paging is 929-932 MHz
+  (plus VHF 152-159), European paging about 466 MHz - all outside the CC1101 datasheet bands that
+  `srp_cc_freq_ok()` allows, and outside the E07-433M20S front end (425-450.5 MHz). The current
+  Sentinel radio cannot tune a real POCSAG channel. This decoder is host-tested and ready for a
+  receiver that can; device/app POCSAG work waits on hardware (a bench measurement to justify
+  widening the frequency check, or another front end).
+- **Character set is not signalled.** POCSAG does not say whether a message is numeric or
+  alphanumeric. Both readings are always produced; `function == 3` is the usual (not mandated)
+  hint for alphanumeric, exposed as `alpha_is_hint`.
+- **Where the protocol details came from** and what was assumed: [`CLEAN-ROOM.md`](CLEAN-ROOM.md).
+
+## Also here
+
+- `bitcur_*` - a read-only bit cursor (MSB first within each byte).
+- `bitdec_manchester()` - a Manchester / differential-Manchester helper for the TPMS decoders to
+  come. Vendor TPMS profiles are not in this first version; see `CLEAN-ROOM.md` for why scope is
+  gated on citable sources and real captures.
