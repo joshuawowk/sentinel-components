@@ -20,6 +20,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_espflash/` | Flashing ESP chips on USB-A: detect, write with MD5 check, erase, back up, from images on the SD card |
 | `sapp_radio/` | The link to the C5 radio service, Sentinel's own firmware on the ESP32-C5 |
 | `sapp_rfdec/` | Decoders for 433/315 MHz on-off-keyed remotes (EV1527, PT2262, HT12E) and Oregon Scientific sensors, from the CC1101 module's pulse captures |
+| `sapp_ethdec/` | Ethernet frame decoders (LLDP, CDP, STP, ARP, DHCP, IPv6 router advertisements, protocol mix), link statistics and PCAP/pcapng files, for the Ethernet tap and diagnostic apps |
 | `tab5_audio/` | Speaker, headphone jack and the two microphones (ES8388 + ES7210 on one I2S port) |
 | `tab5_camera/` | The built-in camera (SC202CS on MIPI-CSI through esp_video): newest-frame capture, grey pictures |
 | `sapp_scan/` | Barcode and QR code reading (zxing-cpp's readers, Apache-2.0) behind a C API |

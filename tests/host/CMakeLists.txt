@@ -127,6 +127,13 @@ add_executable(test_rfdec test_rfdec.c ${RFDEC}/rfdec.c)
 target_include_directories(test_rfdec PRIVATE ${RFDEC}/include)
 add_test(NAME test_rfdec COMMAND test_rfdec)
 
+# sapp_ethdec: Ethernet frame decoders, link statistics and PCAP files (plain C).
+set(ETHDEC ${CMAKE_CURRENT_LIST_DIR}/../../sapp_ethdec)
+add_executable(test_ethdec test_ethdec.c ${ETHDEC}/ethd_frame.c ${ETHDEC}/ethd_l2.c ${ETHDEC}/ethd_l3.c
+               ${ETHDEC}/ethd_text.c ${ETHDEC}/ethd_stats.c ${ETHDEC}/ethd_pcap.c)
+target_include_directories(test_ethdec PRIVATE ${ETHDEC}/include ${ETHDEC})
+add_test(NAME test_ethdec COMMAND test_ethdec)
+
 add_executable(test_nrf24 test_nrf24.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_nrf24.c)
 target_include_directories(test_nrf24 PRIVATE ${SRP})
 add_test(NAME test_nrf24 COMMAND test_nrf24)
