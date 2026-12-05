@@ -98,7 +98,9 @@ S=$(run vstat); V=$(run video)
 has "$(tag "closes the dialog")" "dialog=0" "$S"
 has "window live again" "state=live" "$V"
 shot back
-color "pictures again where the dialog was (magenta bar)" "$OUT/back.png" 713 300 eb10eb 40
+# x 750: the magenta bar (screen x 641..785) right of where the moving box can be (its right edge in
+# the third picture is x 713, the fourth starts at 821)
+color "pictures again where the dialog was (magenta bar)" "$OUT/back.png" 750 300 eb10eb 40
 
 # ---- Esc again presses Back: the window closes
 esc vback
