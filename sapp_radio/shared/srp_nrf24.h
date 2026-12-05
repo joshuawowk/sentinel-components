@@ -26,7 +26,8 @@
  *                     SRP_ERR_DENIED (with the reason) when the region does not allow it.
  *                     event: srp_nrf_txdone_t when it has been sent.
  *   SRP_T_NRF_STOP    request empty. reply empty. Stops the current job; the chip powers down.
- *   0x5F              unused.
+ *   SRP_T_NRF_LINK    request u8 op, then the op's part (see "ESB link" below). events:
+ *                     srp_nrf_link_ev_t, acknowledgement payloads and link counters.
  *
  * Plain C with no ESP-IDF dependency: both ends compile this file and tests/host checks it.
  */
@@ -47,6 +48,7 @@ enum {
     SRP_T_NRF_CARRIER = 0x5C,
     SRP_T_NRF_TX      = 0x5D,
     SRP_T_NRF_STOP    = 0x5E,
+    SRP_T_NRF_LINK    = 0x5F,
 };
 
 #define SRP_NRF_CH_MAX      125u    /* channels 0 to 125: 2400 + channel MHz */
@@ -252,6 +254,83 @@ const char *srp_nrf_build(const srp_nrf_cfg_t *c, bool rx, srp_nrf_regs_t *out);
 #define SRP_NRF_USCA_2M_LO_CH   6u
 #define SRP_NRF_USCA_2M_HI_CH   70u
 #define SRP_NRF_USCA_MAX_DBM    (-18)
+
+/* --- ESB link (SRP_T_NRF_LINK) ---
+ *
+ * The C5 runs the chip as an Enhanced ShockBurst primary transmitter that keeps a link to one
+ * device, the way a Bitcraze Crazyradio talks to a Crazyflie: it sends the packets the Tab5
+ * queues and, while none wait, a short poll packet; each acknowledgement's payload (the
+ * device's data) comes back in SRP_T_NRF_LINK events. It polls again at once after an
+ * acknowledgement that carried data or after sending a queued packet (more is likely to
+ * follow), else every idle_ms.
+ *
+ * The link uses the CONFIG's channel, rate, power, address, CRC, retries and retry_us, and
+ * always runs with auto-acknowledge, dynamic payload length and acknowledgement payloads on
+ * pipe 0 (srp_nrf_build_link). The wait for an acknowledgement must leave room for a 32-byte
+ * payload: retry_us >= 500 at 1 and 2 Mbit/s, >= 1500 at 250 kbit/s. The transmit rules
+ * apply (srp_nrf_tx_check). A queued packet whose acknowledgement does not come after the
+ * chip's retries is sent again, unchanged (same packet ID, so the device drops a copy it
+ * already has), up to `resend` more times, then counted lost. A lost poll is just counted.
+ *
+ *   request: u8 op, then
+ *     SRP_NRF_LINK_STOP   nothing. reply empty. (SRP_T_NRF_STOP, a CONFIG or another job also
+ *                         end the link.)
+ *     SRP_NRF_LINK_START  srp_nrf_link_t. reply empty; SRP_ERR_DENIED when the region does not
+ *                         allow the CONFIG, SRP_ERR_BAD_PAYLOAD for bad values.
+ *     SRP_NRF_LINK_SEND   u8 len (1..32), then the packet. reply u8: free queue slots after it.
+ *                         SRP_ERR_BUSY when the queue is full, SRP_ERR_MODE when no link runs.
+ *   event: SRP_NRF_LINK_EV_HDR bytes (srp_nrf_link_ev_t), then n records of u8 flags, u8 len
+ *          (1..32), len bytes: the acknowledgement payloads, oldest first. An event goes out
+ *          when payloads have waited 2 ms, when the next would not fit, every 100 ms with the
+ *          counters alone, and once when the link ends (SRP_NRF_LINKE_STOPPED). */
+enum { SRP_NRF_LINK_STOP = 0, SRP_NRF_LINK_START = 1, SRP_NRF_LINK_SEND = 2 };
+
+typedef struct {
+    uint16_t idle_ms;               /* poll gap while nothing waits and the last ack was empty, 0..1000 */
+    uint8_t resend;                 /* more attempts for a queued packet after the chip's retries, 0..15 */
+    uint8_t poll_len;               /* 1..4 */
+    uint8_t poll[4];                /* the poll packet (a Crazyflie: 0xFF, the CRTP null packet) */
+} srp_nrf_link_t;
+#define SRP_NRF_LINK_LEN 8u
+#define SRP_NRF_LINK_QUEUE 16u      /* uplink packets the C5 holds */
+
+#define SRP_NRF_LINK_EV_HDR 16u
+#define SRP_NRF_LINKE_STOPPED 0x01u /* the link ended: this is its last event */
+#define SRP_NRF_LINKR_POLL 0x01u    /* the record answered a poll (else a queued packet) */
+typedef struct {
+    uint32_t t_ms;                  /* C5 time */
+    uint16_t sent;                  /* packets sent since the previous event, polls included */
+    uint16_t acked;                 /* of those, acknowledged */
+    uint16_t retries;               /* retransmits (the chip's ARC_CNT, summed) */
+    uint16_t lost;                  /* given up: polls after the chip's retries, queued packets after resends */
+    uint8_t queue_free;             /* free uplink slots now */
+    uint8_t n;                      /* records */
+    uint8_t flags;                  /* SRP_NRF_LINKE_* */
+    const uint8_t *recs;            /* _get: the records; _put: ignored */
+    size_t recs_len;
+} srp_nrf_link_ev_t;
+typedef struct {
+    uint8_t flags;                  /* SRP_NRF_LINKR_* */
+    uint8_t len;                    /* 1..32 */
+    const uint8_t *data;
+} srp_nrf_link_rec_t;
+
+size_t srp_nrf_link_put(uint8_t *out, size_t cap, const srp_nrf_link_t *l);
+bool srp_nrf_link_get(const uint8_t *in, size_t len, srp_nrf_link_t *l);
+/* NULL when usable, else the reason. */
+const char *srp_nrf_link_check(const srp_nrf_link_t *l);
+/* The event header (the records follow it in out; the caller writes them, see
+ * srp_nrf_link_rec_put). _get checks that the n records fill the rest exactly. */
+size_t srp_nrf_link_ev_put(uint8_t *out, size_t cap, const srp_nrf_link_ev_t *ev);
+bool srp_nrf_link_ev_get(const uint8_t *in, size_t len, srp_nrf_link_ev_t *ev);
+/* Append one record at out + *off; false (nothing written) when it does not fit in cap. */
+bool srp_nrf_link_rec_put(uint8_t *out, size_t cap, size_t *off, const srp_nrf_link_rec_t *r);
+/* Iterate: size_t off = 0; srp_nrf_link_rec_t r; while (srp_nrf_link_rec_next(&ev, &off, &r)) { ... } */
+bool srp_nrf_link_rec_next(const srp_nrf_link_ev_t *ev, size_t *off, srp_nrf_link_rec_t *r);
+/* The register image of the link for this configuration: auto-acknowledge, dynamic payload
+ * length and acknowledgement payloads on pipe 0, transmit mode. NULL, or why it is unusable
+ * (including a retry wait too short for a 32-byte acknowledgement payload). */
+const char *srp_nrf_build_link(const srp_nrf_cfg_t *c, srp_nrf_regs_t *out);
 
 /* Can this configuration transmit in this region? NULL when it may, else the reason. */
 const char *srp_nrf_tx_check(uint8_t region, const srp_nrf_cfg_t *c);
