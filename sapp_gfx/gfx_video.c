@@ -450,6 +450,12 @@ fail:
     }
 out:
     gfx_unlock();
+    if (gfx_priv_lock_wanted()) {
+        /* A task showing pictures back to back takes the lock again at once, before the UI task
+         * or the console - woken by its release - get to run: LVGL (touch, Esc, everything
+         * around the window) would stop for as long as pictures come. Let them in first. */
+        vTaskDelay(1);
+    }
     return err;
 }
 
@@ -459,7 +465,8 @@ out:
 
 static const char *const FMT_NAME[] = {"rgb565", "rgb888", "yuv420"};
 
-static void print_stats(void)
+/* The window's state and timing; the last line is the command's "ok:" unless `more` follows. */
+static void print_stats(bool more)
 {
     gfx_lock();
     vid_stats_t st = s_vid.st;
@@ -478,9 +485,10 @@ static void print_stats(void)
                      (unsigned)st.frames, fps10 / 10, fps10 % 10, MS(st.blit_us / st.frames), MS(st.blit_max),
                      MS(st.show_us / st.frames), MS(st.show_max));
     }
-    console_ok("video frames=%u fills=%u copies=%u deferred=%u merged=%u covered=%u errors=%u bad=%u state=%s",
-               (unsigned)st.frames, (unsigned)st.fills, (unsigned)st.copies, (unsigned)st.deferred,
-               (unsigned)st.merged, (unsigned)st.covered, (unsigned)st.errors, (unsigned)st.bad, state);
+    void (*end)(const char *fmt, ...) = more ? console_line : console_ok;
+    end("video frames=%u fills=%u copies=%u deferred=%u merged=%u covered=%u errors=%u bad=%u state=%s",
+        (unsigned)st.frames, (unsigned)st.fills, (unsigned)st.copies, (unsigned)st.deferred, (unsigned)st.merged,
+        (unsigned)st.covered, (unsigned)st.errors, (unsigned)st.bad, state);
 }
 
 /* A test picture: eight colour bars, a white box at column `box` (8 columns wide of 64). */
@@ -603,7 +611,7 @@ static void cmd_video(int argc, char **argv)
                 }
             }
         }
-        print_stats();
+        print_stats(true);
         gfx_video_close();
         heap_caps_free(buf);
         unsigned n = shown + aside + other;
@@ -611,7 +619,7 @@ static void cmd_video(int argc, char **argv)
                    (unsigned)other, n ? (unsigned)(draw_us / 1000 / n) : 0, (unsigned)(shown / (unsigned)secs));
         return;
     }
-    print_stats();
+    print_stats(false);
 }
 
 void gfx_video_register_cmd(void)

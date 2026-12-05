@@ -56,14 +56,14 @@ has "window closed at start" "state=closed" "$(run video)"
 
 # ---- pictures in the picture area under the header (as CCTV full screen)
 has "window opens" "ok: vopen 0 56 1280x664" "$(run vopen)"
-has "pictures start" "ok: vplay" "$(run vplay 60 yuv420 640 360)"
+has "pictures start" "ok: vplay" "$(run vplay 120 yuv420 640 360)"
 sleep 3
 V=$(run video)
 has "window live" "state=live" "$V"
 [ "$(field "$V" frames)" -gt 10 ] 2>/dev/null && pass "pictures shown ($(field "$V" frames))" || fail "pictures shown" "$V"
 S=$(run vstat)
 [ "$(field "$S" aside)" = 0 ] && pass "no picture fell back to LVGL" || fail "no picture fell back" "$S"
-echo "INFO $(runall video | grep -E "^picture|^frames")"
+echo "INFO $(runall video | grep -E "^picture|^frames" | paste -sd " ")"
 shot live1
 # fit: 640x360 at 29/16, 2 columns trimmed each side: 1152x652 at 64,6 in the window (screen x 64..1215,
 # y 62..713); bar i (80 source columns) is centred on screen x 64 + (80i + 38) * 29/16

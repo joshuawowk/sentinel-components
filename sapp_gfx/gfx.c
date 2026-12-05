@@ -83,7 +83,20 @@ void gfx_early_init(void)
 }
 
 bool gfx_ready(void) { return s_disp != NULL && s_ui_running; }
-void gfx_lock(void) { xSemaphoreTakeRecursive(s_lock, portMAX_DELAY); }
+/* Tasks blocked in gfx_lock(): gfx_video_show() lets them in before it takes the lock again. */
+static volatile uint32_t s_lock_waiting;
+
+void gfx_lock(void)
+{
+    if (xSemaphoreTakeRecursive(s_lock, 0) == pdTRUE) {
+        return;
+    }
+    __atomic_fetch_add(&s_lock_waiting, 1, __ATOMIC_RELAXED);
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    __atomic_fetch_sub(&s_lock_waiting, 1, __ATOMIC_RELAXED);
+}
+
+bool gfx_priv_lock_wanted(void) { return __atomic_load_n(&s_lock_waiting, __ATOMIC_RELAXED) != 0; }
 void gfx_unlock(void) { xSemaphoreGiveRecursive(s_lock); }
 int gfx_rotation(void) { return s_rot; }
 uint32_t gfx_idle_ms(void) { return s_disp ? lv_display_get_inactive_time(s_disp) : 0; }

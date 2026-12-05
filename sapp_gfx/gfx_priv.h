@@ -7,6 +7,8 @@
 /* gfx.c: wait for the accelerator's copy in flight, the back buffer to leave the panel, and copy
  * into it what LVGL drew into the other buffers since its last turn. Then it may be written. */
 void gfx_priv_back_ready(void);
+/* gfx.c: some task is blocked in gfx_lock() (callable without the lock). */
+bool gfx_priv_lock_wanted(void);
 
 /* gfx_video.c, called by gfx.c: */
 /* The window shows pictures: LVGL must not draw inside *win (logical coordinates). */
