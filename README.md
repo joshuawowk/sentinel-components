@@ -367,6 +367,10 @@ gfx_video_close();                               /* LVGL draws the place again *
   picture the LVGL way (an `lv_image`) until a picture goes through again.
 - Console: `video` (state, the last picture's geometry, frames, fps, accelerator and wait times;
   `video reset`), and `video demo [s] [fmt] [w h] [fill]` (a moving test picture full screen).
+- **Measured** (2026-12-04, both bench Tab5s, ESP-IDF 6.1 and 5.4.1; accelerator time per picture
+  and pictures a second, full screen): 640x360 YUV 14-15 ms (62-68), 640x360 RGB888 16 ms (59),
+  1280x720 RGB565 42 ms (23), 1280x720 YUV 44 ms (22), 1920x1080 RGB565 89 ms (11). The time
+  grows with the picture's size. LVGL keeps refreshing around the window meanwhile.
 - `test_apps/video_probe` is the device test (`test_video.sh`): a header around the window,
   pictures in each format, a dialog over it, Esc, and the frame rates.
 

@@ -37,7 +37,7 @@ field() { echo "$1" | tr " " "\n" | sed -n "s/^$2=//p" | head -1; }
 shot() { timeout 60 $C shot "$OUT/$1.png" >/dev/null 2>&1 || echo "NOTE no screenshot $1"; sleep 1; run vstat >/dev/null; }
 color() { # name file x y rrggbb [tol]
     local n=$1; shift
-    local got; got=$($PX "$@"); if [ $? -eq 0 ]; then pass "$n ($got)"; else fail "$n (want $3, got $got)"; fi
+    local got; got=$($PX "$@"); if [ $? -eq 0 ]; then pass "$n ($got)"; else fail "$n (want $4, got $got)"; fi
 }
 key() { run kbd key "$1" >/dev/null; sleep 0.8; }
 fps_of() { echo "$1" | sed -n "s/.*fps=\([0-9]*\).*/\1/p" | head -1; }
