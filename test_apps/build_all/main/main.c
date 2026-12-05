@@ -11,6 +11,7 @@
 #include "sapp_radio.h"
 #include "sapp_radio_wifi_netif.h"
 #include "rfdec.h"
+#include "bitdec.h"
 #include "ethdec.h"
 #include "sapp_usbhid.h"
 #include "sapp_wg.h"
@@ -53,6 +54,7 @@ static const void *const used[] = {
     (const void *)radio_init,       /* sapp_radio */
     (const void *)c5_wifi_extra,    /* sapp_radio + sapp_net: two Wi-Fi radios */
     (const void *)rfdec_decode,     /* sapp_rfdec */
+    (const void *)bitdec_pocsag,    /* sapp_bitdec */
     (const void *)ethd_parse_frame, /* sapp_ethdec */
     (const void *)board_init,       /* tab5_board */
     (const void *)tc358743_probe,   /* tc358743 */
