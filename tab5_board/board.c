@@ -156,7 +156,8 @@ bool board_charging(void)
 
 void board_power_off(void)
 {
-    /* The power latch wants a pulse train. On USB power the board stays up. */
+    /* The power latch wants a pulse train. With a battery fitted this turns the Tab5 off even with
+     * USB-C plugged in (seen 2026-12-05); it returns only if the board stays up. */
     for (int i = 0; i < 3; i++) {
         e2_set(E2_PWROFF, true);
         vTaskDelay(pdMS_TO_TICKS(100));
