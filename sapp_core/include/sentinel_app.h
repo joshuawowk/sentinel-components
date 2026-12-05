@@ -28,14 +28,14 @@
  *
  * An app that talks to the companion radio (the ESP32-C5) says which firmware it needs there
  * with the three-argument form, and the launcher puts that firmware on the C5 before it
- * starts the app (docs/app-authors.md, "Say which radio firmware your app needs"):
+ * starts the app (docs/app-authors.md, "Say which C5 image your app needs"):
  *
  *     SENTINEL_APP_INFO_RADIO("https://github.com/<owner>/<repo>", "<asset>.bin", "sentinel-radio");
  *
  *   radio  The C5 image: "sentinel-radio" (Sentinel's radio service, what sapp_radio talks
- *          to), "janos", or the id of another image the launcher knows. Lower-case letters,
- *          digits, '-', '.' and '_', at most 31 characters. "" (the two-argument form):
- *          the launcher leaves the C5 as it is.
+ *          to), "janos", or the id of another image the launcher knows: 1 to 31 of a-z,
+ *          0-9 and '-', not starting with '-' (anything else is ignored). "" (the
+ *          two-argument form): the launcher leaves the C5 as it is.
  *
  * The format is fixed (docs/app-authors.md, "Say where your app lives"). It sits at
  * SENTINEL_APP_INFO_OFFSET from the start of the image, straight after esp_app_desc_t, in the
