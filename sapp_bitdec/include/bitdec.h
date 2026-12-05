@@ -58,6 +58,8 @@ typedef struct {
     char     alpha[BITDEC_POCSAG_TEXT_MAX + 1];     /* the 7-bit alphanumeric reading */
     uint16_t msg_codewords;      /* message codewords used for this page */
     bool     truncated;          /* message bits exceeded the buffer (both readings then cut) */
+    bool     incomplete;         /* page ended because the input ran out, not an idle/address
+                                  * codeword: the message may continue past what was captured */
     uint8_t  corrected;          /* codewords fixed by single-bit correction */
     uint8_t  errors;             /* uncorrectable codewords (each ends the page) */
     bool     inverted;           /* the batch was received with inverted FSK polarity */

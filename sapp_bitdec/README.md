@@ -37,24 +37,27 @@ pages from that chunk are dropped.
 ## Feeding it from the radio
 
 POCSAG is 512/1200/2400 bps 2-FSK, NRZ. Configure the CC1101 packet job (`SRP_T_CC_CONFIG`,
-`srp_cc_cfg_t`) for 2-FSK at the chosen rate. There are two capture shapes, and a message can run
-longer than one radio packet, so the decoder keeps its state in a **caller-owned context**
-(`bitdec_pocsag_ctx_t`, no heap) that carries the page in progress across calls:
+`srp_cc_cfg_t`) for 2-FSK at the chosen rate. The decoder keeps its state in a **caller-owned
+context** (`bitdec_pocsag_ctx_t`, no heap). The two capture shapes feed it differently:
 
 - **Hardware sync** on one half of the frame-synchronisation codeword `0x7CD215D8`, e.g. `0x15D8`,
   with a fixed length of one batch (16 x 32 bits = 64 bytes). The chip consumes the sync word, so
   each packet arrives byte-aligned at its first codeword with no sync word in the bytes. Feed each
-  packet with `bitdec_pocsag_feed(..., BITDEC_PRESYNC, ...)`; a message that spans batches carries
-  in the context from one packet to the next. Call `bitdec_pocsag_flush()` at the end of the
-  stream to emit a page still open.
+  packet with `bitdec_pocsag_feed(..., BITDEC_PRESYNC, ...)`; a message that spans the one-batch
+  packets **carries in the context** from one packet to the next. Call `bitdec_pocsag_flush()` at
+  the end of the stream to emit a page still open. Flush between captures that are **not** known to
+  be consecutive, so a dropped batch is not spliced silently onto the next packet's codewords.
 - **Carrier sense** (`SRP_CC_SYNC_CS`, no sync word) with a fixed length. The bytes are not
-  bit-aligned; use `BITDEC_SCAN` (the one-shot `bitdec_pocsag()` below does this), which does a
+  bit-aligned; use `BITDEC_SCAN` (the one-shot `bitdec_pocsag()` above does this), which does a
   bit-level search for the sync codeword (both FSK polarities when `try_inverted`), reads each
-  batch's codewords, and follows a message across batch boundaries. For a self-contained capture
-  the one-shot is enough; for a continuous stream feed chunks with `BITDEC_SCAN` and flush at the
-  end.
+  batch's codewords and follows a message across batch boundaries **within the one capture**. A
+  carrier-sense capture is not guaranteed to end on a batch boundary, so each `BITDEC_SCAN` call is
+  treated as self-contained: feed a whole capture per call, and a message split across two captures
+  is not reassembled (the tail page is reported with `incomplete = true`).
 
-Either mode corrects single-bit errors (BCH(31,21) plus the even-parity bit) and detects two.
+Either mode corrects single-bit errors (BCH(31,21) plus the even-parity bit) and detects two, and
+flags a page that ended because the input ran out rather than on an idle/address codeword with
+`incomplete`.
 
 ## Things to know
 

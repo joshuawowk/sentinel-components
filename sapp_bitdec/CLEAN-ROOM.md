@@ -17,22 +17,34 @@ this component follows the same terms.
 ## Sources
 
 ### POCSAG - ITU-R Recommendation M.584
-The Recommendation is **ITU-R M.584-2 (1997), "Codes and formats for radio paging"** (catalogue
-page <https://www.itu.int/rec/R-REC-M.584/en>, read 2026-12-05 for the title and edition only; that
-page offered no free PDF of the text, so the Recommendation itself was not read). The POCSAG
-protocol it standardises was checked against this public, non-GPL copy of the specification, which
-was read in this session:
+The primary source is **ITU-R Recommendation M.584-2 (1997), "Codes and formats for radio paging"**,
+which the ITU publishes as a **free** download (edition page
+<https://www.itu.int/rec/R-REC-M.584-2-199711-I/en>, PDF
+<https://www.itu.int/dms_pubrec/itu-r/rec/m/R-REC-M.584-2-199711-I!!PDF-E.pdf>). It was fetched and
+read (via `pdftotext`) on 2026-12-05, after the decoder had been written, to check it. The
+Radiopaging Code No. 1 (POCSAG) is Annex 1 of that Recommendation. It confirms:
 
-- **"Specification for a standard Code Format for use in Wide Area Radiopaging Systems"** (the
-  POCSAG specification; the page does not itself cite M.584), copy hosted at The Fringe -
-  <http://fringe.davesource.com/Fringe/Hacking/Phreaking/Pagers/POCSAG_Format.html>, read
-  2026-12-05. Section 3.3/3.4 give the codeword layout, the synchronisation and idle codewords and
-  the BCH generator; Table 1 "Numeric-only Character set" (section 4.1) gives the numeric table.
+- **Codeword generation** (Annex 1, section 1.4, "Codeword Generation (31: 21 BCH + Parity)"): 21
+  information bits (polynomial terms x^30 down to x^10) divided, modulo-2, by the generating
+  polynomial `x^10 + x^9 + x^8 + x^6 + x^5 + x^3 + 1`; the 10 check bits are the remainder's x^9..x^0
+  terms; a 32nd bit is added for even parity over the whole codeword.
+- **Batch and frame structure** (section 1.3): a synchronisation codeword then 8 frames of 2
+  codewords; a pager's frame is the 3 LSBs of its 21-bit identity (000 = frame 0 ... 111 = frame 7).
+- **Codeword fields** (sections 1.3.2 / 1.3.3 / 1.3.4): a message codeword starts with a 1 and an
+  address codeword with a 0 (the flag); message codewords carry 20 message bits (bits 2..21);
+  "message termination is indicated by the next address codeword or idle codeword", and "the last
+  codeword in any transmission should be an idle codeword".
+- **Message formats** (section 2.1 numeric, 2.2 alphanumeric): numeric is 4-bit groups; alphanumeric
+  sets the address function bits to 11 and uses International Alphabet No. 5 (ISO 646, 7 bits per
+  character), bit order from bit 1 (least significant first), packed into contiguous 20-bit blocks,
+  with any unused tail filled with non-printing characters (End of Message / End of Text / Null).
 
-A web search also surfaced the Pager Handbook for the Radio Amateur (W0XI) and the Wikipedia POCSAG
-article; those were seen only as search results, not fetched, and the Wikipedia article is noted
-below only because it renders the two bracket glyphs the other way. No decoder source was read;
-the spec copy is a prose/table description of the format, not code. The facts used:
+The synchronisation (`0x7CD215D8`) and idle (`0x7A89C197`) hex values were cross-checked against a
+public, non-GPL copy of the POCSAG specification ("Specification for a standard Code Format for use
+in Wide Area Radiopaging Systems", hosted at The Fringe,
+<http://fringe.davesource.com/Fringe/Hacking/Phreaking/Pagers/POCSAG_Format.html>, read 2026-12-05;
+it does not itself cite M.584). No decoder source was read; both are prose/table descriptions of the
+format, not code. The facts used:
 
 - A transmission is a preamble of alternating bits followed by one or more **batches**. Each batch
   is a 32-bit **frame-synchronisation codeword** `0x7CD215D8`, then 8 frames of 2 codewords each
@@ -63,14 +75,15 @@ the spec copy is a prose/table description of the format, not code. The facts us
 ## Assumptions and choices (the places to check against a real capture)
 
 - **Numeric overflow characters (values 10-15).** Digits 0-9 are certain. The six overflow values
-  are rendered `*  U  (space)  -  ]  [` (indices 10..15). Table 1 of the specification copy read
-  this session (section 4.1) lists 0xA as "Spare", 0xB as "U (urgency indicator)", 0xC as "Space",
-  0xD as "Hyphen", 0xE as `]` and 0xF as `[`. 0xA is rendered `*` here (a common display
-  convention; the standard only labels it "Spare"). The bracket direction varies by source: the
-  Wikipedia POCSAG article (not read in full, seen only as a search result) shows `)` and `(`
-  instead. The exact glyphs - above all the spare at 0xA and the bracket direction - should be
-  confirmed against the ITU-R text or a real capture. `tests/host/test_bitdec.c` only checks that
-  encode and decode agree, not that this mapping is the one on the air.
+  are rendered `*  U  (space)  -  ]  [` (indices 10..15). The primary M.584-2 numeric table (Annex
+  1, section 2.1) **confirms** 0xA = "Spare", 0xB = "U (urgency indicator)", 0xC = "Space", 0xD =
+  "Hyphen". Its glyphs for 0xE and 0xF did **not** survive the PDF text extraction (they came out as
+  placeholder marks), so the bracket direction is still unconfirmed from the primary text: the
+  specification copy at The Fringe renders them `]` and `[` (used here), while the Wikipedia POCSAG
+  article renders them `)` and `(`. 0xA is rendered `*` here (a common display convention; the
+  standard only labels it "Spare"). The spare glyph and the bracket direction should still be
+  confirmed by eye against the M.584-2 PDF or a real capture. `tests/host/test_bitdec.c` only checks
+  that encode and decode agree, not that this mapping is the one on the air.
 - **Numeric vs. alphanumeric is not signalled** by POCSAG. Both readings are always produced. The
   decoder marks `alpha_is_hint` when the function bits are 3, the usual convention; the caller
   chooses. Neither reading is suppressed.
@@ -82,8 +95,15 @@ the spec copy is a prose/table description of the format, not code. The facts us
 - **FSK polarity.** 2-FSK can be received with the two tones swapped, inverting every bit. The
   decoder also searches for the bit-inverse of the synchronisation codeword (`~0x7CD215D8`) and
   inverts that batch's codewords; `inverted` reports when it did.
-- **Message length cap.** A page's message is decoded up to `BITDEC_POCSAG_TEXT_MAX` (80)
-  characters of each reading; a longer message sets `truncated`.
+- **Message length cap.** A page keeps up to `BITDEC_POCSAG_MSG_BYTES * 8` (560) message bits,
+  which is `BITDEC_POCSAG_NUM_MAX` (140) numeric digits or `BITDEC_POCSAG_TEXT_MAX` (80) alphabetic
+  characters. `truncated` is set only when the message exceeds that buffer, so a long alphanumeric
+  page whose numeric reading passes 80 digits is not mislabelled.
+- **Incomplete pages.** POCSAG ends a message with an idle or the next address codeword. A page
+  that instead ends because the input ran out - a flush at end of stream, the end of a self-
+  contained scan chunk, or a broken batch stream - is reported with `incomplete = true`, since its
+  message may continue beyond what was captured. This is a reporting choice, not a rule from the
+  standard.
 
 ## Not yet built
 

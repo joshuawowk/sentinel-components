@@ -143,6 +143,7 @@ static void test_numeric(void)
     CHECK(m[0].alpha_is_hint == false);
     CHECK(strcmp(m[0].numeric, "12345") == 0);
     CHECK(m[0].msg_codewords == 1);
+    CHECK(m[0].incomplete == false);            /* idle-terminated: a complete page */
 }
 
 static void test_numeric_overflow_chars(void)
@@ -336,6 +337,19 @@ static size_t build_codewords(uint8_t *buf, const uint32_t cw[16])
     return len;
 }
 
+/* Lay `count` codewords as one hardware-sync stream (BITDEC_PRESYNC): no leading sync, but the
+ * inter-batch sync word before every batch after the first (ahead of codewords 16, 32, ...), the
+ * way the radio delivers consecutive batches once it has matched the first sync. Returns bytes. */
+static size_t build_presync(uint8_t *buf, const uint32_t *cw, int count)
+{
+    size_t len = 0;
+    for (int i = 0; i < count; i++) {
+        if (i > 0 && (i % 16) == 0) put_word(buf, &len, SC);
+        put_word(buf, &len, cw[i]);
+    }
+    return len;
+}
+
 /* Hardware-sync path: the radio consumed the sync word, so the decoder is fed one batch's 16
  * codewords with no sync. BITDEC_SCAN would find nothing; BITDEC_PRESYNC decodes it. */
 static void test_presync_batch_per_packet(void)
@@ -415,6 +429,7 @@ static void test_presync_embedded_sync(void)
 
     uint8_t buf[200];
     size_t len = build_codewords(buf, a);       /* 16 codewords, no sync */
+    size_t sc_off = len;                        /* the embedded sync sits here (bytes 64..67) */
     put_word(buf, &len, SC);                    /* the second batch keeps its sync word */
     len += build_codewords(buf + len, b);
 
@@ -426,6 +441,15 @@ static void test_presync_embedded_sync(void)
     CHECK(got == 2);                            /* two real pages, no phantom from the sync */
     CHECK(m[0].address == 1000000);
     CHECK(m[1].address == 2000000);
+
+    /* Corrupt the embedded sync by one bit: it is skipped by position, so it must not be
+     * BCH-"corrected" back to a valid flag-0 codeword and emitted as a third (phantom) page. */
+    buf[sc_off] ^= 0x80;
+    bitdec_pocsag_init(&ctx);
+    got = bitdec_pocsag_feed(&ctx, buf, len * 8, BITDEC_PRESYNC, 0, 0, NULL, m, 4);
+    got += bitdec_pocsag_flush(&ctx, m + got, 4 - got);
+    CHECK(got == 2);                            /* still two, no phantom from the corrupted sync */
+    CHECK(m[0].address == 1000000 && m[1].address == 2000000);
 }
 
 /* truncated reflects the message exceeding the buffer, not an artificial per-reading cap: a long
@@ -440,9 +464,8 @@ static void test_truncation(void)
     uint32_t cwn[30];
     cwn[0] = enc_address(1000000, 0);
     for (int i = 1; i <= 29; i++) cwn[i] = enc_numeric(d, 5);
-    uint8_t bn[160];
-    size_t ln = 0;
-    for (int i = 0; i < 30; i++) put_word(bn, &ln, cwn[i]);
+    uint8_t bn[200];
+    size_t ln = build_presync(bn, cwn, 30);     /* 2 batches, inter-batch sync between them */
     bitdec_pocsag_ctx_t ctx;
     bitdec_pocsag_init(&ctx);
     bitdec_pocsag_msg_t mn[2];
@@ -463,8 +486,7 @@ static void test_truncation(void)
     cwa[0] = enc_address(1000000, 3);
     for (int i = 0; i < nc; i++) cwa[1 + i] = mc[i];
     uint8_t ba[200];
-    size_t la = 0;
-    for (int i = 0; i < 1 + nc; i++) put_word(ba, &la, cwa[i]);
+    size_t la = build_presync(ba, cwa, 1 + nc);  /* inter-batch sync after codeword 16 */
     bitdec_pocsag_ctx_t ctx2;
     bitdec_pocsag_init(&ctx2);
     bitdec_pocsag_msg_t ma[2];
@@ -474,6 +496,24 @@ static void test_truncation(void)
     CHECK(ma[0].truncated == false);            /* alpha fits; not a false positive */
     CHECK(strlen(ma[0].numeric) > BITDEC_POCSAG_TEXT_MAX);   /* numeric reading really is > 80 */
     CHECK(strncmp(ma[0].alpha, s, slen) == 0);
+}
+
+/* A capture that ends with the message still open (no idle terminator) is flagged incomplete,
+ * distinct from a clean idle-terminated page. */
+static void test_incomplete(void)
+{
+    uint8_t d[5] = {1, 2, 3, 4, 5};
+    uint32_t cw[16];
+    cw[0] = enc_address(1000000, 0);
+    for (int i = 1; i <= 15; i++) cw[i] = enc_numeric(d, 5);   /* fill the batch, no idle */
+    uint8_t buf[80];
+    size_t n = build_batch(buf, cw);
+    bitdec_pocsag_msg_t m[2];
+    size_t got = bitdec_pocsag(buf, n * 8, 0, 0, NULL, m, 2);
+    CHECK(got == 1);
+    CHECK(m[0].incomplete == true);             /* batch ran out with the message still open */
+    CHECK(m[0].truncated == false);             /* 75 digits, within the buffer */
+    CHECK(strlen(m[0].numeric) == 75);
 }
 
 int main(void)
@@ -492,6 +532,7 @@ int main(void)
     test_page_split_across_packets();
     test_presync_embedded_sync();
     test_truncation();
+    test_incomplete();
     test_inverted_polarity();
     test_unaligned_sync();
     test_manchester();
