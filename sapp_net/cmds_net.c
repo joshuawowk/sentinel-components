@@ -11,6 +11,7 @@
 #include "lwip/priv/sockets_priv.h"
 #include "freertos/semphr.h"
 #include "sapp_console.h"
+#include "nvs.h"
 #include "sapp_net.h"
 #include "esp_wifi.h"
 #include "board.h"
@@ -39,7 +40,8 @@ static void cmd_wifi_radio(int argc, char **argv)
         esp_err_t e = net_wifi_set_pick(ssid, p);
         if (e != ESP_OK) {
             console_err("wifi radio: %s", e == ESP_ERR_INVALID_STATE ? "no second Wi-Fi radio" :
-                        e == ESP_ERR_NOT_FOUND ? "no saved network" : esp_err_to_name(e));
+                        e == ESP_ERR_NOT_FOUND ? "no saved network" :
+                        e == ESP_ERR_NVS_INVALID_STATE ? "the app's settings are unavailable" : esp_err_to_name(e));
             return;
         }
     }

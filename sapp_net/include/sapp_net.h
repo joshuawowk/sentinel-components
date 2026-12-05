@@ -200,7 +200,9 @@ const char *net_wifi_radio_key(net_radio_t r);
 /* The pick for a network (NULL: the network in use, else the saved one). Without a setting, auto. */
 net_pick_t net_wifi_pick(const char *ssid);
 /* Set it; takes effect at once for the network in use. NET_PICK_EXTRA needs a second radio
- * (ESP_ERR_INVALID_STATE); NULL with no saved network: ESP_ERR_NOT_FOUND. */
+ * (ESP_ERR_INVALID_STATE); NULL with no saved network: ESP_ERR_NOT_FOUND. When the app runs
+ * without its settings (sapp_init() failed to open NVS): ESP_ERR_NVS_INVALID_STATE, and the
+ * pick is neither stored nor applied. */
 esp_err_t net_wifi_set_pick(const char *ssid, net_pick_t pick);
 
 /* The association of the radio that carries Wi-Fi. */

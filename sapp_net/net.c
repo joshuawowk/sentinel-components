@@ -14,6 +14,7 @@
 #include "esp_timer.h"
 #include "esp_netif_sntp.h"
 #include "esp_wifi.h"
+#include "nvs.h"
 #include "board.h"
 #include "mdns.h"
 #include "sapp.h"
@@ -963,16 +964,18 @@ static void prefs_raw(const char *ssid, char pw[16], char lw[16])
     strlcpy(pw, v, 16);
 }
 
-static void prefs_write(const char *ssid, const char *pw, const char *lw)
+/* Fails when the app's settings are unavailable (sapp_init() no longer erases an NVS it cannot
+ * open, so the app can run without them). Erasing a setting that is not there is no failure. */
+static esp_err_t prefs_write(const char *ssid, const char *pw, const char *lw)
 {
     char key[12], v[40];
     pref_key(ssid, key);
     if (!strcmp(pw, "auto") && !strcmp(lw, "-")) {
-        cfg_erase(key);
-        return;
+        esp_err_t e = cfg_erase(key);
+        return e == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : e;
     }
     snprintf(v, sizeof(v), "%s %s", pw, lw);
-    cfg_set_str(key, v);
+    return cfg_set_str(key, v);
 }
 
 static void prefs_get(const char *ssid, np_pick_t *pick, np_radio_t *learned)
@@ -1376,8 +1379,12 @@ esp_err_t net_wifi_set_pick(const char *ssid, net_pick_t pick)
         return ESP_ERR_TIMEOUT;
     }
     prefs_raw(ssid, pw, lw);
-    prefs_write(ssid, pick == NET_PICK_C6 ? "c6" : pick == NET_PICK_EXTRA ? x_key() : "auto", lw);
+    esp_err_t e = prefs_write(ssid, pick == NET_PICK_C6 ? "c6" : pick == NET_PICK_EXTRA ? x_key() : "auto", lw);
     xSemaphoreGive(s_pref_lock);
+    if (e != ESP_OK) {
+        /* Not stored, so it would not apply either (SN_NET_PICK_CONFIG reads it back). */
+        return e == ESP_ERR_INVALID_STATE ? ESP_ERR_NVS_INVALID_STATE : e;
+    }
     if (np_on() && !strcmp(ssid, s_ssid)) {
         esp_event_post(SN_NET_EVENT, SN_NET_PICK_CONFIG, NULL, 0, pdMS_TO_TICKS(1000));
     }
