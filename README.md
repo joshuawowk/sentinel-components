@@ -351,6 +351,11 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   2026-12-03, with an ESP32 (rev 3.1, 4 MB flash) behind a CP2102 on a Tab5, it detected the chip,
   backed up its 4 MB, wrote a `hello_world` build folder with the MD5 check and showed the board's
   output; on this component it wrote the 4 MB backup back as a merged image in 61 s, checked.
+- **Refused writes (since v0.21.0):** a write is refused, before anything is written, when the
+  target reports flash encryption on, secure boot on or secure download mode (a plain image would
+  leave it unbootable), and when its flash size cannot be detected and the image does not give
+  one (`flash_size` in `flasher_args.json`). An ESP32 cannot report its security state, so it is
+  not checked there.
 - A compressed block waits as long as what it writes takes (40 s per MB, at least 3 s, as esptool
   allows): one 1 KB block of a blank area can stand for a megabyte of flash, and the library's own
   1 s per block made large merged images fail.

@@ -280,6 +280,40 @@ const char *regcheck_text(regcheck_t c)
     return "?";
 }
 
+wcheck_t write_check(bool sec_known, bool flash_enc, bool secure_boot, bool secure_dl,
+                     uint32_t flash_size, uint32_t built_for, uint32_t *use_size)
+{
+    *use_size = flash_size;
+    if (sec_known && secure_dl) {
+        return WCHK_SECURE_DL;
+    }
+    if (sec_known && flash_enc) {
+        return WCHK_FLASH_ENC;
+    }
+    if (sec_known && secure_boot) {
+        return WCHK_SECURE_BOOT;
+    }
+    if (!flash_size) {
+        if (!built_for) {
+            return WCHK_SIZE_UNKNOWN;
+        }
+        *use_size = built_for;
+    }
+    return WCHK_OK;
+}
+
+const char *wcheck_text(wcheck_t c)
+{
+    switch (c) {
+    case WCHK_OK: return "ok";
+    case WCHK_FLASH_ENC: return "the target has flash encryption on: a plain image would not boot, not written";
+    case WCHK_SECURE_BOOT: return "the target has secure boot on: an unsigned image would not boot, not written";
+    case WCHK_SECURE_DL: return "the target is in secure download mode: it cannot be written this way";
+    case WCHK_SIZE_UNKNOWN: return "the target's flash size is unknown and the image does not give one: not written";
+    }
+    return "?";
+}
+
 /* ---- backups ---- */
 
 void backup_name(char *out, size_t cap, const uint8_t mac[6], int year, int mon, int day, int hour, int min, int sec)
