@@ -21,27 +21,35 @@ The primary source is **ITU-R Recommendation M.584-2 (1997), "Codes and formats 
 which the ITU publishes as a **free** download (edition page
 <https://www.itu.int/rec/R-REC-M.584-2-199711-I/en>, PDF
 <https://www.itu.int/dms_pubrec/itu-r/rec/m/R-REC-M.584-2-199711-I!!PDF-E.pdf>). It was fetched and
-read (via `pdftotext`) on 2026-12-05, after the decoder had been written, to check it. The
-Radiopaging Code No. 1 (POCSAG) is Annex 1 of that Recommendation. It confirms:
+read (via `pdftotext`, and the character-set table also opened as the PDF image of page 5) on
+2026-12-05, after the decoder had been written, to check it. POCSAG (Radiopaging Code No. 1) is
+Annex 1 of that Recommendation, labelled "ANNEX I" in the document. These clause numbers are its
+POCSAG annex and were read, not guessed:
 
-- **Codeword generation** (Annex 1, section 1.4, "Codeword Generation (31: 21 BCH + Parity)"): 21
-  information bits (polynomial terms x^30 down to x^10) divided, modulo-2, by the generating
-  polynomial `x^10 + x^9 + x^8 + x^6 + x^5 + x^3 + 1`; the 10 check bits are the remainder's x^9..x^0
-  terms; a 32nd bit is added for even parity over the whole codeword.
-- **Batch and frame structure** (section 1.3): a synchronisation codeword then 8 frames of 2
-  codewords; a pager's frame is the 3 LSBs of its 21-bit identity (000 = frame 0 ... 111 = frame 7).
-- **Codeword fields** (sections 1.3.2 / 1.3.3 / 1.3.4): a message codeword starts with a 1 and an
-  address codeword with a 0 (the flag); message codewords carry 20 message bits (bits 2..21);
-  "message termination is indicated by the next address codeword or idle codeword", and "the last
-  codeword in any transmission should be an idle codeword".
-- **Message formats** (section 2.1 numeric, 2.2 alphanumeric): numeric is 4-bit groups; alphanumeric
-  sets the address function bits to 11 and uses International Alphabet No. 5 (ISO 646, 7 bits per
-  character), bit order from bit 1 (least significant first), packed into contiguous 20-bit blocks,
-  with any unused tail filled with non-printing characters (End of Message / End of Text / Null).
+- **§1.4 "Codeword Generation (31: 21 BCH + Parity)"**: 21 information bits (polynomial terms x^30
+  down to x^10) divided, modulo-2, by the generating polynomial `x^10 + x^9 + x^8 + x^6 + x^5 + x^3 +
+  1`; the 10 check bits are the remainder's x^9..x^0 terms; a 32nd bit is added for even parity over
+  the whole codeword.
+- **§1.2 "Batch structure"**: a synchronisation codeword then 8 frames of 2 codewords; a pager is
+  allocated to one of the 8 frames by the 3 LSBs of its 21-bit identity. §1.2 also states the last
+  codeword in any transmission should be an idle codeword.
+- **§1.3.2 / §1.3.3 / §1.3.4 (address / message / idle codewords)**: an address codeword's flag
+  (bit 1) is always 0 and a message codeword's is 1; an address carries 18 identity bits (bits 2-19)
+  and 2 function bits (bits 20-21) that "select the required address from the four assigned to the
+  pager"; a message codeword carries 20 message bits (bits 2-21); §1.3.3 says a message continues
+  until the next address or idle codeword.
+- **§2.1 "Numeric-only" / §2.2 "Alpha-numeric or general data" formats**: the address that
+  introduces a numeric message has its **function bits set to 00**, an alphanumeric message **11**;
+  numeric is 4-bit groups (Table 3) and alphanumeric is International Alphabet No. 5 (ISO 646, 7 bits
+  per character), both sent from bit 1 (least significant first), packed into contiguous 20-bit
+  blocks, with any unused tail of an alphanumeric message filled with non-printing characters (End
+  of Message / End of Text / Null).
 
-The synchronisation (`0x7CD215D8`) and idle (`0x7A89C197`) hex values were cross-checked against a
-public, non-GPL copy of the POCSAG specification ("Specification for a standard Code Format for use
-in Wide Area Radiopaging Systems", hosted at The Fringe,
+The synchronisation (`0x7CD215D8`) and idle (`0x7A89C197`) codewords are the well-known POCSAG
+constants (the decoder's host tests round-trip them); M.584-2 gives them as the bit tables of §1.3.1
+and §1.3.4, which did not extract cleanly from the PDF text layer, so they were cross-checked
+against a public, non-GPL copy of the POCSAG specification ("Specification for a standard Code
+Format for use in Wide Area Radiopaging Systems", hosted at The Fringe,
 <http://fringe.davesource.com/Fringe/Hacking/Phreaking/Pagers/POCSAG_Format.html>, read 2026-12-05;
 it does not itself cite M.584). No decoder source was read; both are prose/table descriptions of the
 format, not code. The facts used:
@@ -84,14 +92,19 @@ format, not code. The facts used:
   standard only labels it "Spare"). The spare glyph and the bracket direction should still be
   confirmed by eye against the M.584-2 PDF or a real capture. `tests/host/test_bitdec.c` only checks
   that encode and decode agree, not that this mapping is the one on the air.
-- **Numeric vs. alphanumeric is not signalled** by POCSAG. Both readings are always produced. The
-  decoder marks `alpha_is_hint` when the function bits are 3, the usual convention; the caller
-  chooses. Neither reading is suppressed.
+- **Numeric vs. alphanumeric.** M.584-2 assigns the two standard formats to the address function
+  bits: numeric uses function 00 (§2.1), alphanumeric 11 (§2.2); functions 01 and 10 carry no
+  standard format, and nothing in the message bits themselves marks the format. Because operators
+  may deviate and functions 1/2 are unspecified, the decoder produces **both** readings of every
+  message and marks `alpha_is_hint` when the function bits are 3; the caller chooses. Neither reading
+  is suppressed.
 - **Alphanumeric termination.** A 7-bit character of 0x00 (NUL padding) or 0x04 (End Of
   Transmission) ends the alphanumeric reading; other non-printable characters render as `.`.
 - **Bad codewords.** A codeword that is not correctable to a valid BCH codeword with even parity
-  ends the current page (its content up to that point is kept, with `errors` incremented). This is
-  a choice for robustness, not a rule from the standard.
+  ends the current page (its content up to that point is kept, with `errors` incremented). The
+  standard (§2.5.1) suggests a pager cease decoding on an idle/address codeword or on **two**
+  successive indecipherable codewords; ending on the first uncorrectable one is a stricter choice
+  for robustness, not the rule from the standard.
 - **FSK polarity.** 2-FSK can be received with the two tones swapped, inverting every bit. The
   decoder also searches for the bit-inverse of the synchronisation codeword (`~0x7CD215D8`) and
   inverts that batch's codewords; `inverted` reports when it did.

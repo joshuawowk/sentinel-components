@@ -452,6 +452,39 @@ static void test_presync_embedded_sync(void)
     CHECK(m[0].address == 1000000 && m[1].address == 2000000);
 }
 
+/* PRESYNC with inverted FSK polarity: the radio matched the inverted sync half, so every codeword
+ * is complemented. The complement of a valid codeword is itself valid, so without opts->inverted
+ * the batch decodes to a clean but wrong page; with it, the real page comes back. */
+static void test_presync_inverted(void)
+{
+    uint8_t d[5] = {1, 2, 3, 4, 5};
+    uint32_t cw[16];
+    fill_idle(cw);
+    cw[0] = enc_address(1000000, 0);
+    cw[1] = enc_numeric(d, 5);
+    uint8_t buf[64];
+    size_t n = build_codewords(buf, cw);
+    for (size_t i = 0; i < n; i++) buf[i] = (uint8_t)~buf[i];   /* invert the whole capture */
+
+    bitdec_pocsag_ctx_t ctx;
+    bitdec_pocsag_msg_t m[4];
+    bitdec_opts_t opts = {.try_inverted = false, .inverted = true};
+    bitdec_pocsag_init(&ctx);
+    size_t got = bitdec_pocsag_feed(&ctx, buf, n * 8, BITDEC_PRESYNC, 0, 0, &opts, m, 4);
+    got += bitdec_pocsag_flush(&ctx, m + got, 4 - got);
+    CHECK(got == 1);
+    CHECK(m[0].address == 1000000);
+    CHECK(strcmp(m[0].numeric, "12345") == 0);
+    CHECK(m[0].inverted == true);
+
+    /* Without the flag the inverted capture does not recover the true page. */
+    bitdec_pocsag_init(&ctx);
+    bitdec_pocsag_msg_t w[4];
+    size_t gw = bitdec_pocsag_feed(&ctx, buf, n * 8, BITDEC_PRESYNC, 0, 0, NULL, w, 4);
+    gw += bitdec_pocsag_flush(&ctx, w + gw, 4 - gw);
+    for (size_t i = 0; i < gw; i++) CHECK(w[i].address != 1000000);
+}
+
 /* truncated reflects the message exceeding the buffer, not an artificial per-reading cap: a long
  * numeric message that overflows the buffer sets it; a long alpha message that fits does not, even
  * though its numeric reading runs past 80 digits. Both are fed via PRESYNC so one page can hold
@@ -531,6 +564,7 @@ int main(void)
     test_presync_batch_per_packet();
     test_page_split_across_packets();
     test_presync_embedded_sync();
+    test_presync_inverted();
     test_truncation();
     test_incomplete();
     test_inverted_polarity();

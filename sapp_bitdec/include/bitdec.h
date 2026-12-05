@@ -41,9 +41,11 @@ unsigned bitcur_at(const bitcur_t *c, size_t index);
 
 /* ---- POCSAG (ITU-R M.584) ----------------------------------------------------------------- */
 
-/* The character set of a POCSAG message is not signalled on the air. Both the numeric and the
- * alphanumeric reading of the same bits are produced; the function bits are a common (not
- * mandated) hint: function 3 is usually alphanumeric, the rest numeric. */
+/* POCSAG's two standard message formats are indicated by the address codeword's function bits:
+ * M.584-2 assigns 00 (function 0) to the numeric format and 11 (function 3) to the alphanumeric
+ * format; functions 1 and 2 carry no standard format. The format is not otherwise marked in the
+ * message bits, and operators may deviate, so both the numeric and the alphanumeric reading of the
+ * same bits are always produced; `alpha_is_hint` flags function 3. */
 #define BITDEC_POCSAG_TEXT_MAX 80                        /* alphanumeric chars kept per page */
 #define BITDEC_POCSAG_MSG_BYTES ((BITDEC_POCSAG_TEXT_MAX * 7 + 7) / 8)   /* 560-bit message buffer */
 #define BITDEC_POCSAG_NUM_MAX (BITDEC_POCSAG_MSG_BYTES * 8 / 4)          /* numeric digits that fit */
@@ -97,6 +99,8 @@ typedef enum {
 
 typedef struct {
     bool try_inverted;   /* in SCAN mode, also search for the inverted-polarity sync (default on) */
+    bool inverted;       /* in PRESYNC mode, the captured codewords are inverted (the radio matched
+                          * the inverted sync half); the decoder de-inverts them. Unused in SCAN. */
 } bitdec_opts_t;
 
 void bitdec_pocsag_init(bitdec_pocsag_ctx_t *ctx);
@@ -120,7 +124,8 @@ void bitdec_pocsag_init(bitdec_pocsag_ctx_t *ctx);
  *   a page still open.
  *
  * Returns the number of pages written to out (at most max; the rest of the chunk is dropped once
- * out is full). opts may be NULL (try_inverted on); it is ignored in BITDEC_PRESYNC.
+ * out is full). opts may be NULL (try_inverted on, inverted off). In BITDEC_PRESYNC only
+ * opts->inverted is read (try_inverted does not apply - there is no sync word to search for).
  */
 size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t nbits,
                           bitdec_in_mode_t mode, int16_t rssi_x2, uint32_t t_ms,

@@ -254,21 +254,29 @@ size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t 
     ctx->t_ms = t_ms;
 
     if (mode == BITDEC_PRESYNC) {
-        /* The chunk begins at the first codeword of a batch; no leading sync, non-inverted. If the
-         * chunk holds more than one batch, the sync word before each later batch occupies the slot
-         * after every 16 codewords and is skipped BY POSITION - never decoded, so a bit error in it
-         * can't be "corrected" into a phantom address codeword. The page carries in ctx across
-         * calls; the caller flushes at stream end (and between non-consecutive captures). */
+        /* The chunk begins at the first codeword of a batch; no leading sync. If the chunk holds
+         * more than one batch, the sync word before each later batch occupies the slot after every
+         * 16 codewords and is skipped BY POSITION - never decoded, so a bit error in it can't be
+         * "corrected" into a phantom address codeword. opts->inverted de-inverts the codewords when
+         * the radio matched the inverted sync half (the complement of a codeword is also a valid
+         * codeword, so without this an inverted capture would decode to a clean but wrong page). The
+         * page carries in ctx across calls; the caller flushes at stream end (and between captures
+         * that are not known to be consecutive). */
+        bool inv = opts && opts->inverted;
         size_t pos = 0;
         unsigned idx = 0;                            /* codeword index within the current batch */
         while (pos + 32 <= nbits && nout < max) {
             if (idx == 16) { idx = 0; pos += 32; continue; }   /* inter-batch sync slot: skip */
             uint32_t cw = win32(&c, pos);
+            if (inv) cw = ~cw;
             int fix = pocsag_fix(&cw);
-            process_codeword(ctx, cw, fix, false, idx / 2u, out, max, &nout);
+            process_codeword(ctx, cw, fix, inv, idx / 2u, out, max, &nout);
             idx++;
             pos += 32;
         }
+        if (nout >= max && pos + 32 <= nbits) ctx_reset_page(ctx);   /* out filled mid-chunk: drop
+                                                                      * the open page so the next
+                                                                      * packet is not spliced on */
         return nout;
     }
 

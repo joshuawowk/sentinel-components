@@ -67,9 +67,10 @@ flags a page that ended because the input ran out rather than on an idle/address
   Sentinel radio cannot tune a real POCSAG channel. This decoder is host-tested and ready for a
   receiver that can; device/app POCSAG work waits on hardware (a bench measurement to justify
   widening the frequency check, or another front end).
-- **Character set is not signalled.** POCSAG does not say whether a message is numeric or
-  alphanumeric. Both readings are always produced; `function == 3` is the usual (not mandated)
-  hint for alphanumeric, exposed as `alpha_is_hint`.
+- **Character set follows the function bits, loosely.** M.584-2 assigns function 00 to the numeric
+  format and 11 (`function == 3`) to alphanumeric; functions 1 and 2 carry no standard format and
+  operators may deviate. Both readings are therefore always produced; `function == 3` is exposed as
+  `alpha_is_hint`, not a hard switch.
 - **Where the protocol details came from** and what was assumed: [`CLEAN-ROOM.md`](CLEAN-ROOM.md).
 
 ## Also here
