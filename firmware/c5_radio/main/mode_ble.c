@@ -700,6 +700,11 @@ static esp_ble_mesh_comp_t s_comp = {
     .elements = s_elems,
 };
 static esp_ble_mesh_prov_t *s_prov;    /* taken at MESH_START, given back after the stack stops */
+/* Provisioner enable runs on the stack's own task: MESH_START waits for it (net key 0 and the own
+ * address exist only after it), PROV_ENABLE_COMP gives s_mesh_en with the result in s_mesh_en_err. */
+#define MESH_ENABLE_WAIT_MS 1500
+static SemaphoreHandle_t s_mesh_en;     /* made once, kept */
+static volatile int s_mesh_en_err;
 
 /* under s_mx */
 static bool s_mesh_on;
@@ -839,6 +844,12 @@ static void mesh_prov_cb(esp_ble_mesh_prov_cb_event_t event, esp_ble_mesh_prov_c
     case ESP_BLE_MESH_PROVISIONER_PROV_DEV_WITH_ADDR_COMP_EVT:
         if (p->provisioner_prov_dev_with_addr_comp.err_code) {
             prov_end(SRP_BLE_PROV_FAILED);
+        }
+        break;
+    case ESP_BLE_MESH_PROVISIONER_PROV_ENABLE_COMP_EVT:
+        s_mesh_en_err = p->provisioner_prov_enable_comp.err_code;
+        if (s_mesh_en) {
+            xSemaphoreGive(s_mesh_en);
         }
         break;
     case ESP_BLE_MESH_PROVISIONER_ADD_LOCAL_APP_KEY_COMP_EVT:
@@ -1471,6 +1482,26 @@ static int started_reply(uint8_t *rsp, size_t cap, size_t *rsp_len)
     return *rsp_len ? SRP_OK : SRP_ERR_INTERNAL;
 }
 
+/* Register the mesh callbacks and start the stack with s_prov. SRP_OK, or the error with its text. */
+static int mesh_up(svc_t *s)
+{
+    if (esp_ble_mesh_register_prov_callback(mesh_prov_cb) != ESP_OK ||
+        esp_ble_mesh_register_config_client_callback(mesh_cfg_cb) != ESP_OK ||
+        esp_ble_mesh_register_health_client_callback(mesh_health_cb) != ESP_OK ||
+        esp_ble_mesh_register_generic_client_callback(mesh_onoff_cb) != ESP_OK) {
+        svc_err_text(s, "mesh callbacks refused");
+        return SRP_ERR_INTERNAL;
+    }
+    esp_err_t e = esp_ble_mesh_init(s_prov, &s_comp);
+    if (e != ESP_OK) {
+        char why[48];
+        snprintf(why, sizeof(why), "mesh init failed: %.28s", esp_err_to_name(e));
+        svc_err_text(s, why);
+        return SRP_ERR_INTERNAL;
+    }
+    return SRP_OK;
+}
+
 static int h_mesh_start(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
 {
     if (!c5r_mode_running(SRP_MODE_BLE)) {
@@ -1487,8 +1518,12 @@ static int h_mesh_start(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t c
         return started_reply(rsp, cap, rsp_len);
     }
     gatt_quiet();
-    if (m.flags & SRP_BLE_MESH_FRESH) {
-        esp_ble_mesh_provisioner_direct_erase_settings();
+    if (!s_mesh_en) {
+        s_mesh_en = xSemaphoreCreateBinary();
+        if (!s_mesh_en) {
+            svc_err_text(s, "no memory");
+            return SRP_ERR_INTERNAL;
+        }
     }
     uint16_t own = m.own_addr ? m.own_addr : 0x0001;
     /* The provisioner's own device UUID: a fixed prefix and the Bluetooth address. */
@@ -1506,38 +1541,47 @@ static int h_mesh_start(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t c
                                            .prov_start_address = (uint16_t)(own + 1)},
            sizeof(*s_prov));
     memset(s_unprov_seen, 0, sizeof(s_unprov_seen));
-    if (esp_ble_mesh_register_prov_callback(mesh_prov_cb) != ESP_OK ||
-        esp_ble_mesh_register_config_client_callback(mesh_cfg_cb) != ESP_OK ||
-        esp_ble_mesh_register_health_client_callback(mesh_health_cb) != ESP_OK ||
-        esp_ble_mesh_register_generic_client_callback(mesh_onoff_cb) != ESP_OK) {
-        svc_err_text(s, "mesh callbacks refused");
-        return SRP_ERR_INTERNAL;
+    int rc = mesh_up(s);
+    if (rc == SRP_OK && (m.flags & SRP_BLE_MESH_FRESH)) {
+        /* Forget the stored network. esp_ble_mesh_provisioner_direct_erase_settings() cannot run
+         * before esp_ble_mesh_init() on NimBLE (the stack's task does not exist yet: it asserts),
+         * so erase the way MESH_STOP does, through deinit, and start again. */
+        esp_ble_mesh_deinit_param_t dp = {.erase_flash = true};
+        esp_err_t e = esp_ble_mesh_deinit(&dp);
+        if (e != ESP_OK) {
+            ESP_LOGE(TAG, "mesh deinit to erase: %s", esp_err_to_name(e));
+            mesh_down(false);
+            svc_err_text(s, "could not erase the stored network");
+            return SRP_ERR_INTERNAL;
+        }
+        rc = mesh_up(s);
     }
-    esp_err_t e = esp_ble_mesh_init(s_prov, &s_comp);
-    if (e != ESP_OK) {
-        char why[48];
-        snprintf(why, sizeof(why), "mesh init failed: %.28s", esp_err_to_name(e));
-        svc_err_text(s, why);
+    if (rc != SRP_OK) {
         free(s_prov);
         s_prov = NULL;
-        return SRP_ERR_INTERNAL;
+        return rc;
     }
     take();
     s_mesh_on = true;
     s_prov_busy = s_cfg_busy = s_msg_busy = false;
     give();
-    /* App key 0 is made once, the first time, and bound to the Health and OnOff clients; a stored
-     * network brings its key back, and binding again is harmless. */
-    if (esp_ble_mesh_provisioner_get_local_app_key(NET_IDX, 0) == NULL) {
-        esp_ble_mesh_provisioner_add_local_app_key(NULL, NET_IDX, 0);   /* random; bound when made */
-    } else {
-        bind_local(0);
+    xSemaphoreTake(s_mesh_en, 0);           /* forget a stale completion */
+    esp_err_t e = esp_ble_mesh_provisioner_prov_enable(ESP_BLE_MESH_PROV_ADV | ESP_BLE_MESH_PROV_GATT);
+    if (e == ESP_OK && (xSemaphoreTake(s_mesh_en, pdMS_TO_TICKS(MESH_ENABLE_WAIT_MS)) != pdTRUE || s_mesh_en_err)) {
+        e = ESP_FAIL;
     }
-    e = esp_ble_mesh_provisioner_prov_enable(ESP_BLE_MESH_PROV_ADV | ESP_BLE_MESH_PROV_GATT);
     if (e != ESP_OK) {
         mesh_down(false);
         svc_err_text(s, "provisioning would not start");
         return SRP_ERR_INTERNAL;
+    }
+    /* Net key 0 exists now (a new network makes it in provisioner enable). App key 0 is made once,
+     * the first time, and bound to the Health and OnOff clients when made; a stored network
+     * brings its key back, and binding again is harmless. */
+    if (esp_ble_mesh_provisioner_get_local_app_key(NET_IDX, 0) == NULL) {
+        esp_ble_mesh_provisioner_add_local_app_key(NULL, NET_IDX, 0);   /* random */
+    } else {
+        bind_local(0);
     }
     ESP_LOGI(TAG, "mesh on, own address 0x%04x, %u nodes", esp_ble_mesh_get_primary_element_address(),
              (unsigned)esp_ble_mesh_provisioner_get_prov_node_count());
@@ -1927,6 +1971,9 @@ static void emit_scan(const scan_item_t *it)
             size_t n = srp_ble_scan_ev_put(buf, sizeof(buf), &e);
             svc_event(s_svc, SRP_T_BLE_SCAN, buf, n);
         }
+        /* the counters are per scan: the next one starts from zero */
+        __atomic_store_n(&s_stats.sent, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&s_stats.dropped, 0, __ATOMIC_RELAXED);
         return;
     }
     if (svc_event(s_svc, it->type, it->data, it->len) == 0) {

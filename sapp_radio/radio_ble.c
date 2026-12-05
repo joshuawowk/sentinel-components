@@ -3,7 +3,8 @@
 #include "sapp_radio_ble.h"
 
 #define CALL_TIMEOUT_MS 500
-#define MESH_TIMEOUT_MS 3000        /* MESH_START reads the network from NVS; MESH_STOP stores it */
+#define MESH_TIMEOUT_MS 6000        /* MESH_START reads the network from NVS (twice when fresh) and
+                                       waits for provisioning to be enabled; MESH_STOP stores it */
 
 static radio_ble_cbs_t s_cbs;
 static void *s_ctx;
