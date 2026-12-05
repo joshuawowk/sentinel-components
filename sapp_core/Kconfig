@@ -15,4 +15,13 @@ menu "Sentinel app information"
             The release asset Sentinel installs. Empty means "<project name>.bin", for
             example sentinel-kvm.bin.
 
+    config SAPP_RADIO_IMAGE
+        string "Companion radio (ESP32-C5) image this app needs (empty: automatic)"
+        default ""
+        help
+            Embedded in the image (sentinel_app.h, the radio field). Sentinel Bootloader puts
+            this image on the ESP32-C5 before it starts the app. Empty: "sentinel-radio" when
+            the app builds sapp_radio, otherwise none. "none": never switch the C5 for this
+            app. Any other value names the image, for example "janos".
+
 endmenu

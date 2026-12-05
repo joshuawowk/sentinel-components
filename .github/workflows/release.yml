@@ -9,6 +9,11 @@ on:
     paths: ["docs/releases/*.md"]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      c5_tag:
+        description: "Attach the C5 radio service images to this release (empty: the newest release, if it has none)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -43,3 +48,82 @@ jobs:
             gh release create "$tag" --verify-tag --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
             echo "$tag: released"
           done
+
+  # The C5 radio service (firmware/c5_radio) as images the launcher's companion radio firmware
+  # manager downloads: each one merged (bootloader, partition table, app) to be written at
+  # offset 0. c5-radio-uart.bin carries the link on UART0 (the wiring to the Tab5, or a board's
+  # USB-UART bridge on the Tab5's USB-A port); c5-radio-usb.bin carries it on the C5's own USB
+  # port (sdkconfig.bench). c5-radio-SHA256SUMS.txt lists both (its own name: a release may have other checksum files).
+  c5-pick:
+    name: Find a release without C5 images
+    needs: publish
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT: ${{ github.event.inputs.c5_tag }}
+        run: |
+          set -euo pipefail
+          tag="${WANT:-}"
+          if [ -z "$tag" ]; then
+            tag=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          fi
+          if [ -z "$tag" ]; then
+            echo "no release"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! git cat-file -e "$tag:firmware/c5_radio/CMakeLists.txt" 2>/dev/null; then
+            echo "$tag has no C5 radio service"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ -z "${WANT:-}" ] && gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx 'c5-radio-uart.bin'; then
+            echo "$tag already has its C5 images"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "C5 images for $tag"; echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  c5-build:
+    name: Build the C5 images (ESP-IDF v6.1, esp32c5)
+    needs: c5-pick
+    if: needs.c5-pick.outputs.tag != ''
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.c5-pick.outputs.tag }}
+      - name: Build both links and merge each into one image
+        shell: bash
+        working-directory: firmware/c5_radio
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          idf.py -B build-uart build
+          idf.py -B build-uart merge-bin -o c5-radio-uart.bin
+          idf.py -B build-usb -D SDKCONFIG=build-usb/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
+          idf.py -B build-usb merge-bin -o c5-radio-usb.bin
+          mkdir -p out
+          cp build-uart/c5-radio-uart.bin build-usb/c5-radio-usb.bin out/
+          (cd out && sha256sum c5-radio-uart.bin c5-radio-usb.bin > c5-radio-SHA256SUMS.txt && cat c5-radio-SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c5-images
+          path: firmware/c5_radio/out/
+
+  c5-attach:
+    name: Attach the C5 images
+    needs: [c5-pick, c5-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: c5-images
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.c5-pick.outputs.tag }}
+        run: gh release upload "$TAG" out/c5-radio-uart.bin out/c5-radio-usb.bin out/c5-radio-SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
