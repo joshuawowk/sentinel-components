@@ -151,31 +151,29 @@ static void ctx_reset_page(bitdec_pocsag_ctx_t *ctx)
 
 /* Decode the accumulated message bits into the numeric and alphanumeric readings. Groups are read
  * in transmission order; within a group the first bit is the least significant (bits are sent LSB
- * first within each character). Sets m->truncated if a reading is cut at BITDEC_POCSAG_TEXT_MAX. */
+ * first within each character). The buffer holds BITDEC_POCSAG_MSG_BYTES*8 message bits, which is
+ * exactly BITDEC_POCSAG_NUM_MAX numeric digits or BITDEC_POCSAG_TEXT_MAX alpha characters, so
+ * neither reading is cut here; truncation (more bits than the buffer) is flagged by ctx_push. */
 static void ctx_decode_text(const bitdec_pocsag_ctx_t *ctx, bitdec_pocsag_msg_t *m)
 {
     /* numeric: 4-bit groups */
     size_t nn = 0;
-    uint16_t g = 0;
-    for (; g + 4 <= ctx->nbits && nn < BITDEC_POCSAG_TEXT_MAX; g += 4) {
+    for (uint16_t g = 0; g + 4 <= ctx->nbits && nn < BITDEC_POCSAG_NUM_MAX; g += 4) {
         unsigned v = 0;
         for (unsigned k = 0; k < 4; k++) v |= ctx_get(ctx, (uint16_t)(g + k)) << k;
         m->numeric[nn++] = POCSAG_NUM[v & 0xF];
     }
     m->numeric[nn] = '\0';
-    if (g + 4 <= ctx->nbits) m->truncated = true;     /* more digits than the cap holds */
 
     /* alphanumeric: 7-bit groups, each a 7-bit character sent LSB first. Stops at NUL/EOT. */
     size_t na = 0;
-    uint16_t ga = 0;
-    for (; ga + 7 <= ctx->nbits && na < BITDEC_POCSAG_TEXT_MAX; ga += 7) {
+    for (uint16_t ga = 0; ga + 7 <= ctx->nbits && na < BITDEC_POCSAG_TEXT_MAX; ga += 7) {
         unsigned ch = 0;
         for (unsigned k = 0; k < 7; k++) ch |= ctx_get(ctx, (uint16_t)(ga + k)) << k;
         if (ch == 0x00 || ch == 0x04) break;          /* NUL padding / End Of Transmission */
         m->alpha[na++] = (ch >= 0x20 && ch < 0x7F) ? (char)ch : '.';
     }
     m->alpha[na] = '\0';
-    if (ga + 7 <= ctx->nbits && na >= BITDEC_POCSAG_TEXT_MAX) m->truncated = true;
 }
 
 /* Emit the page in progress (if any) to out, then clear it. Writes only if out has room; always
@@ -252,24 +250,28 @@ size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t 
     ctx->t_ms = t_ms;
 
     if (mode == BITDEC_PRESYNC) {
-        /* The chunk begins at the first codeword of a batch; no sync search, non-inverted. */
+        /* The chunk begins at the first codeword of a batch; no leading sync, non-inverted. A sync
+         * word embedded between batches (if the chunk holds more than one) is skipped and resets
+         * the frame index. The page carries in ctx across calls; the caller flushes at stream end. */
         size_t pos = 0;
         unsigned idx = 0;
         while (pos + 32 <= nbits && nout < max) {
-            uint32_t cw = win32(&c, pos);
+            uint32_t u = win32(&c, pos);
+            pos += 32;
+            if (u == POCSAG_SC) { idx = 0; continue; }   /* batch boundary, not a codeword */
+            uint32_t cw = u;
             int fix = pocsag_fix(&cw);
             process_codeword(ctx, cw, fix, false, (idx % 16u) / 2u, out, max, &nout);
-            pos += 32;
             idx++;
         }
         return nout;
     }
 
-    /* BITDEC_SCAN: search for the frame-synchronisation codeword (both polarities). */
+    /* BITDEC_SCAN: search for the frame-synchronisation codeword (both polarities). The chunk is
+     * self-contained: a message is followed across batch boundaries within it, and the open page is
+     * emitted when the chunk ends. State is not carried to the next SCAN call. */
     bool try_inv = opts ? opts->try_inverted : true;
     size_t pos = 0;
-    bool at_batch_end = false;        /* true only right after a full batch, where a non-sync means
-                                       * end of transmission (not inter-packet preamble) */
     while (pos + 32 <= nbits && nout < max) {
         uint32_t w = win32(&c, pos);
         bool inverted = false;
@@ -278,8 +280,8 @@ size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t 
         } else if (try_inv && w == ~POCSAG_SC) {
             inverted = true;
         } else {
-            if (at_batch_end && ctx->active) ctx_emit(ctx, out, max, &nout);
-            at_batch_end = false;
+            /* not a sync here: a break after a batch ends the page in progress */
+            if (ctx->active) ctx_emit(ctx, out, max, &nout);
             pos++;
             continue;
         }
@@ -291,10 +293,10 @@ size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t 
             int fix = pocsag_fix(&cw);
             process_codeword(ctx, cw, fix, inverted, idx / 2u, out, max, &nout);
         }
-        at_batch_end = true;
         /* if the next 32 bits are a sync codeword the page continues across the batch boundary;
          * otherwise the branch above ends it. */
     }
+    if (ctx->active && nout < max) ctx_emit(ctx, out, max, &nout);   /* chunk end: emit open page */
     return nout;
 }
 

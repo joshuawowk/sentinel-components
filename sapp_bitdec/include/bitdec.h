@@ -44,8 +44,9 @@ unsigned bitcur_at(const bitcur_t *c, size_t index);
 /* The character set of a POCSAG message is not signalled on the air. Both the numeric and the
  * alphanumeric reading of the same bits are produced; the function bits are a common (not
  * mandated) hint: function 3 is usually alphanumeric, the rest numeric. */
-#define BITDEC_POCSAG_TEXT_MAX 80
-#define BITDEC_POCSAG_MSG_BYTES ((BITDEC_POCSAG_TEXT_MAX * 7 + 7) / 8)
+#define BITDEC_POCSAG_TEXT_MAX 80                        /* alphanumeric chars kept per page */
+#define BITDEC_POCSAG_MSG_BYTES ((BITDEC_POCSAG_TEXT_MAX * 7 + 7) / 8)   /* 560-bit message buffer */
+#define BITDEC_POCSAG_NUM_MAX (BITDEC_POCSAG_MSG_BYTES * 8 / 4)          /* numeric digits that fit */
 
 typedef struct {
     uint8_t  proto;              /* BITDEC_POCSAG */
@@ -53,10 +54,10 @@ typedef struct {
     uint8_t  function;           /* 0..3 (source address bits) */
     bool     has_message;        /* false for an address-only (tone-only) page */
     bool     alpha_is_hint;      /* function==3: alphanumeric is the likely reading */
-    char     numeric[BITDEC_POCSAG_TEXT_MAX + 1];  /* the numeric reading of the message bits */
+    char     numeric[BITDEC_POCSAG_NUM_MAX + 1];    /* the numeric reading of the message bits */
     char     alpha[BITDEC_POCSAG_TEXT_MAX + 1];     /* the 7-bit alphanumeric reading */
     uint16_t msg_codewords;      /* message codewords used for this page */
-    bool     truncated;          /* message longer than BITDEC_POCSAG_TEXT_MAX */
+    bool     truncated;          /* message bits exceeded the buffer (both readings then cut) */
     uint8_t  corrected;          /* codewords fixed by single-bit correction */
     uint8_t  errors;             /* uncorrectable codewords (each ends the page) */
     bool     inverted;           /* the batch was received with inverted FSK polarity */
@@ -99,14 +100,25 @@ typedef struct {
 void bitdec_pocsag_init(bitdec_pocsag_ctx_t *ctx);
 
 /*
- * Feed one chunk of bitstream. In BITDEC_SCAN the chunk is searched for the frame-synchronisation
- * codeword (0x7CD215D8, and its bit-inverse when try_inverted) and each batch's codewords are read
- * after it. In BITDEC_PRESYNC the chunk is taken to begin at the first codeword of a batch (the
- * sync word already consumed by the radio), 16 codewords per batch. A page in progress carries in
- * ctx across calls and is ended by an address or idle codeword, an uncorrectable codeword, or a
- * break in the batch stream within this chunk - call bitdec_pocsag_flush() at end of stream to
- * emit a page still open. Returns the number of pages written to out (at most max). opts may be
- * NULL (try_inverted on); it is ignored in BITDEC_PRESYNC.
+ * Feed one chunk of bitstream. A page is ended by an address or idle codeword, an uncorrectable
+ * codeword, or (in BITDEC_SCAN) a break in the batch stream. The two modes differ in how a chunk
+ * boundary is treated:
+ *
+ * - BITDEC_SCAN (carrier-sense capture): the chunk is searched for the frame-synchronisation
+ *   codeword (0x7CD215D8, and its bit-inverse when try_inverted) and each batch's codewords are
+ *   read after it. The chunk is treated as self-contained: a message is followed across batch
+ *   boundaries within the chunk, and any page still open is emitted when the chunk ends. A message
+ *   split across two separate chunks is NOT reassembled (a carrier-sense capture is not guaranteed
+ *   to end on a batch boundary). Feed a whole capture per call, or use the one-shot bitdec_pocsag().
+ *
+ * - BITDEC_PRESYNC (hardware-sync capture): the chunk begins at the first codeword of a batch (the
+ *   radio consumed the sync word); 16 codewords per batch, and an embedded sync word between
+ *   batches is skipped. A page in progress CARRIES in ctx across calls, so a message spanning the
+ *   one-batch-per-packet captures is not lost - call bitdec_pocsag_flush() at end of stream to emit
+ *   a page still open.
+ *
+ * Returns the number of pages written to out (at most max; the rest of the chunk is dropped once
+ * out is full). opts may be NULL (try_inverted on); it is ignored in BITDEC_PRESYNC.
  */
 size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t nbits,
                           bitdec_in_mode_t mode, int16_t rssi_x2, uint32_t t_ms,

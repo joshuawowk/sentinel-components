@@ -237,8 +237,8 @@ static void test_message_spanning_batches(void)
     CHECK(got == 1);
     CHECK(m[0].address == 1000000);
     CHECK(m[0].msg_codewords == 16);            /* 15 in batch 0 + 1 in batch 1 */
-    /* 16 codewords * 5 digits = 80, capped at BITDEC_POCSAG_TEXT_MAX */
-    CHECK(strlen(m[0].numeric) == BITDEC_POCSAG_TEXT_MAX);
+    CHECK(strlen(m[0].numeric) == 80);          /* 16 codewords * 5 digits, all within the buffer */
+    CHECK(m[0].truncated == false);
     CHECK(m[0].numeric[0] == '1' && m[0].numeric[4] == '5');
 }
 
@@ -399,40 +399,81 @@ static void test_page_split_across_packets(void)
     CHECK(m[0].numeric[0] == '1' && m[0].numeric[4] == '5');
 }
 
-/* Same split, but carrier-sense packets (BITDEC_SCAN): packet 2 opens with preamble bits before
- * its sync. The carried page must survive that preamble (not be finalised by it) and continue. */
-static void test_page_split_across_cs_packets(void)
+/* A BITDEC_PRESYNC chunk that holds more than one batch has a sync word between the batches (only
+ * the first sync was consumed by the radio). That embedded sync must be skipped, not decoded as an
+ * address codeword (its flag bit is 0), which would emit a phantom page. */
+static void test_presync_embedded_sync(void)
 {
     uint8_t d[5] = {1, 2, 3, 4, 5};
+    uint32_t a[16], b[16];
+    fill_idle(a);
+    fill_idle(b);
+    a[0] = enc_address(1000000, 0);
+    a[1] = enc_numeric(d, 5);                   /* a[2..15] idle -> ends page A */
+    b[0] = enc_address(2000000, 0);
+    b[1] = enc_numeric(d, 5);                   /* b[2..15] idle -> ends page B */
 
-    uint32_t b0[16];
-    fill_idle(b0);
-    b0[0] = enc_address(1000000, 0);
-    for (int i = 1; i <= 15; i++) b0[i] = enc_numeric(d, 5);    /* 15 message codewords, no idle */
-
-    uint32_t b1[16];
-    fill_idle(b1);
-    b1[0] = enc_numeric(d, 5);                                  /* continues the message */
-    /* b1[1..15] idle -> ends the page */
-
-    uint8_t p1[80];
-    size_t n1 = build_batch(p1, b0);                           /* sync at the start */
-
-    uint8_t p2[80];
-    p2[0] = 0xAA; p2[1] = 0xAA; p2[2] = 0xAA;                  /* 24 preamble bits, then the batch */
-    size_t n2 = 3 + build_batch(p2 + 3, b1);
+    uint8_t buf[200];
+    size_t len = build_codewords(buf, a);       /* 16 codewords, no sync */
+    put_word(buf, &len, SC);                    /* the second batch keeps its sync word */
+    len += build_codewords(buf + len, b);
 
     bitdec_pocsag_ctx_t ctx;
     bitdec_pocsag_init(&ctx);
     bitdec_pocsag_msg_t m[4];
-    size_t got = bitdec_pocsag_feed(&ctx, p1, n1 * 8, BITDEC_SCAN, 0, 1, NULL, m, 4);
-    CHECK(got == 0);                                           /* page still open */
-    got += bitdec_pocsag_feed(&ctx, p2, n2 * 8, BITDEC_SCAN, 0, 2, NULL, m + got, 4 - got);
+    size_t got = bitdec_pocsag_feed(&ctx, buf, len * 8, BITDEC_PRESYNC, 0, 0, NULL, m, 4);
     got += bitdec_pocsag_flush(&ctx, m + got, 4 - got);
-    CHECK(got == 1);
+    CHECK(got == 2);                            /* two real pages, no phantom from the sync */
     CHECK(m[0].address == 1000000);
-    CHECK(m[0].msg_codewords == 16);
-    CHECK(strlen(m[0].numeric) == BITDEC_POCSAG_TEXT_MAX);
+    CHECK(m[1].address == 2000000);
+}
+
+/* truncated reflects the message exceeding the buffer, not an artificial per-reading cap: a long
+ * numeric message that overflows the buffer sets it; a long alpha message that fits does not, even
+ * though its numeric reading runs past 80 digits. Both are fed via PRESYNC so one page can hold
+ * more than a single batch's worth of message codewords. */
+static void test_truncation(void)
+{
+    uint8_t d[5] = {1, 2, 3, 4, 5};
+
+    /* Numeric overflow: address + 29 numeric codewords = 145 digits, past the 140-digit buffer. */
+    uint32_t cwn[30];
+    cwn[0] = enc_address(1000000, 0);
+    for (int i = 1; i <= 29; i++) cwn[i] = enc_numeric(d, 5);
+    uint8_t bn[160];
+    size_t ln = 0;
+    for (int i = 0; i < 30; i++) put_word(bn, &ln, cwn[i]);
+    bitdec_pocsag_ctx_t ctx;
+    bitdec_pocsag_init(&ctx);
+    bitdec_pocsag_msg_t mn[2];
+    size_t gn = bitdec_pocsag_feed(&ctx, bn, ln * 8, BITDEC_PRESYNC, 0, 0, NULL, mn, 2);
+    gn += bitdec_pocsag_flush(&ctx, mn + gn, 2 - gn);
+    CHECK(gn == 1);
+    CHECK(mn[0].truncated == true);
+    CHECK(strlen(mn[0].numeric) == BITDEC_POCSAG_NUM_MAX);   /* capped at the buffer, 140 digits */
+
+    /* Long alphanumeric that fits the buffer: its numeric reading runs past 80 digits, but nothing
+     * is lost, so truncated must stay false. */
+    const char *s = "LONG ALPHA PAGE WHOSE NUMERIC READING TOPS EIGHTY.";
+    size_t slen = strlen(s);
+    CHECK(slen > 45 && slen <= BITDEC_POCSAG_TEXT_MAX);      /* numeric > 80 digits, alpha fits */
+    uint32_t mc[32];
+    int nc = enc_alpha(s, mc, 32);
+    uint32_t cwa[40];
+    cwa[0] = enc_address(1000000, 3);
+    for (int i = 0; i < nc; i++) cwa[1 + i] = mc[i];
+    uint8_t ba[200];
+    size_t la = 0;
+    for (int i = 0; i < 1 + nc; i++) put_word(ba, &la, cwa[i]);
+    bitdec_pocsag_ctx_t ctx2;
+    bitdec_pocsag_init(&ctx2);
+    bitdec_pocsag_msg_t ma[2];
+    size_t ga = bitdec_pocsag_feed(&ctx2, ba, la * 8, BITDEC_PRESYNC, 0, 0, NULL, ma, 2);
+    ga += bitdec_pocsag_flush(&ctx2, ma + ga, 2 - ga);
+    CHECK(ga == 1);
+    CHECK(ma[0].truncated == false);            /* alpha fits; not a false positive */
+    CHECK(strlen(ma[0].numeric) > BITDEC_POCSAG_TEXT_MAX);   /* numeric reading really is > 80 */
+    CHECK(strncmp(ma[0].alpha, s, slen) == 0);
 }
 
 int main(void)
@@ -449,7 +490,8 @@ int main(void)
     test_message_spanning_batches();
     test_presync_batch_per_packet();
     test_page_split_across_packets();
-    test_page_split_across_cs_packets();
+    test_presync_embedded_sync();
+    test_truncation();
     test_inverted_polarity();
     test_unaligned_sync();
     test_manchester();

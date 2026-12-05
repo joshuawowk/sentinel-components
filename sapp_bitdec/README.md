@@ -10,13 +10,29 @@ ESP-IDF, no heap. `tests/host/test_bitdec.c` runs it on a PC. Header: `include/b
 | POCSAG (ITU-R M.584) | 21-bit capcode (RIC), function 0-3, and both the numeric and the 7-bit alphanumeric reading of the message; per-page error-correction counts |
 
 ```c
+/* Hardware-sync capture: one batch per packet, the sync word already stripped by the radio. The
+ * context carries a message that spans packets; flush once at the end of the stream. */
+bitdec_pocsag_ctx_t ctx;
+bitdec_pocsag_init(&ctx);
 bitdec_pocsag_msg_t m[8];
-size_t n = bitdec_pocsag(pkt.data, (size_t)pkt.len * 8, pkt.rssi_x2, pkt.t_ms, NULL, m, 8);
-for (size_t i = 0; i < n; i++) {
-    char line[96];
-    bitdec_pocsag_format(&m[i], line, sizeof line);   /* "POCSAG 1234567 fn 3 alpha \"CALL 112\"" */
+for (/* each packet pkt */) {
+    size_t n = bitdec_pocsag_feed(&ctx, pkt.data, (size_t)pkt.len * 8, BITDEC_PRESYNC,
+                                  pkt.rssi_x2, pkt.t_ms, NULL, m, 8);
+    for (size_t i = 0; i < n; i++) {
+        char line[96];
+        bitdec_pocsag_format(&m[i], line, sizeof line);   /* "POCSAG 1234567 fn 3 alpha \"CALL 112\"" */
+    }
 }
+size_t last = bitdec_pocsag_flush(&ctx, m, 8);            /* a page still open at stream end */
+
+/* Carrier-sense capture (self-contained, the sync word is in the bytes): the one-shot scans the
+ * whole buffer and returns every page it holds. */
+bitdec_pocsag_msg_t cs[8];
+size_t n = bitdec_pocsag(pkt.data, (size_t)pkt.len * 8, pkt.rssi_x2, pkt.t_ms, NULL, cs, 8);
 ```
+
+Size `out` (here `m` / `cs`) for the pages one call may complete: once it fills, the remaining
+pages from that chunk are dropped.
 
 ## Feeding it from the radio
 

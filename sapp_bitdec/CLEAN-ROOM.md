@@ -1,8 +1,10 @@
 # Clean-room record for sapp_bitdec
 
-`bitdec.c` was written from the published structure of the POCSAG paging code (ITU-R
-Recommendation M.584) and from standard coding theory for the BCH(31,21) code, and from the task
-brief. This file lists what each part rests on and what is an assumption.
+`bitdec.c` was written from prior knowledge of the published POCSAG paging format (ITU-R
+Recommendation M.584) and from standard coding theory for the BCH(31,21) code - not transcribed
+from any document. Afterward, in this session, the codeword layout and the numeric character table
+were checked against the public descriptions listed below; that check corrected the 0xE/0xF glyphs
+(see the assumptions). This file lists what each part rests on and what is an assumption.
 
 **No forbidden source was consulted.** No code, repository, code page, issue or wiki of rtl_433,
 multimon-ng, PDW, gr-pocsag / gr-mixalot, POCSAG decoders in Flipper Zero firmware, or any other
@@ -14,22 +16,23 @@ this component follows the same terms.
 
 ## Sources
 
-### POCSAG - ITU-R Recommendation M.584 ("Radiopaging Code No. 1", formerly CCIR Recommendation 584)
-The ITU-R text itself is paywalled and was not fetched. The code structure was taken from these
-public, non-GPL descriptions of the standard, which agree on the frame format, the codeword
-layout, the synchronisation and idle codewords, and the BCH/parity scheme:
+### POCSAG - ITU-R Recommendation M.584
+The Recommendation is **ITU-R M.584-2 (1997), "Codes and formats for radio paging"** (catalogue
+page <https://www.itu.int/rec/R-REC-M.584/en>, read 2026-12-05 for the title and edition only; that
+page offered no free PDF of the text, so the Recommendation itself was not read). The POCSAG
+protocol it standardises was checked against this public, non-GPL copy of the specification, which
+was read in this session:
 
-- **Pager Handbook for the Radio Amateur**, Philip N. Anderson (W0XI) -
-  <https://www.qsl.net/n9zia/wireless/pager/Pager_Handbook_for_the_Radio_Amateur.pdf> - the frame
-  and codeword layout and the numeric character table.
-- **"The POCSAG Recommendation"** (a copy of the standard's own tables), The Fringe -
-  <http://fringe.davesource.com/Fringe/Hacking/Phreaking/Pagers/POCSAG_Format.html> - the codeword
-  bit layout and the numeric character table.
-- **Wikipedia, "POCSAG"** - <https://en.wikipedia.org/wiki/POCSAG> - consulted only for the
-  bracket-glyph variance noted below.
+- **"Specification for a standard Code Format for use in Wide Area Radiopaging Systems"** (the
+  POCSAG specification; the page does not itself cite M.584), copy hosted at The Fringe -
+  <http://fringe.davesource.com/Fringe/Hacking/Phreaking/Pagers/POCSAG_Format.html>, read
+  2026-12-05. Section 3.3/3.4 give the codeword layout, the synchronisation and idle codewords and
+  the BCH generator; Table 1 "Numeric-only Character set" (section 4.1) gives the numeric table.
 
-No decoder source was read; these are prose/table descriptions of the format, not code. The facts
-used:
+A web search also surfaced the Pager Handbook for the Radio Amateur (W0XI) and the Wikipedia POCSAG
+article; those were seen only as search results, not fetched, and the Wikipedia article is noted
+below only because it renders the two bracket glyphs the other way. No decoder source was read;
+the spec copy is a prose/table description of the format, not code. The facts used:
 
 - A transmission is a preamble of alternating bits followed by one or more **batches**. Each batch
   is a 32-bit **frame-synchronisation codeword** `0x7CD215D8`, then 8 frames of 2 codewords each
@@ -60,11 +63,12 @@ used:
 ## Assumptions and choices (the places to check against a real capture)
 
 - **Numeric overflow characters (values 10-15).** Digits 0-9 are certain. The six overflow values
-  are rendered `*  U  (space)  -  ]  [` (indices 10..15). The sources above agree that 0xA is a
-  spare (rendered `*` here, a common display convention), 0xB is `U` (urgency), 0xC is space and
-  0xD is hyphen. The two bracket glyphs differ by source: the Pager Handbook and the Fringe copy of
-  the standard's table give 0xE = `]` and 0xF = `[`, used here; Wikipedia instead shows `)` and
-  `(`. The exact glyphs - above all the spare at 0xA and the bracket direction - should still be
+  are rendered `*  U  (space)  -  ]  [` (indices 10..15). Table 1 of the specification copy read
+  this session (section 4.1) lists 0xA as "Spare", 0xB as "U (urgency indicator)", 0xC as "Space",
+  0xD as "Hyphen", 0xE as `]` and 0xF as `[`. 0xA is rendered `*` here (a common display
+  convention; the standard only labels it "Spare"). The bracket direction varies by source: the
+  Wikipedia POCSAG article (not read in full, seen only as a search result) shows `)` and `(`
+  instead. The exact glyphs - above all the spare at 0xA and the bracket direction - should be
   confirmed against the ITU-R text or a real capture. `tests/host/test_bitdec.c` only checks that
   encode and decode agree, not that this mapping is the one on the air.
 - **Numeric vs. alphanumeric is not signalled** by POCSAG. Both readings are always produced. The
