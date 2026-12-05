@@ -50,14 +50,16 @@ bool net_configured(void);
 bool net_wifi_parked(void);
 /* Disconnect and stop Wi-Fi before Sentinel restarts into a firmware. */
 void net_stop_for_launch(void);
+/* The saved network's state. With a second Wi-Fi radio ("Two Wi-Fi radios" below): connected
+ * while either radio carries it, connecting while one is trying. */
 net_state_t net_state(void);
-/* The link to the co-processor broke; only a restart brings Wi-Fi back. */
+/* The link to the ESP32-C6 broke; only a restart brings it back (a second radio still works). */
 bool net_failed(void);
 const char *net_ssid(void);             /* network being joined / joined */
 /* The address of the active interface (Ethernet or Wi-Fi), "" when there is none. */
 void net_ip(char out[16]);
-void net_wifi_ip(char out[16]);         /* Wi-Fi's own address */
-int net_rssi(void);
+void net_wifi_ip(char out[16]);         /* Wi-Fi's own address, on whichever radio carries it */
+int net_rssi(void);                     /* of the radio that carries Wi-Fi; 0 without */
 /* Reconnect attempts used since the last join, and swallowed switch-network disconnects (for `wifi`). */
 int net_retries(void);
 int net_stale_leaves(void);
@@ -68,6 +70,9 @@ int net_stale_leaves(void);
  */
 bool net_reconnect(void);
 void net_test_exhaust(void);        /* test hook: drop the link as if every retry had failed */
+/* Test hook, with a second Wi-Fi radio: the radio choice treats the C6 as down (block) or up
+ * again, as if its link had failed. False without a second radio. */
+bool net_test_c6_block(bool block);
 void net_c6_version(char *out, size_t len);
 /* The C6's esp_hosted major.minor differs from the one this host was built for. False while unknown. */
 bool net_c6_mismatch(void);
@@ -101,7 +106,8 @@ uint32_t net_tcp_kicks(void);
  * Extra interfaces: an esp_netif that another component brings (the ESP32-C5's Wi-Fi bridge in
  * sapp_radio, for example), registered by the app so that net_active(), net_ip(),
  * net_active_netif(), mDNS, SNTP and the `netif` command include it. sapp_net knows nothing
- * about the provider: it never joins or leaves networks on it, and only calls status().
+ * about the provider: it never joins or leaves networks on it, and only calls status() (but see
+ * "Two Wi-Fi radios" below for an extra interface that brings join() and leave()).
  *
  * The netif's route priority ranks it, as it ranks lwIP's default route: USB Ethernet 150, the
  * ESP32-C6's Wi-Fi 100. Below 100 the extra interface carries traffic while Wi-Fi has no network;
@@ -122,6 +128,17 @@ typedef struct {
      * task asks (console, UI): it must be thread-safe and must not block. */
     void (*status)(void *ctx, char *out, size_t len);
     void *ctx;
+    /* A second Wi-Fi radio sets join and leave (both, or neither): see "Two Wi-Fi radios". They
+     * run on the default event task and must return at once (the provider's own task does the
+     * work); join() copies ssid and pass, and returns false when it cannot take the request. */
+    bool (*join)(void *ctx, const char *ssid, const char *pass);
+    void (*leave)(void *ctx);
+    /* Optional, for net_wifi_link(): the association now, false while there is none. channel is
+     * the primary (above 14: 5 GHz), bandwidth the station's in MHz, wifi_gen as in
+     * net_wifi_link_t. Same rules as status(). */
+    bool (*assoc)(void *ctx, uint8_t *channel, uint8_t *bandwidth, uint8_t *wifi_gen, int8_t *rssi);
+    /* The radio's word in the settings and on the console ("c5"); NULL: "x". */
+    const char *key;
 } net_extra_t;
 
 typedef struct {
@@ -129,7 +146,7 @@ typedef struct {
     bool up;                    /* provider up and an address */
     char ip[16];                /* "" without an address */
     int route_prio;
-    char status[72];            /* from status(), "" without one */
+    char status[120];           /* from status(), "" without one */
 } net_extra_info_t;
 
 /* Register before the provider can come up (sets the route priority and the DHCP host name).
@@ -140,6 +157,72 @@ void net_extra_changed(int id, bool up);
 int net_extra_count(void);
 bool net_extra_info(int id, net_extra_info_t *out);
 int net_active_extra(void);     /* the id when net_active() is NET_IF_EXTRA, else -1 */
+
+/*
+ * Two Wi-Fi radios. An extra interface registered with join() and leave() is a second radio for
+ * the saved Wi-Fi network (the ESP32-C5's bridge: RADIO_WIFI_NETIF_EXTRA in
+ * sapp_radio_wifi_netif.h has the fields). sapp_net then picks which radio carries the network,
+ * per network, and fails over between them. The C6 does 2.4 GHz only; the C5 also joins 5 GHz
+ * networks and those that steer clients off 2.4 GHz, but its link to the Tab5 is slower (a few
+ * Mbit/s on UART), so the C6 is preferred where it works. Only the first such interface counts;
+ * with net = eth neither radio is used.
+ *
+ * The pick, per network (net_wifi_set_pick(), console `wifi radio`):
+ *   auto  (default) the C6 alone first, the second radio as well when the C6 reports the network
+ *         missing or gives up, or after 15 s without an address. A network that last came up on
+ *         the second radio (sapp_net remembers which radio worked, per network), and one being
+ *         joined with net_connect(), start on both at once, and the C6 wins if it has an
+ *         address within 20 s. The first radio with an address carries the traffic and the
+ *         other leaves; one that carries is never dropped for the other, so open connections
+ *         last as long as their radio. When it loses the network for 5 s (at once if the C6
+ *         reports the network missing), the other joins too, and again the first with an
+ *         address carries.
+ *   c6    the C6 only, as without a second radio.
+ *   c5    (the radio's key) the second radio only.
+ * Settings: one per network, key "wr_" + a hash of the SSID, value "<pick> <learned>"; a radio
+ * key the app does not have this time is kept as it is.
+ *
+ * The Wi-Fi calls above then describe the network on whichever radio carries it: net_state(),
+ * net_wifi_ip(), net_rssi(); net_active() says NET_IF_WIFI for both, and net_active_netif()
+ * gives the carrying radio's netif. net_scan() scans with the C6. Register the radio after
+ * net_start() or before; it joins the saved network at start like the C6. The choice runs on
+ * the default event task, which makes the C6's join calls: give it the stack the apps use
+ * (CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096, as test_apps/build_all).
+ */
+typedef enum { NET_RADIO_NONE = 0, NET_RADIO_C6, NET_RADIO_EXTRA } net_radio_t;
+typedef enum { NET_PICK_AUTO = 0, NET_PICK_C6, NET_PICK_EXTRA } net_pick_t;
+
+/* Which radio carries Wi-Fi now. */
+net_radio_t net_wifi_radio(void);
+/* "c6", the second radio's key ("c5"), or "-". */
+const char *net_wifi_radio_key(net_radio_t r);
+
+/* The pick for a network (NULL: the network in use, else the saved one). Without a setting, auto. */
+net_pick_t net_wifi_pick(const char *ssid);
+/* Set it; takes effect at once for the network in use. NET_PICK_EXTRA needs a second radio
+ * (ESP_ERR_INVALID_STATE); NULL with no saved network: ESP_ERR_NOT_FOUND. When the app runs
+ * without its settings (sapp_init() failed to open NVS): ESP_ERR_NVS_INVALID_STATE, and the
+ * pick is neither stored nor applied. */
+esp_err_t net_wifi_set_pick(const char *ssid, net_pick_t pick);
+
+/* The association of the radio that carries Wi-Fi. */
+typedef struct {
+    net_radio_t radio;
+    const char *name;           /* "ESP32-C6", or the extra interface's name */
+    char ssid[33];
+    uint8_t channel;            /* primary; above 14: 5 GHz */
+    uint8_t bandwidth;          /* the station's, MHz; 0 unknown */
+    uint8_t wifi_gen;           /* 802.11 generation: 1 b, 2 a, 3 g, 4 n, 5 ac, 6 ax; 0 unknown */
+    int8_t rssi;                /* dBm */
+    /* The top PHY rate of the association: one spatial stream, short guard interval, the
+     * highest MCS the radio supports; kbit/s, 0 unknown. What reaches the app is less, and on
+     * the second radio it is set by its link to the Tab5 (its status() line names the link). */
+    uint32_t phy_kbps;
+} net_wifi_link_t;
+/* False while no radio carries Wi-Fi. May ask the C6 (a few milliseconds); not from an ISR. */
+bool net_wifi_link(net_wifi_link_t *out);
+const char *net_wifi_band(uint8_t channel);     /* "2.4 GHz", "5 GHz", "?" for 0 */
+const char *net_wifi_phy_name(uint8_t wifi_gen);    /* "802.11ax" */
 
 /*
  * The network console: Sentinel's line protocol over TCP (setting con_port). Off by default

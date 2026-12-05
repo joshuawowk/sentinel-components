@@ -1,0 +1,150 @@
+# C5 Wi-Fi probe (see CMakeLists.txt): the apps' shared settings from test_apps/build_all, up to the
+# Wi-Fi buffers, without the USB device, Bluetooth, HTTPS, flasher, scanner and camera parts.
+# M5Stack Tab5: ESP32-P4 (rev v1.x), 16 MB flash, 32 MB hex PSRAM
+CONFIG_IDF_TARGET="esp32p4"
+CONFIG_ESP32P4_REV_MIN_1=y
+# ESP-IDF 6 builds for chip revision v3.x unless told otherwise; the Tab5 is v1.x.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_360=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_APP_PROJECT_VER_FROM_CONFIG=n
+
+# 200 MHz PSRAM is gated behind experimental features in IDF 5.4
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_MEMTEST=n
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=49152
+# 128 KB of L2 cache (IDF's default; Sentinel uses 256 KB) leaves 128 KB more internal
+# RAM. The H.264 encoder needs a contiguous internal DMA block of 1152 bytes per 16 pixels
+# of width (138 KB at 1920), which 256 KB of cache left no room for.
+CONFIG_CACHE_L2_CACHE_128KB=y
+# esp_hosted 2.12 needs 64-byte L2 cache lines
+CONFIG_CACHE_L2_CACHE_LINE_64B=y
+
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# The console is USB-Serial-JTAG on USB-C (Sentinel's launcher gates clocks the same way,
+# so keep the same console). While USB-C is a HID device the console moves to TinyUSB CDC.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_FREERTOS_HZ=1000
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# Long file names
+CONFIG_FATFS_LFN_HEAP=y
+CONFIG_FATFS_MAX_LFN=255
+CONFIG_FATFS_VFS_FSTAT_BLKSIZE=4096
+
+# LVGL 9
+CONFIG_LV_COLOR_DEPTH_16=y
+CONFIG_LV_USE_CUSTOM_MALLOC=y
+CONFIG_LV_USE_CLIB_STRING=y
+CONFIG_LV_USE_CLIB_SPRINTF=y
+CONFIG_LV_USE_SNAPSHOT=y
+CONFIG_LV_FONT_MONTSERRAT_14=y
+CONFIG_LV_FONT_MONTSERRAT_16=y
+CONFIG_LV_FONT_MONTSERRAT_20=y
+CONFIG_LV_FONT_MONTSERRAT_24=y
+CONFIG_LV_FONT_MONTSERRAT_32=y
+CONFIG_LV_FONT_MONTSERRAT_48=y
+CONFIG_LV_FONT_DEFAULT_MONTSERRAT_20=y
+CONFIG_LV_USE_LOG=n
+CONFIG_LV_BUILD_EXAMPLES=n
+CONFIG_LV_BUILD_DEMOS=n
+CONFIG_LV_USE_QRCODE=y
+
+# Keep the panel's frame-done interrupt running while flash is written
+CONFIG_LCD_DSI_ISR_IRAM_SAFE=y
+
+# Display bring-up holds interrupts longer than the default watchdog allows
+CONFIG_ESP_INT_WDT_TIMEOUT_MS=800
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=20
+# A hang must end in a restart: after three crashes in a row Sentinel returns to its
+# Sentinel by itself, and nobody may be near the reset button.
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
+
+# Wi-Fi through the on-board ESP32-C6 (esp-hosted over SDIO slot 1). Same settings as
+# Sentinel Bootloader: the host must match the 2.12.x slave on the C6.
+CONFIG_ESP_HOST_WIFI_ENABLED=n
+CONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y
+CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
+CONFIG_ESP_HOSTED_P4_DEV_BOARD_NONE=y
+CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y
+CONFIG_ESP_HOSTED_SDIO_SLOT_1=y
+CONFIG_ESP_HOSTED_SDIO_4_BIT_BUS=y
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CLK_SLOT_1=12
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_CMD_SLOT_1=13
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D0_SLOT_1=11
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D1_4BIT_BUS_SLOT_1=10
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D2_4BIT_BUS_SLOT_1=9
+CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_D3_4BIT_BUS_SLOT_1=8
+CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=15
+# Must match the slave build; a mismatch aborts at boot
+CONFIG_ESP_HOSTED_SDIO_OPTIMIZATION_RX_STREAMING_MODE=y
+CONFIG_ESP_HOSTED_MEMPOOL_PREFER_SPIRAM=y
+CONFIG_ESP_HOSTED_SDIO_TX_Q_SIZE=20
+CONFIG_ESP_HOSTED_SDIO_RX_Q_SIZE=20
+CONFIG_WIFI_RMT_ENTERPRISE_SUPPORT=n
+CONFIG_ESP_WIFI_REMOTE_EAP_ENABLED=n
+CONFIG_LWIP_IPV6=n
+# A dead radio link must not restart the app (esp-hosted reboots the host by default).
+CONFIG_ESP_HOSTED_TRANSPORT_RESTART_ON_FAILURE=n
+
+# Network throughput: video goes out, so the send side matters most. PSRAM makes the
+# buffers cheap.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_LWIP_WND_SCALE=y
+CONFIG_LWIP_TCP_RCV_SCALE=3
+CONFIG_LWIP_TCP_WND_DEFAULT=65534
+# 32 KB, not 64: over Wi-Fi the C6 stops sending for 0.1-1 s now and then, and with 64 KB in
+# flight TCP overran its queue, lost runs of segments and stalled 1-1.5 s per loss (lwIP has
+# no SACK). Tab5 to wired PC, 5 interleaved 8 s runs each (issue #13): 64 KB 9.2 Mbit/s mean,
+# 80 retransmissions, 24 s of stalls; 32 KB 17.8 Mbit/s, none, 3.4 s; 24 KB 14.2; 16 KB 12.3.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=32768
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=64
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
+CONFIG_LWIP_TCP_SACK_OUT=y
+CONFIG_LWIP_MAX_SOCKETS=24
+CONFIG_LWIP_SO_RCVBUF=y
+
+# Stack headroom: every task that logs runs the log hook (sapp_core/crashlog.c) on its own
+# stack. The defaults (event loop 2304, timer 3584) are too tight for it.
+CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=4096
+# Catch a stack overflow where it happens instead of as heap damage later
+CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y
+CONFIG_HEAP_POISONING_LIGHT=y
+
+# USB-A: no hub support, no enumeration filter and no larger control-transfer buffer. The probe
+# uses USB only for the C5 kit's CH343 (1a86:55d3) plugged straight into the port. Built with
+# CONFIG_USB_HOST_HUBS_SUPPORTED, CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK and a 4096-byte
+# control-transfer buffer (copied from apps with USB Ethernet), the probe never saw the kit
+# ("link: down, USB 1a86:55d3 not plugged in") while the launcher did (2026-12-05).
+# mDNS has 3 interface slots; the predefined soft-AP and default-Ethernet ones are unused
+# here and would leave none for the USB Ethernet netif (registered by sapp_net).
+CONFIG_MDNS_PREDEF_NETIF_AP=n
+CONFIG_MDNS_PREDEF_NETIF_ETH=n
+
+# Wi-Fi buffers of the ESP32-C6 (esp_wifi_remote passes these to the co-processor).
+# Espressif's P4+C6 throughput settings (esp_hosted docs/performance_optimization.md). With
+# the defaults (16 static TX buffers, TX block-ack window 6) the Tab5 sent at ~2.5 Mbit/s
+# while it received at ~29 Mbit/s; video goes out, so the send side is what matters.
+# Dynamic TX buffers are not selectable here (the option depends on the host's own
+# PSRAM-for-Wi-Fi setting), so: static, as many as the TX block-ack window.
+CONFIG_WIFI_RMT_STATIC_TX_BUFFER_NUM=32
+CONFIG_WIFI_RMT_DYNAMIC_RX_BUFFER_NUM=64
+CONFIG_WIFI_RMT_TX_BA_WIN=32
+CONFIG_WIFI_RMT_RX_BA_WIN=32
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=64
+# A core dump in flash, so a panic leaves a backtrace (as the released apps).
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
+CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=64

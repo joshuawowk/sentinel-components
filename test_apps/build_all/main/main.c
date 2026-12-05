@@ -9,6 +9,7 @@
 #include "sapp_tls.h"
 #include "sapp_net.h"
 #include "sapp_radio.h"
+#include "sapp_radio_wifi_netif.h"
 #include "rfdec.h"
 #include "ethdec.h"
 #include "sapp_usbhid.h"
@@ -23,6 +24,12 @@
 #include "tc358743.h"
 #include "usb/uvc_host.h"
 #include "sdmmc_fix.h"
+
+/* The C5 Wi-Fi radio as sapp_net's second Wi-Fi radio (sapp_radio_wifi_netif.h). */
+static int c5_wifi_extra(void)
+{
+    return net_extra_add(&(net_extra_t){RADIO_WIFI_NETIF_EXTRA});
+}
 
 static const void *const used[] = {
     (const void *)sapp_init,        /* sapp_core */
@@ -44,6 +51,7 @@ static const void *const used[] = {
     (const void *)imu_init,         /* tab5_imu */
     (const void *)fl_init,          /* sapp_espflash */
     (const void *)radio_init,       /* sapp_radio */
+    (const void *)c5_wifi_extra,    /* sapp_radio + sapp_net: two Wi-Fi radios */
     (const void *)rfdec_decode,     /* sapp_rfdec */
     (const void *)ethd_parse_frame, /* sapp_ethdec */
     (const void *)board_init,       /* tab5_board */

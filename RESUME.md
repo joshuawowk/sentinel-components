@@ -48,6 +48,56 @@ also owns sentinel-bootloader (the launcher) and reviews and releases other thre
 - Release v0.20.1 (or v0.21.0 if more lands) with #73 once its owner has run the Tab5 device test.
 - Merge #50, #55 and #58 when each has its device result and green CI.
 
+## Two Wi-Fi radios: C6/C5 choice and failover (#55)
+
+State on 2026-12-05. ClickUp CLKUP-3773 part 2, "5 GHz Wi-Fi for apps"; part 1 was #36. Branch
+`claude/project-thread-g8qfsb`. This section replaces the branch's own RESUME.md, which the merge
+of main into the branch dropped.
+
+- `sapp_net/net_pick.c` holds the choice as a pure-C state machine (host test
+  `tests/host/test_net_pick.c`). `sapp_net/net.c` runs it on the default event task.
+- `sapp_radio/radio_wifi_netif.c` adds join, leave and assoc for the C5's bridge.
+  `RADIO_WIFI_NETIF_EXTRA` fills the `net_extra_t`, so sapp_radio does not depend on sapp_net.
+- Console: `wifi radio [auto|c6|c5] ["SSID"]`, `wifi c6 off|on` (test hook), a `link` line in
+  `wifi`. `test_apps/c5_wifi` is the probe app and `test_c5_wifi.sh` its device test.
+
+### The policy (auto)
+
+- The C6 joins alone. The C5 joins as well if the C6 reports no AP or gives up, or if there is
+  no address after 15 s.
+- `net_connect()` of a new network, or of one last carried by the C5, starts both radios. The C6
+  wins if it has an address within 20 s.
+- The first radio with an address carries the traffic, and the other leaves. A radio that
+  carries is never dropped for the other one.
+- If the carrier is down for 5 s (at once if the C6 reports no AP), the other radio joins too.
+- With a pin (`c6` or `c5`) only that radio is used.
+- The setting `wr_<FNV-1a of SSID>` = `"<pick> <learned>"`. A radio key the app lacks this boot
+  is kept as it is.
+- Apps without a second radio take the old code paths (`np_on()` is false).
+
+### Learned
+
+- esp_hosted 2.12 forwards `esp_wifi_sta_get_negotiated_phymode` over RPC, so the C6's PHY
+  report is real.
+- NVS writes do not belong on the event task. The learned radio is written by a short-lived
+  task.
+- A C6 that reports no AP still has retries. Only giving up (`NET_FAILED`) may fail
+  `net_connect()`, otherwise a network pinned to the C6 fails early.
+- Apps that adopt the C5 need `CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096`, as build_all has.
+- `lib off <id>` moves a Tab5 app to the SD library with its data, and `lib start <key>` puts
+  it back. Use this to free flash for a device test.
+
+### Known limits and follow-ups
+
+- In auto, a wrong password waits for the caller's full timeout, because the C5 does not report
+  auth failures.
+- While a network is wanted, the C5 is held in Wi-Fi mode, so apps that use the C5 for other
+  modes must pin the network to `c6`.
+- There is no settings-panel UI for the pin yet: it is set from the console or the API. Auto
+  needs none.
+- The learned radio flips on a long C6 outage and back at the next race. That costs one NVS
+  write per flip.
+
 ## C5 radio service: BLE mode (#69, #73)
 
 State on 2026-12-05 15:45 UTC. Built by the IoT setup thread (IoT setup assistant and BLE Mesh

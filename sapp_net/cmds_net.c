@@ -11,16 +11,62 @@
 #include "lwip/priv/sockets_priv.h"
 #include "freertos/semphr.h"
 #include "sapp_console.h"
+#include "nvs.h"
 #include "sapp_net.h"
 #include "esp_wifi.h"
 #include "board.h"
 #include "sapp_settings.h"
 #include "net_priv.h"
 
-/* wifi [scan | connect <ssid> [pass] | forget | ant [int|ext]] */
+/* wifi radio [auto|c6|<key>] ["SSID"]: the radio pick for a network (sapp_net.h, "Two Wi-Fi
+ * radios"); without a pick, show it. SSID: default the network in use or saved. */
+static void cmd_wifi_radio(int argc, char **argv)
+{
+    static const char *const picks[] = {"auto", "c6", NULL};
+    const char *ssid = argc > 3 ? argv[3] : NULL;
+    if (argc > 2) {
+        const char *w = argv[2];
+        net_pick_t p;
+        if (!strcmp(w, "auto")) {
+            p = NET_PICK_AUTO;
+        } else if (!strcmp(w, "c6")) {
+            p = NET_PICK_C6;
+        } else if (!strcmp(w, net_wifi_radio_key(NET_RADIO_EXTRA)) && strcmp(w, "-")) {
+            p = NET_PICK_EXTRA;
+        } else {
+            console_err("wifi radio [auto | c6 | %s] [\"SSID\"]", net_wifi_radio_key(NET_RADIO_EXTRA));
+            return;
+        }
+        esp_err_t e = net_wifi_set_pick(ssid, p);
+        if (e != ESP_OK) {
+            console_err("wifi radio: %s", e == ESP_ERR_INVALID_STATE ? "no second Wi-Fi radio" :
+                        e == ESP_ERR_NOT_FOUND ? "no saved network" :
+                        e == ESP_ERR_NVS_INVALID_STATE ? "the app's settings are unavailable" : esp_err_to_name(e));
+            return;
+        }
+    }
+    net_pick_t p = net_wifi_pick(ssid);
+    console_ok("wifi radio %s ssid \"%s\" carried by %s", p == NET_PICK_EXTRA ? net_wifi_radio_key(NET_RADIO_EXTRA) :
+               picks[p], ssid ? ssid : net_ssid(), net_wifi_radio_key(net_wifi_radio()));
+}
+
+/* wifi [scan | connect <ssid> [pass] | forget | ant [int|ext] | radio ...] */
 static void cmd_wifi(int argc, char **argv)
 {
     static const char *const names[] = {"off", "idle", "connecting", "connected", "failed"};
+    if (argc >= 2 && !strcmp(argv[1], "radio")) {
+        cmd_wifi_radio(argc, argv);
+        return;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "c6")) {
+        /* wifi c6 off|on: test hook, the radio choice treats the C6 as failed (sapp_net.h) */
+        if (!net_test_c6_block(!strcmp(argv[2], "off"))) {
+            console_err("wifi c6: no second Wi-Fi radio");
+            return;
+        }
+        console_ok("wifi c6 %s", !strcmp(argv[2], "off") ? "off" : "on");
+        return;
+    }
     if (argc >= 2 && !strcmp(argv[1], "scan")) {
         static net_ap_t aps[24];
         int n = net_scan(aps, 24);
@@ -60,20 +106,37 @@ static void cmd_wifi(int argc, char **argv)
         net_forget();
     }
     wifi_ap_record_t ap;
-    if (net_state() == NET_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+    if (net_c6_connected() && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         wifi_phy_mode_t pm = 0;
         esp_wifi_sta_get_negotiated_phymode(&pm);
         console_line("ap %02x:%02x:%02x:%02x:%02x:%02x channel %d second %d rssi %d phy b%d g%d n%d ax%d lr%d negotiated %d",
                      ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4], ap.bssid[5], ap.primary,
                      ap.second, ap.rssi, ap.phy_11b, ap.phy_11g, ap.phy_11n, ap.phy_11ax, ap.phy_lr, (int)pm);
     }
+    net_wifi_link_t l;
+    if (net_wifi_link(&l)) {
+        /* The radio that carries it: band, channel, PHY and rates (sapp_net.h, net_wifi_link_t). */
+        console_line("link radio %s \"%s\" band %s channel %u width %u MHz phy %s rssi %d phy_rate %lu.%lu Mbit/s",
+                     net_wifi_radio_key(l.radio), l.name, net_wifi_band(l.channel), l.channel, l.bandwidth,
+                     net_wifi_phy_name(l.wifi_gen), l.rssi, (unsigned long)(l.phy_kbps / 1000),
+                     (unsigned long)(l.phy_kbps % 1000 / 100));
+    }
+    for (int i = 0; i < net_extra_count(); i++) {
+        net_extra_info_t x;
+        if (l.radio == NET_RADIO_EXTRA && net_extra_info(i, &x) && x.up && x.status[0]) {
+            console_line("link %s", x.status);      /* names the link to the Tab5 and its rate */
+        }
+    }
     char ip[16], c6[24];
     net_ip(ip);
     net_c6_version(c6, sizeof(c6));
     wifi_ps_type_t ps = WIFI_PS_NONE;
     const char *psn = esp_wifi_get_ps(&ps) != ESP_OK ? "?" : ps == WIFI_PS_NONE ? "none" : ps == WIFI_PS_MIN_MODEM ? "min" : "max";
-    console_ok("wifi %s ssid \"%s\" ip %s rssi %d c6 %s host %s ps %s tcp_kicks %lu", names[net_state()], net_ssid(),
-               ip[0] ? ip : "-", net_rssi(), c6[0] ? c6 : "-", net_hostname(), psn, (unsigned long)net_tcp_kicks());
+    char wip[16];
+    net_wifi_ip(wip);
+    console_ok("wifi %s ssid \"%s\" ip %s rssi %d radio %s wifi_ip %s c6 %s host %s ps %s tcp_kicks %lu",
+               names[net_state()], net_ssid(), ip[0] ? ip : "-", net_rssi(), net_wifi_radio_key(net_wifi_radio()),
+               wip[0] ? wip : "-", c6[0] ? c6 : "-", net_hostname(), psn, (unsigned long)net_tcp_kicks());
 }
 
 /* netif: which interface carries the app's traffic, and each extra interface (sapp_net.h). */
@@ -323,5 +386,6 @@ void net_register_cmds(void)
     console_register("udpblast", "udpblast HOST PORT [SECONDS] [KBPS] [SIZE]: paced UDP send test (tools/udp_sink.py)",
                      cmd_udpblast);
     console_register("netif", "netif: the interface the app uses, and the extra interfaces", cmd_netif);
-    console_register("wifi", "wifi [scan | connect <ssid> [pass] | forget | ant [int|ext]]: Wi-Fi status and setup", cmd_wifi);
+    console_register("wifi", "wifi [scan | connect <ssid> [pass] | forget | ant [int|ext] | radio [auto|c6|c5] [ssid]]: "
+                     "Wi-Fi status and setup", cmd_wifi);
 }

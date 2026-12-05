@@ -9,7 +9,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `tab5_board/` | Tab5 board support: IO expanders, panel, touch, keyboard, SD, battery, RTC |
 | `sapp_core/` | App lifecycle, console, settings, app password, crash log, SD-card settings import, app handoff |
 | `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, a video window that bypasses LVGL, screenshot and input-injection commands |
-| `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted), USB Ethernet, extra interfaces (the C5's Wi-Fi), network console, mDNS |
+| `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted) and, as a second radio with failover, the C5; USB Ethernet, extra interfaces, network console, mDNS |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
 | `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
 | `sapp_tls/` | The Tab5's self-signed TLS certificate, shared by an app's HTTPS servers |
@@ -279,7 +279,8 @@ with a Tab5.
   sender task, so lwIP's thread never waits on the radio link; a full ring drops the frame. An app
   registers it with sapp_net's `net_extra_add()` (a generic hook: sapp_net does not depend on
   sapp_radio), so `net_active()`, `net_ip()`, `net_active_netif()`, mDNS, SNTP and the `netif`
-  console command include it. Not yet run on hardware.
+  console command include it. Registered with `RADIO_WIFI_NETIF_EXTRA` (join and leave), it is
+  sapp_net's second Wi-Fi radio: see [Two Wi-Fi radios](#two-wi-fi-radios).
 - **Console:** `radio`, `radio ping [COUNT] [BYTES]`, `radio stat`, `radio rate BIT/S [rtscts]`,
   `radio mode NAME`, `radio region [us_ca|lab]`, `radio txlog`, `radio reboot`.
 - **Needs** `sapp_core`, `sapp_gfx` (the Licensed Laboratory banner) and `sapp_usbserial` (the USB
@@ -289,6 +290,33 @@ with a Tab5.
   in-memory link that garbles bytes sent at the wrong rate. `tools/srp.py` speaks the protocol
   from a PC to a C5 running the bench build, which carries the link on the C5's own USB port
   ([firmware/c5_radio/README.md](firmware/c5_radio/README.md)).
+
+## Two Wi-Fi radios
+
+The Tab5's ESP32-C6 does 2.4 GHz only. Many enterprise networks are 5 GHz only or steer clients
+off 2.4 GHz; the C5 joins those (2.4 and 5 GHz, Wi-Fi 6) and bridges them to the Tab5 over its
+link, which carries a few Mbit/s on UART. An app that registers the C5's bridge as sapp_net's
+second Wi-Fi radio gets the saved network on whichever radio reaches it (`sapp_net.h`, "Two
+Wi-Fi radios"; `sapp_radio_wifi_netif.h` has the lines an app adds).
+
+- **Per network**, setting `wr_<hash of the SSID>` or `wifi radio [auto|c6|c5] ["SSID"]` on the
+  console (`net_wifi_set_pick()`): `auto` (the default), `c6` or `c5` only.
+- **Auto:** the C6 alone first; the C5 joins as well when the C6 reports the network missing (a
+  5 GHz-only network), gives up, or has no address after 15 s. The first radio with an address
+  carries the traffic and the other leaves. sapp_net remembers which radio carried each network,
+  and one that last came up on the C5, or one being joined with `net_connect()`, starts on both
+  at once (the C6 wins if it has an address within 20 s). A radio that carries is never dropped
+  for the other, so open connections last as long as their radio; when it loses the network for
+  5 s (at once if the C6 reports the network missing), the other joins too and again the first
+  with an address carries. The C5 joins again by itself after it restarts.
+- **What the app sees:** `net_state()`, `net_wifi_ip()` and `net_rssi()` describe the network on
+  whichever radio carries it, `net_active()` says `NET_IF_WIFI` for both and `net_active_netif()`
+  gives the carrying netif (sapp_wg follows it). `net_wifi_radio()` names the radio and
+  `net_wifi_link()` reports the band, channel, width, PHY and the association's top PHY rate; the
+  C5's status line adds its link to the Tab5 and that link's rate. The `wifi` command prints both.
+- **Test:** `test_apps/c5_wifi` is a probe app and `test_c5_wifi.sh` its device test (a C5 on the
+  Tab5's USB-A port or wiring); `tests/host/test_net_pick.c` covers the choice itself
+  (`sapp_net/net_pick.c`, plain C).
 
 ## VPN (WireGuard)
 

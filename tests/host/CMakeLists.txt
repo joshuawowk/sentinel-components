@@ -51,6 +51,11 @@ add_executable(test_remote_feed test_remote_feed.c ${REMOTE}/remote_feed.c ${REM
 target_include_directories(test_remote_feed PRIVATE ${REMOTE})
 target_link_libraries(test_remote_feed PRIVATE m)
 add_test(NAME test_remote_feed COMMAND test_remote_feed)
+
+set(NET ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net)
+add_executable(test_net_pick test_net_pick.c ${NET}/net_pick.c)
+target_include_directories(test_net_pick PRIVATE ${NET})
+add_test(NAME test_net_pick COMMAND test_net_pick)
 set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
 add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/authlock.c)
 target_include_directories(test_mirror_core PRIVATE ${MIRROR} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include)
