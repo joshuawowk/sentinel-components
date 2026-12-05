@@ -5,6 +5,9 @@
 # context lands in PSRAM and the camera never starts ("user context not in internal RAM").
 # ESP-IDF 6 only: in 5.4.1 the CSI driver does not compile with its ISR IRAM-safe option
 # (esp_ptr_in_iram undeclared), and there LCD_DSI_ISR_CACHE_SAFE is undefined, so this stays off.
+# With it on, linker.lf also puts dw_gdma_channel_config_transfer() (called by the CSI ISR on every
+# frame) in IRAM: esp_driver_dma leaves it in flash, and a frame during an NVS or flash write
+# panicked with "Cache error".
 
 config TAB5_CAMERA_CSI_CACHE_SAFE
     bool

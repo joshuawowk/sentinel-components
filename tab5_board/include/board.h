@@ -44,7 +44,7 @@ esp_err_t board_camera_reset(void);
  * is full, so it cannot say whether USB-C power is connected.
  */
 bool board_charging(void);
-void board_power_off(void);                 /* does not return on battery */
+void board_power_off(void);                 /* with a battery fitted: off, USB-C in or not */
 /*
  * Restart by resetting the whole digital system, not just the CPUs as esp_restart()
  * does on the P4. Peripherals (SDMMC, DSI, I2S...) then start from their reset state,
