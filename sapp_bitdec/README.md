@@ -52,6 +52,11 @@ context** (`bitdec_pocsag_ctx_t`, no heap). The two capture shapes feed it diffe
   Call `bitdec_pocsag_flush()` at the end of the stream to emit a page still open. Flush between
   captures that are **not** known to be consecutive, so a dropped batch is not spliced silently onto
   the next packet's codewords.
+  Use a 64-byte fixed length, **not** a `> 255`-byte "infinite" packet: the C5 packet job keeps the
+  CC1101 in RX between packets of 255 bytes or fewer (`MCSM1` RXOFF_MODE = stay-in-RX), so after a
+  64-byte batch the chip is already hunting for the next `0x15D8` ~16 bit-times later and back-to-
+  back batches carry; an infinite-mode packet instead ends with a recalibration that drops bits
+  between captures. (Confirmed from the firmware RX loop; not yet measured on the bench.)
 - **Carrier sense** (`SRP_CC_SYNC_CS`, no sync word) with a fixed length. The bytes are not
   bit-aligned; use `BITDEC_SCAN` (the one-shot `bitdec_pocsag()` above does this), which does a
   bit-level search for the sync codeword (both FSK polarities when `try_inverted`), reads each
