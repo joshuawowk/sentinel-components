@@ -36,5 +36,7 @@ CONFIG_BLE_MESH_HEALTH_CLI=y
 CONFIG_BLE_MESH_GENERIC_ONOFF_CLI=y
 CONFIG_BLE_MESH_SETTINGS=y
 CONFIG_BLE_MESH_DEINIT=y
-CONFIG_BLE_MESH_TX_SEG_MSG_COUNT=10
-CONFIG_BLE_MESH_RX_SEG_MSG_COUNT=10
+# Segmented messages in flight: the C5 sends one acknowledged message at a time and takes one
+# answer (composition data is the long one) plus a publication; each slot is static RAM.
+CONFIG_BLE_MESH_TX_SEG_MSG_COUNT=2
+CONFIG_BLE_MESH_RX_SEG_MSG_COUNT=2

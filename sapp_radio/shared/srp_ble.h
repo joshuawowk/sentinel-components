@@ -35,7 +35,8 @@
  *                       u8 PDU (0 ADV_IND, 1 ADV_DIRECT_IND, 2 ADV_SCAN_IND, 3 ADV_NONCONN_IND,
  *                       4 SCAN_RSP), u8 data length (0-31), data (the AD structures as sent).
  *                       kind 1 done: u8 reason (0 duration over, 1 stopped, 2 failed), u32 reports
- *                       sent, u32 reports dropped (the queue to the link was full).
+ *                       sent, u32 reports dropped (the queue to the link was full), both counted
+ *                       for this scan only: they start again from zero after the done event.
  *   0x31 BLE_CONNECT  req, 11 bytes: u8 addr type, addr[6], u16 timeout ms (0: 5000), u16 MTU to
  *                     ask for (0: 247; 23-517). reply: empty, or SRP_ERR_BUSY while connected or
  *                     connecting (one connection at a time).
@@ -72,7 +73,8 @@
  *                     region). reply, 27 bytes: own addr[6] (public, as NimBLE has it), u8 flags
  *                     (0x01 scanning, 0x02 connected, 0x04 connecting, 0x08 mesh running), i8 tx dBm,
  *                     u16 connection handle (0xFFFF none), u16 MTU, u8 peer addr type, peer
- *                     addr[6], u32 reports sent, u32 reports dropped.
+ *                     addr[6], u32 reports sent, u32 reports dropped (scan reports and mesh beacons
+ *                     since the last scan's done event, or since the mode started).
  *
  * Mesh, 0x38-0x3F (ESP-BLE-MESH, Mesh Profile 1.0.1). Unicast addresses 0x0001-0x7FFF, groups
  * 0xC000-0xFEFF. The C5 is the provisioner with its own unicast address; it has the
@@ -85,7 +87,9 @@
  *                     no stored network), u8 flags (0x01 SRP_BLE_MESH_FRESH: forget the stored
  *                     network first). reply, 8 bytes: u16 own address, u16 nodes provisioned,
  *                     u32 IV index. Starts listening for unprovisioned devices (PB-ADV and PB-GATT)
- *                     at once. Stops a GATT scan or connection first.
+ *                     at once. Stops a GATT scan or connection first. The reply comes once
+ *                     provisioning is enabled, which can take a few seconds (longer with FRESH:
+ *                     the stack starts, erases and starts again); wait up to 6 s for it.
  *   0x39 MESH_STOP    req: u8 flags (0x01 SRP_BLE_MESH_ERASE: forget the stored network). reply:
  *                     empty. SRP_ERR_MODE when the mesh is not running.
  *   0x3A MESH_UNPROV  event only, one per unprovisioned-device beacon (each device at most once a
