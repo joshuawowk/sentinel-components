@@ -11,8 +11,9 @@ also owns sentinel-bootloader (the launcher) and reviews and releases other thre
 
 ### Where things are
 
-- **Latest release: v0.20.0** (tag on 8244038, published 2026-12-05 15:12 UTC). main is 5413d2a:
-  one change after the release (#73, the C5 BLE fixes below), for the next release.
+- **Latest release: v0.20.0** (tag on 8244038, published 2026-12-05 15:12 UTC). Its successor
+  v0.21.0 has notes in [docs/releases/v0.21.0.md](docs/releases/v0.21.0.md). On 2026-12-05 it is not
+  tagged; check with `gh release view v0.21.0`.
 - **Releases this project:** v0.1.0 (2026-12-02) to v0.20.0 (2026-12-05).
   Each release's notes are in [docs/releases/](docs/releases/).
 - **Apps pin a tag** of this repository (ESP-IDF component manager `git` + `version`, or a
@@ -45,7 +46,7 @@ also owns sentinel-bootloader (the launcher) and reviews and releases other thre
 
 ### Next
 
-- Release v0.20.1 (or v0.21.0 if more lands) with #73 once its owner has run the Tab5 device test.
+- Release v0.21.0 (notes in `docs/releases/v0.21.0.md`) with #73 once its owner has run the Tab5 device test.
 - Merge #50, #55 and #58 when each has its device result and green CI.
 
 ## Two Wi-Fi radios: C6/C5 choice and failover (#55)
