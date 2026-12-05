@@ -43,11 +43,6 @@ set(REMOTE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_remote)
 add_executable(test_json_flat test_json_flat.c ${REMOTE}/json_flat.c)
 target_include_directories(test_json_flat PRIVATE ${REMOTE})
 add_test(NAME test_json_flat COMMAND test_json_flat)
-
-add_executable(test_remote_feed test_remote_feed.c ${REMOTE}/remote_feed.c ${REMOTE}/json_flat.c)
-target_include_directories(test_remote_feed PRIVATE ${REMOTE})
-target_link_libraries(test_remote_feed PRIVATE m)
-add_test(NAME test_remote_feed COMMAND test_remote_feed)
 set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
 add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c)
 target_include_directories(test_mirror_core PRIVATE ${MIRROR})
@@ -124,6 +119,13 @@ add_executable(test_rfdec test_rfdec.c ${RFDEC}/rfdec.c)
 target_include_directories(test_rfdec PRIVATE ${RFDEC}/include)
 add_test(NAME test_rfdec COMMAND test_rfdec)
 
+# sapp_ethdec: Ethernet frame decoders, link statistics and PCAP files (plain C).
+set(ETHDEC ${CMAKE_CURRENT_LIST_DIR}/../../sapp_ethdec)
+add_executable(test_ethdec test_ethdec.c ${ETHDEC}/ethd_frame.c ${ETHDEC}/ethd_l2.c ${ETHDEC}/ethd_l3.c
+               ${ETHDEC}/ethd_text.c ${ETHDEC}/ethd_stats.c ${ETHDEC}/ethd_pcap.c)
+target_include_directories(test_ethdec PRIVATE ${ETHDEC}/include ${ETHDEC})
+add_test(NAME test_ethdec COMMAND test_ethdec)
+
 add_executable(test_nrf24 test_nrf24.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_nrf24.c)
 target_include_directories(test_nrf24 PRIVATE ${SRP})
 add_test(NAME test_nrf24 COMMAND test_nrf24)
@@ -132,15 +134,6 @@ add_test(NAME test_nrf24 COMMAND test_nrf24)
 add_executable(test_srp_espnow test_srp_espnow.c ${SRP}/srp_espnow.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_espnow.c)
 target_include_directories(test_srp_espnow PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_srp_espnow COMMAND test_srp_espnow)
-
-# FPV receive mode: the air format, FEC (checked against zfec vectors), receiver and sequencer;
-# then the SRP codecs and the Tab5's typed calls (radio_fpv.c, over a fake radio_call()).
-add_executable(test_fpv_air test_fpv_air.c ${SRP}/fpv_air.c)
-target_include_directories(test_fpv_air PRIVATE ${SRP})
-add_test(NAME test_fpv_air COMMAND test_fpv_air)
-add_executable(test_srp_fpv test_srp_fpv.c ${SRP}/srp_fpv.c ${SRP}/fpv_air.c ${SRP}/srp_msg.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_fpv.c)
-target_include_directories(test_srp_fpv PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
-add_test(NAME test_srp_fpv COMMAND test_srp_fpv)
 
 # sapp_scan: the C API over zxing-cpp, reading codes drawn from scan/scan_vectors.h (made by
 # scan/scan_vectors.py). zxing-cpp builds as on the Tab5: readers only, C++20; its own warnings

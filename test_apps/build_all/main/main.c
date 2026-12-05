@@ -10,6 +10,7 @@
 #include "sapp_net.h"
 #include "sapp_radio.h"
 #include "rfdec.h"
+#include "ethdec.h"
 #include "sapp_usbhid.h"
 #include "sapp_wg.h"
 #include "sapp_usbserial.h"
@@ -21,7 +22,6 @@
 #include "espflash/flasher.h"
 #include "tc358743.h"
 #include "usb/uvc_host.h"
-#include "sdmmc_fix.h"
 
 static const void *const used[] = {
     (const void *)sapp_init,        /* sapp_core */
@@ -44,10 +44,10 @@ static const void *const used[] = {
     (const void *)fl_init,          /* sapp_espflash */
     (const void *)radio_init,       /* sapp_radio */
     (const void *)rfdec_decode,     /* sapp_rfdec */
+    (const void *)ethd_parse_frame, /* sapp_ethdec */
     (const void *)board_init,       /* tab5_board */
     (const void *)tc358743_probe,   /* tc358743 */
     (const void *)uvc_host_install, /* usb_host_uvc */
-    (const void *)sdmmc_fix_get_stats, /* idf_fixes/esp_driver_sdmmc */
 };
 
 void app_main(void)

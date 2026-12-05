@@ -20,6 +20,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_espflash/` | Flashing ESP chips on USB-A: detect, write with MD5 check, erase, back up, from images on the SD card |
 | `sapp_radio/` | The link to the C5 radio service, Sentinel's own firmware on the ESP32-C5 |
 | `sapp_rfdec/` | Decoders for 433/315 MHz on-off-keyed remotes (EV1527, PT2262, HT12E) and Oregon Scientific sensors, from the CC1101 module's pulse captures |
+| `sapp_ethdec/` | Ethernet frame decoders (LLDP, CDP, STP, ARP, DHCP, IPv6 router advertisements, protocol mix), link statistics and PCAP/pcapng files, for the Ethernet tap and diagnostic apps |
 | `tab5_audio/` | Speaker, headphone jack and the two microphones (ES8388 + ES7210 on one I2S port) |
 | `tab5_camera/` | The built-in camera (SC202CS on MIPI-CSI through esp_video): newest-frame capture, grey pictures |
 | `sapp_scan/` | Barcode and QR code reading (zxing-cpp's readers, Apache-2.0) behind a C API |
@@ -27,7 +28,6 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `tab5_imu/` | The BMI270 motion sensor: acceleration, rotation, temperature (Bosch's Sensor API, BSD-3-Clause) |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
-| `idf_fixes/esp_driver_sdmmc/` | ESP-IDF's SD/SDIO host driver with a fix: a transfer ends only once its DMA has written the data (opt-in, [README](idf_fixes/esp_driver_sdmmc/README.md)) |
 
 `firmware/c5_radio/` is not a component: it is the C5 radio service itself, an ESP-IDF project
 for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
@@ -215,15 +215,6 @@ with a Tab5.
   the C5 never holds keys (the field probes encrypt each frame). US/Canada: 2.4 GHz channels
   1 to 11 and 5 GHz 36 to 48 and 149 to 165, at the driver's default power. PC bench
   `tools/srp.py espnow`. Not yet run on hardware.
-- **FPV video mode** (`shared/srp_fpv.h`, `shared/fpv_air.h`, `include/sapp_radio_fpv.h`, the
-  C5's `mode_fpv.c`; `SRP_MODE_FPV`, `SRP_CAP_FPV`): receives an ESP32 camera FPV air unit
-  (hx-esp32-cam-fpv raw broadcast, packet version 5) on one channel and transmits nothing. The C5
-  restores lost packets with the air unit's erasure code (Vandermonde over GF(2^8), checked against
-  zfec's output in `tests/host/test_fpv_air.c`), follows one air unit, and sends JPEG frames on part
-  by part, dropping whole frames when the link is busy so the Tab5 always gets the newest one. Also
-  the air unit's own settings and statistics, and a passive channel search (2.4 GHz 1-11, 5 GHz
-  36-64, 100-144, 149-165). Off by default (`CONFIG_C5R_MODE_FPV`) until bench-tested. Not yet run
-  on hardware.
 - **CC1101 module** (`shared/srp_cc1101.h`, `include/sapp_radio_cc1101.h`, the C5's
   `mod_cc1101.c`): an Ebyte E07-433M20S on the C5's SPI bus, probed at boot (`SRP_CAP_CC1101`).
   Sweeps (RSSI against frequency), packet receive and transmit with the app's settings (2-FSK,
