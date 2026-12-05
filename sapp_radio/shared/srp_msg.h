@@ -124,6 +124,26 @@ enum {
  */
 
 /*
+ * BLE mode (SRP_MODE_BLE), 0x30-0x3F. Layouts, codecs and the rules are in srp_ble.h; in short:
+ *   0x30 SRP_T_BLE_SCAN       request srp_ble_scan_t (5); reply empty; events srp_ble_scan_ev_t
+ *   0x31 SRP_T_BLE_CONNECT    request srp_ble_connect_t (11); reply empty; events srp_ble_conn_t (13)
+ *   0x32 SRP_T_BLE_DISCONNECT request empty; reply empty
+ *   0x33 SRP_T_BLE_DISCOVER   request empty; reply empty; events srp_ble_attr_t (24)
+ *   0x34 SRP_T_BLE_READ       request u16 handle; reply empty; event handle, status, value
+ *   0x35 SRP_T_BLE_WRITE      request handle, flags, value; reply empty; event handle, status
+ *   0x36 SRP_T_BLE_NOTIFY     event only: handle, kind, value
+ *   0x37 SRP_T_BLE_INFO       request empty or i8 tx dBm; reply srp_ble_info_t (27)
+ *   0x38 SRP_T_MESH_START     request srp_mesh_start_t (3); reply srp_mesh_started_t (8)
+ *   0x39 SRP_T_MESH_STOP      request u8 flags; reply empty
+ *   0x3A SRP_T_MESH_UNPROV    event only: srp_mesh_unprov_t (27)
+ *   0x3B SRP_T_MESH_PROV      request srp_mesh_prov_t (28); reply empty; event srp_mesh_prov_ev_t (20)
+ *   0x3C SRP_T_MESH_NODES     request u16 first; reply total, count, srp_mesh_node_t records (24)
+ *   0x3D SRP_T_MESH_CFG       request op, destination, params; reply empty; event srp_mesh_ev_t
+ *   0x3E SRP_T_MESH_MSG       request op, destination, app key index, params; reply empty; event
+ *   0x3F SRP_T_MESH_ADMIN     request op, params; reply inline (KEYS: srp_mesh_keys_t, 38)
+ */
+
+/*
  * ESP-NOW mode (SRP_MODE_ESPNOW), 0x40-0x43. Types, structs and codecs: srp_espnow.h. A plain pipe
  * for ESP-NOW frames: the C5 sends the bytes it is given and passes on what it hears; the peers
  * encrypt their own payloads, so the C5 keeps no keys and does no crypto. MAC addresses are 6

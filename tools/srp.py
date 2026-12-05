@@ -25,6 +25,16 @@ which carries the protocol on the C5's own USB port, then
     tools/srp.py --port /dev/ttyACM0 espnow send MAC HEX|text [seconds] # ff:ff:ff:ff:ff:ff is a broadcast
     tools/srp.py --port /dev/ttyACM0 espnow rx [seconds]
     tools/srp.py --port /dev/ttyACM0 espnow stat
+    tools/srp.py --port /dev/ttyACM0 ble info [dBm]               # BLE mode (srp_ble.h)
+    tools/srp.py --port /dev/ttyACM0 ble scan [seconds] [active] [all] [-RSSI]
+    tools/srp.py --port /dev/ttyACM0 ble connect aa:bb:cc:dd:ee:ff[/random] [MTU]
+    tools/srp.py --port /dev/ttyACM0 ble discover | read HANDLE | write HANDLE HEX [norsp]
+    tools/srp.py --port /dev/ttyACM0 ble subscribe CCCD_HANDLE [indicate|off] | listen [seconds] | disconnect
+    tools/srp.py --port /dev/ttyACM0 mesh start [OWN_ADDR] [fresh] | stop [erase]   # Bluetooth Mesh provisioner
+    tools/srp.py --port /dev/ttyACM0 mesh unprov [seconds] | prov UUIDHEX [UNICAST] [gatt] | nodes
+    tools/srp.py --port /dev/ttyACM0 mesh cfg comp|appkey-add|bind|pub-set|sub-add|sub-del|reset|ttl|pub-get DST [numbers]
+    tools/srp.py --port /dev/ttyACM0 mesh msg onoff-get|onoff-set|onoff-set-unack|fault-get|attention DST [numbers]
+    tools/srp.py --port /dev/ttyACM0 mesh keys | node-del UNICAST    # keys: fingerprints only
     tools/srp.py selftest            # codec checks against the C encoder's bytes; no device
 
 Wi-Fi mode (each command switches the C5 into Wi-Fi mode first when it is not in it; the C5 keeps
@@ -60,7 +70,7 @@ TX_RESULTS = ["sent", "no ack", "channel busy", "aborted", "timeout"]
 LINKTYPE_IEEE802_15_4_WITHFCS = 195
 ERRORS = {1: "unknown message", 2: "bad request", 3: "busy", 4: "not allowed", 5: "not in this C5 firmware",
           6: "module not fitted", 7: "C5 internal error", 8: "radio mode not running"}
-MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now"]
+MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now", "fpv"]
 REGIONS = {0: "none", 1: "US/Canada", 2: "Licensed Laboratory"}
 T_CC_INFO, T_CC_CONFIG, T_CC_SWEEP, T_CC_PACKETS, T_CC_PULSES, T_CC_RSSI, T_CC_TX, T_CC_STOP = range(0x50, 0x58)
 T_NRF_INFO, T_NRF_CONFIG, T_NRF_SCAN, T_NRF_PACKETS, T_NRF_CARRIER, T_NRF_TX, T_NRF_STOP = range(0x58, 0x5F)
@@ -983,6 +993,454 @@ def espnow_command(link, args):
         raise RadioError("espnow: config CHANNEL [FILTERHEX], send MAC HEX|text [seconds], rx [seconds] or stat")
 
 
+# ---- BLE mode (srp_ble.h): GATT central and Bluetooth Mesh provisioner ----
+T_BLE_SCAN, T_BLE_CONNECT, T_BLE_DISCONNECT, T_BLE_DISCOVER = 0x30, 0x31, 0x32, 0x33
+T_BLE_READ, T_BLE_WRITE, T_BLE_NOTIFY, T_BLE_INFO = 0x34, 0x35, 0x36, 0x37
+T_MESH_START, T_MESH_STOP, T_MESH_UNPROV, T_MESH_PROV = 0x38, 0x39, 0x3A, 0x3B
+T_MESH_NODES, T_MESH_CFG, T_MESH_MSG, T_MESH_ADMIN = 0x3C, 0x3D, 0x3E, 0x3F
+BLE_MODE = 4
+BLE_PDUS = ["ADV_IND", "ADV_DIRECT_IND", "ADV_SCAN_IND", "ADV_NONCONN_IND", "SCAN_RSP"]
+BLE_SCAN_ENDS = ["duration over", "stopped", "failed"]
+BLE_CONN_STATES = ["disconnected", "connected", "connect failed"]
+BLE_ATTR_KINDS = ["done", "service", "characteristic", "descriptor"]
+BLE_CHR_PROPS = ["broadcast", "read", "write-no-rsp", "write", "notify", "indicate", "signed-write", "ext"]
+MESH_PROV_RESULTS = ["provisioned", "failed", "link closed early", "timeout"]
+# MESH_CFG ops: name -> (op, parameter layout); the layouts that end in a company ID take it as
+# optional (default 0xFFFF, a Bluetooth SIG model).
+MESH_CFG_OPS = {"comp": (1, ""), "appkey-add": (2, "<HH"), "bind": (3, "<HHHH"), "pub-set": (4, "<HHHBBBHH"),
+                "sub-add": (5, "<HHHH"), "sub-del": (6, "<HHHH"), "reset": (7, ""), "ttl": (8, "<B"),
+                "pub-get": (9, "<HHH")}
+MESH_CFG_CID_LAST = {3, 4, 5, 6, 9}
+MESH_MSG_OPS = {"onoff-get": (1, ""), "onoff-set": (2, "<B"), "onoff-set-unack": (3, "<B"), "fault-get": (4, "<H"),
+                "attention": (5, "<B")}
+
+
+def ble_addr_str(b):
+    """An address in NimBLE order (least significant byte first), printed most significant first."""
+    return ":".join("%02x" % x for x in reversed(b))
+
+
+def ble_addr_parse(text):
+    """'aa:bb:cc:dd:ee:ff' or 'aa:bb:cc:dd:ee:ff/random' -> (addr type, addr in NimBLE order)."""
+    addr, _, kind = text.partition("/")
+    digits = addr.replace(":", "")
+    if len(digits) != 12 or kind not in ("", "public", "random", "p", "r"):
+        raise ValueError("a BLE address looks like aa:bb:cc:dd:ee:ff, or aa:bb:cc:dd:ee:ff/random")
+    return (1 if kind in ("random", "r") else 0), bytes.fromhex(digits)[::-1]
+
+
+def ble_addr_full(atype, addr):
+    return ble_addr_str(addr) + ("/random" if atype == 1 else "")
+
+
+def ble_uuid_str(u):
+    """A UUID as it travels (little-endian, 2 or 16 bytes), printed."""
+    if len(u) == 2:
+        return "0x%04x" % struct.unpack("<H", u)[0]
+    h = u[::-1].hex()
+    return "%s-%s-%s-%s-%s" % (h[:8], h[8:12], h[12:16], h[16:20], h[20:])
+
+
+def ble_ad_fields(data):
+    """The AD structures of advertising data as (type, value); stops at a malformed one."""
+    out, i = [], 0
+    while i < len(data):
+        n = data[i]
+        if n == 0 or i + 1 + n > len(data):
+            break
+        out.append((data[i + 1], data[i + 2:i + 1 + n]))
+        i += 1 + n
+    return out
+
+
+def ble_ad_name(data):
+    fields = dict(reversed(ble_ad_fields(data)))     # the first of each type wins
+    name = fields.get(0x09, fields.get(0x08, b""))
+    return name.decode(errors="replace")
+
+
+def build_ble_scan(on, flags=0, duration_s=0, min_rssi=-127):
+    return struct.pack("<BBHb", on, flags, duration_s, min_rssi)
+
+
+def parse_ble_scan_ev(pl):
+    if len(pl) >= 11 and pl[0] == 0:
+        n = pl[10]
+        if n > 31 or 11 + n > len(pl):
+            raise RadioError("BLE scan report: bad data length")
+        return dict(kind="report", addr_type=pl[1], addr=pl[2:8], rssi=struct.unpack_from("<b", pl, 8)[0],
+                    pdu=pl[9], data=bytes(pl[11:11 + n]))
+    if len(pl) >= 10 and pl[0] == 1:
+        reason, sent, dropped = struct.unpack_from("<BII", pl, 1)
+        return dict(kind="done", reason=reason, sent=sent, dropped=dropped)
+    raise RadioError("BLE scan event of %d bytes" % len(pl))
+
+
+def build_ble_connect(atype, addr, timeout_ms=0, mtu=0):
+    return struct.pack("<B6sHH", atype, addr, timeout_ms, mtu)
+
+
+def parse_ble_conn(pl):
+    if len(pl) < 13:
+        raise RadioError("BLE connection event of %d bytes" % len(pl))
+    state, reason, handle, mtu, atype, addr = struct.unpack_from("<BBHHB6s", pl)
+    return dict(state=state, reason=reason, handle=handle, mtu=mtu, addr_type=atype, addr=addr)
+
+
+def parse_ble_attr(pl):
+    if len(pl) < 24:
+        raise RadioError("BLE discovery event of %d bytes" % len(pl))
+    kind, status, h1, h2, props, ulen, uuid = struct.unpack_from("<BBHHBB16s", pl)
+    if ulen not in (0, 2, 16):
+        raise RadioError("BLE discovery event: UUID length %d" % ulen)
+    return dict(kind=kind, status=status, handle=h1, handle2=h2, props=props, uuid=uuid[:ulen])
+
+
+def parse_ble_value(pl, with_len=True):
+    """BLE_READ and BLE_NOTIFY events (handle, status or kind, length, data); BLE_WRITE events
+    (handle, status) with with_len False."""
+    if len(pl) < (5 if with_len else 3):
+        raise RadioError("BLE value event of %d bytes" % len(pl))
+    handle, status = struct.unpack_from("<HB", pl)
+    if not with_len:
+        return dict(handle=handle, status=status, data=b"")
+    n = struct.unpack_from("<H", pl, 3)[0]
+    if n > 512 or 5 + n > len(pl):
+        raise RadioError("BLE value event: bad length")
+    return dict(handle=handle, status=status, data=bytes(pl[5:5 + n]))
+
+
+def parse_ble_info(pl):
+    if len(pl) < 27:
+        raise RadioError("BLE_INFO reply of %d bytes" % len(pl))
+    addr, flags, tx, conn, mtu, ptype, peer, sent, dropped = struct.unpack_from("<6sBbHHB6sII", pl)
+    names = [n for bit, n in ((1, "scanning"), (2, "connected"), (4, "connecting"), (8, "mesh")) if flags & bit]
+    return dict(addr=ble_addr_str(addr), state=", ".join(names) or "idle", tx_dbm=tx,
+                conn_handle="none" if conn == 0xFFFF else conn, mtu=mtu,
+                peer=ble_addr_full(ptype, peer) if conn != 0xFFFF else "-", reports_sent=sent,
+                reports_dropped=dropped)
+
+
+def parse_mesh_started(pl):
+    if len(pl) < 8:
+        raise RadioError("MESH_START reply of %d bytes" % len(pl))
+    own, nodes, iv = struct.unpack_from("<HHI", pl)
+    return dict(own_addr="0x%04x" % own, nodes=nodes, iv_index=iv)
+
+
+def parse_mesh_unprov(pl):
+    if len(pl) < 27:
+        raise RadioError("MESH_UNPROV event of %d bytes" % len(pl))
+    uuid, addr, atype, oob, bearer, rssi = struct.unpack_from("<16s6sBHBb", pl)
+    return dict(uuid=uuid, addr=addr, addr_type=atype, oob=oob, bearer=bearer, rssi=rssi)
+
+
+def build_mesh_prov(uuid, addr, atype, bearer, unicast=0, oob=0):
+    return struct.pack("<16s6sBBHH", uuid, addr, atype, bearer, unicast, oob)
+
+
+def parse_mesh_prov_ev(pl):
+    if len(pl) < 20:
+        raise RadioError("MESH_PROV event of %d bytes" % len(pl))
+    uuid, status, unicast, elements = struct.unpack_from("<16sBHB", pl)
+    return dict(uuid=uuid, status=status, unicast=unicast, elements=elements)
+
+
+def parse_mesh_nodes(pl):
+    if len(pl) < 3:
+        raise RadioError("MESH_NODES reply of %d bytes" % len(pl))
+    total, count = struct.unpack_from("<HB", pl)
+    if 3 + 24 * count > len(pl):
+        raise RadioError("MESH_NODES reply: %d records do not fit" % count)
+    nodes = []
+    for i in range(count):
+        unicast, elements, flags, uuid, net_idx, hint = struct.unpack_from("<HBB16sH2s", pl, 3 + 24 * i)
+        nodes.append(dict(unicast=unicast, elements=elements, comp=bool(flags & 1), uuid=uuid, net_idx=net_idx,
+                          dev_key_hint=hint))
+    return total, nodes
+
+
+def build_mesh_req(op, dst, params=b"", app_idx=None):
+    """MESH_CFG (app_idx None) and MESH_MSG requests."""
+    if app_idx is None:
+        return struct.pack("<BH", op, dst) + params
+    return struct.pack("<BHH", op, dst, app_idx) + params
+
+
+def parse_mesh_ev(pl, with_flags):
+    hdr = 7 if with_flags else 6
+    if len(pl) < hdr:
+        raise RadioError("mesh event of %d bytes" % len(pl))
+    if with_flags:
+        op, src, status, flags, n = struct.unpack_from("<BHBBH", pl)
+    else:
+        (op, src, status, n), flags = struct.unpack_from("<BHBH", pl), 0
+    if hdr + n > len(pl):
+        raise RadioError("mesh event: bad length")
+    return dict(op=op, src=src, status=status, flags=flags, data=bytes(pl[hdr:hdr + n]))
+
+
+def parse_mesh_keys(pl):
+    if len(pl) < 38:
+        raise RadioError("MESH_ADMIN KEYS reply of %d bytes" % len(pl))
+    net, app, iv, own = struct.unpack_from("<16s16sIH", pl)
+    return dict(net_key=net, app_key=app, iv_index=iv, own_addr=own)
+
+
+def mesh_comp_str(data):
+    """Composition data page 0 (CID, PID, VID, CRPL, features, elements), as lines."""
+    if len(data) < 10:
+        return ["composition data of %d bytes: %s" % (len(data), data.hex())]
+    cid, pid, vid, crpl, feat = struct.unpack_from("<HHHHH", data)
+    feats = [n for bit, n in ((1, "relay"), (2, "proxy"), (4, "friend"), (8, "low power")) if feat & bit]
+    lines = ["company 0x%04x, product 0x%04x, version 0x%04x, replay list %d, features: %s" %
+             (cid, pid, vid, crpl, ", ".join(feats) or "none")]
+    i, el = 10, 0
+    while i + 4 <= len(data):
+        loc, ns, nv = struct.unpack_from("<HBB", data, i)
+        i += 4
+        if i + 2 * ns + 4 * nv > len(data):
+            lines.append("element %d: truncated" % el)
+            break
+        sig = ["0x%04x" % m for m in struct.unpack_from("<%dH" % ns, data, i)]
+        i += 2 * ns
+        vnd = ["0x%04x:0x%04x" % (c, m) for c, m in
+               (struct.unpack_from("<HH", data, i + 4 * k) for k in range(nv))]
+        i += 4 * nv
+        lines.append("element %d (location 0x%04x): SIG models %s%s" %
+                     (el, loc, " ".join(sig) or "-", "; vendor models " + " ".join(vnd) if vnd else ""))
+        el += 1
+    return lines
+
+
+def show_ble_event(t, pl):
+    """Print one BLE-mode event. Returns the parsed event (or None)."""
+    if t == T_BLE_SCAN:
+        e = parse_ble_scan_ev(pl)
+        if e["kind"] == "report":
+            name = ble_ad_name(e["data"])
+            pdu = BLE_PDUS[e["pdu"]] if e["pdu"] < len(BLE_PDUS) else "pdu %d" % e["pdu"]
+            print("%-24s %4d dBm  %-15s %s%s" % (ble_addr_full(e["addr_type"], e["addr"]), e["rssi"], pdu,
+                                                 repr(name) + " " if name else "", e["data"].hex()))
+        else:
+            print("scan ended: %s, %d reports, %d dropped" % (
+                BLE_SCAN_ENDS[e["reason"]] if e["reason"] < 3 else e["reason"], e["sent"], e["dropped"]))
+        return e
+    if t == T_BLE_CONNECT:
+        e = parse_ble_conn(pl)
+        state = BLE_CONN_STATES[e["state"]] if e["state"] < 3 else "state %d" % e["state"]
+        extra = ", handle %d, MTU %d" % (e["handle"], e["mtu"]) if e["state"] == 1 else \
+            (", reason 0x%02x" % e["reason"] if e["reason"] else "")
+        print("%s %s%s" % (state, ble_addr_full(e["addr_type"], e["addr"]), extra))
+        return e
+    if t == T_BLE_DISCOVER:
+        e = parse_ble_attr(pl)
+        if e["kind"] == 0:
+            print("discovery done" + ("" if e["status"] == 0 else ", status 0x%02x" % e["status"]))
+        elif e["kind"] == 1:
+            print("service %s  handles %d-%d" % (ble_uuid_str(e["uuid"]), e["handle"], e["handle2"]))
+        elif e["kind"] == 2:
+            props = [n for i, n in enumerate(BLE_CHR_PROPS) if e["props"] & (1 << i)]
+            print("  characteristic %s  value handle %d  %s" % (ble_uuid_str(e["uuid"]), e["handle2"],
+                                                                "/".join(props)))
+        else:
+            print("    descriptor %s  handle %d" % (ble_uuid_str(e["uuid"]), e["handle"]))
+        return e
+    if t in (T_BLE_READ, T_BLE_WRITE, T_BLE_NOTIFY):
+        e = parse_ble_value(pl, t != T_BLE_WRITE)
+        what = {T_BLE_READ: "read", T_BLE_WRITE: "write"}.get(t)
+        if what is None:
+            what = "indication" if e["status"] == 1 else "notification"
+            print("%s handle %d: %s" % (what, e["handle"], e["data"].hex()))
+        elif e["status"] == 0:
+            print("%s handle %d: ok%s" % (what, e["handle"], " " + e["data"].hex() if what == "read" else ""))
+        else:
+            print("%s handle %d: %s" % (what, e["handle"], "timeout or connection lost" if e["status"] == 0xFF
+                                        else "ATT error 0x%02x" % e["status"]))
+        return e
+    if t == T_MESH_UNPROV:
+        e = parse_mesh_unprov(pl)
+        print("unprovisioned %s  %s  %s  OOB 0x%04x  %d dBm" % (
+            e["uuid"].hex(), ble_addr_full(e["addr_type"], e["addr"]), "PB-GATT" if e["bearer"] == 2 else "PB-ADV",
+            e["oob"], e["rssi"]))
+        return e
+    if t == T_MESH_PROV:
+        e = parse_mesh_prov_ev(pl)
+        res = MESH_PROV_RESULTS[e["status"]] if e["status"] < 4 else "status %d" % e["status"]
+        print("%s: %s%s" % (e["uuid"].hex(), res, ", unicast 0x%04x, %d elements" % (e["unicast"], e["elements"])
+                            if e["status"] == 0 else ""))
+        return e
+    if t in (T_MESH_CFG, T_MESH_MSG):
+        e = parse_mesh_ev(pl, t == T_MESH_MSG)
+        ops = MESH_CFG_OPS if t == T_MESH_CFG else MESH_MSG_OPS
+        name = next((k for k, (op, _) in ops.items() if op == e["op"]), "op %d" % e["op"])
+        status = "ok" if e["status"] == 0 else ("timeout" if e["status"] == 0xFF else "status 0x%02x" % e["status"])
+        head = "%s from 0x%04x: %s%s" % (name, e["src"], status, " (unsolicited)" if e["flags"] & 1 else "")
+        if t == T_MESH_CFG and e["op"] == 1 and e["data"]:
+            print(head)
+            for line in mesh_comp_str(e["data"]):
+                print("  " + line)
+        elif t == T_MESH_MSG and e["op"] in (1, 2) and len(e["data"]) >= 1:
+            d = e["data"]
+            print(head + (", on" if d[0] else ", off") +
+                  (", target %s, remaining 0x%02x" % ("on" if d[1] else "off", d[2]) if len(d) >= 3 else ""))
+        else:
+            print(head + (" " + e["data"].hex() if e["data"] else ""))
+        return e
+    print("event 0x%02x, %d bytes" % (t, len(pl)))
+    return None
+
+
+def ble_listen(link, seconds, until=None):
+    """Print BLE events for `seconds`; stop early once until(type, event) is true. Returns that event."""
+    end = time.monotonic() + seconds
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return None
+        got = link.wait_event(range(0x30, 0x40), min(left, 0.2))
+        if got:
+            e = show_ble_event(*got)
+            if until and until(got[0], e):
+                return e
+
+
+def ble_command(link, args):
+    in_mode(link, BLE_MODE)
+    sub = args[0] if args else "info"
+    rest = args[1:]
+    link.events = []
+    if sub == "info":
+        pl = struct.pack("<b", int(rest[0])) if rest else b""
+        for k, v in parse_ble_info(link.call(T_BLE_INFO, pl)).items():
+            print("%-16s %s" % (k, v))
+    elif sub == "scan":
+        seconds = float(rest[0]) if rest and rest[0][0].isdigit() else 10.0
+        flags = (1 if "active" in rest else 0) | (2 if "all" in rest else 0)
+        rssi = next((int(x) for x in rest if x.startswith("-")), -127)
+        link.call(T_BLE_SCAN, build_ble_scan(1, flags, max(1, int(seconds + 0.999)), rssi))
+        ble_listen(link, seconds + 2, lambda t, e: t == T_BLE_SCAN and e["kind"] == "done")
+    elif sub == "stop":
+        link.call(T_BLE_SCAN, build_ble_scan(0))
+        ble_listen(link, 1.0, lambda t, e: t == T_BLE_SCAN and e["kind"] == "done")
+    elif sub == "connect" and rest:
+        atype, addr = ble_addr_parse(rest[0])
+        mtu = int(rest[1]) if len(rest) > 1 else 0
+        link.call(T_BLE_CONNECT, build_ble_connect(atype, addr, 0, mtu))
+        if not ble_listen(link, 8.0, lambda t, e: t == T_BLE_CONNECT):
+            print("no connection event within 8 s")
+    elif sub == "disconnect":
+        link.call(T_BLE_DISCONNECT)
+        ble_listen(link, 3.0, lambda t, e: t == T_BLE_CONNECT)
+    elif sub == "discover":
+        link.call(T_BLE_DISCOVER)
+        if not ble_listen(link, 30.0, lambda t, e: t == T_BLE_DISCOVER and e["kind"] == 0):
+            print("discovery did not finish within 30 s")
+    elif sub == "read" and rest:
+        link.call(T_BLE_READ, struct.pack("<H", int(rest[0], 0)))
+        ble_listen(link, 10.0, lambda t, e: t == T_BLE_READ)
+    elif sub in ("write", "subscribe") and rest:
+        handle = int(rest[0], 0)
+        if sub == "subscribe":      # rest[0] is the CCCD (descriptor 0x2902) handle
+            data, flags = (b"\x02\x00" if "indicate" in rest else b"\x00\x00" if "off" in rest else b"\x01\x00"), 0
+        else:
+            if len(rest) < 2:
+                raise RadioError("ble write HANDLE HEX [norsp]")
+            data, flags = bytes.fromhex(rest[1]), 1 if "norsp" in rest[2:] else 0
+        link.call(T_BLE_WRITE, struct.pack("<HB", handle, flags) + data)
+        ble_listen(link, 10.0, lambda t, e: t == T_BLE_WRITE)
+    elif sub == "listen":
+        ble_listen(link, float(rest[0]) if rest else 30.0)
+    else:
+        raise RadioError("ble: info [dBm], scan [seconds] [active] [all] [-RSSI], stop, connect ADDR[/random] [MTU], "
+                         "disconnect, discover, read HANDLE, write HANDLE HEX [norsp], "
+                         "subscribe CCCD_HANDLE [indicate|off], listen [seconds]")
+
+
+def mesh_ints(words):
+    return [int(w, 0) for w in words]
+
+
+def mesh_command(link, args):
+    in_mode(link, BLE_MODE)
+    sub = args[0] if args else "nodes"
+    rest = args[1:]
+    link.events = []
+    if sub == "start":
+        own = int(rest[0], 0) if rest and rest[0][0].isdigit() else 0
+        r = parse_mesh_started(link.call(T_MESH_START, struct.pack("<HB", own, 1 if "fresh" in rest else 0),
+                                         timeout=5.0))
+        for k, v in r.items():
+            print("%-10s %s" % (k, v))
+    elif sub == "stop":
+        link.call(T_MESH_STOP, bytes([1 if "erase" in rest else 0]), timeout=5.0)
+        print("mesh stopped" + (", network erased" if "erase" in rest else ""))
+    elif sub == "unprov":
+        ble_listen(link, float(rest[0]) if rest else 10.0)
+    elif sub == "prov" and rest:
+        uuid = bytes.fromhex(rest[0])
+        if len(uuid) != 16:
+            raise ValueError("the device UUID is 16 bytes (32 hex digits)")
+        unicast = int(rest[1], 0) if len(rest) > 1 and rest[1][0].isdigit() else 0
+        gatt = "gatt" in rest
+        print("waiting up to 15 s for its beacon")
+        beacon = ble_listen(link, 15.0, lambda t, e: t == T_MESH_UNPROV and e["uuid"] == uuid and
+                            (e["bearer"] == 2) == gatt)
+        if not beacon:
+            raise RadioError("no beacon from that device (bearer %s)" % ("PB-GATT" if gatt else "PB-ADV"))
+        link.call(T_MESH_PROV, build_mesh_prov(uuid, beacon["addr"], beacon["addr_type"], beacon["bearer"], unicast,
+                                               beacon["oob"]))
+        if not ble_listen(link, 60.0, lambda t, e: t == T_MESH_PROV and e["uuid"] == uuid):
+            print("no result within 60 s")
+    elif sub == "nodes":
+        first = 0
+        while True:
+            total, nodes = parse_mesh_nodes(link.call(T_MESH_NODES, struct.pack("<H", first)))
+            for n in nodes:
+                print("0x%04x  %d elements  %s  net key %d  dev key %s..  %s" % (
+                    n["unicast"], n["elements"], n["uuid"].hex(), n["net_idx"], n["dev_key_hint"].hex(),
+                    "composition stored" if n["comp"] else "no composition"))
+            first += len(nodes)
+            if not nodes or first >= total:
+                break
+        print("%d nodes" % total)
+    elif sub == "cfg" and len(rest) >= 2 and rest[0] in MESH_CFG_OPS:
+        op, fmt = MESH_CFG_OPS[rest[0]]
+        vals = mesh_ints(rest[2:])
+        want = len(fmt) - 1 if fmt else 0
+        if op in MESH_CFG_CID_LAST and len(vals) == want - 1:
+            vals.append(0xFFFF)
+        if len(vals) != want:
+            raise RadioError("mesh cfg %s takes %d numbers after the destination" % (rest[0], want))
+        link.call(T_MESH_CFG, build_mesh_req(op, int(rest[1], 0), struct.pack(fmt, *vals) if fmt else b""))
+        if not ble_listen(link, 12.0, lambda t, e: t == T_MESH_CFG and e["op"] == op):
+            print("no answer within 12 s")
+    elif sub == "msg" and len(rest) >= 2 and rest[0] in MESH_MSG_OPS:
+        op, fmt = MESH_MSG_OPS[rest[0]]
+        vals = mesh_ints(rest[2:])
+        if len(vals) != (len(fmt) - 1 if fmt else 0):
+            raise RadioError("mesh msg %s takes %d numbers after the destination" % (rest[0], len(fmt) - 1 if fmt else 0))
+        link.call(T_MESH_MSG, build_mesh_req(op, int(rest[1], 0), struct.pack(fmt, *vals) if fmt else b"", 0))
+        if op != 3 and not ble_listen(link, 12.0, lambda t, e: t == T_MESH_MSG and e["op"] == op):
+            print("no answer within 12 s")
+    elif sub == "keys":
+        # The keys themselves are not printed: a fingerprint is enough to compare two copies.
+        k = parse_mesh_keys(link.call(T_MESH_ADMIN, b"\x01"))
+        fp = lambda key: zlib.crc32(key).to_bytes(4, "big").hex()
+        print("own address  0x%04x\niv index     %d\nnet key      crc32 %s\napp key      crc32 %s" % (
+            k["own_addr"], k["iv_index"], fp(k["net_key"]), fp(k["app_key"])))
+    elif sub == "node-del" and rest:
+        link.call(T_MESH_ADMIN, struct.pack("<BH", 2, int(rest[0], 0)))
+        print("node 0x%04x forgotten" % int(rest[0], 0))
+    elif sub == "listen":
+        ble_listen(link, float(rest[0]) if rest else 30.0)
+    else:
+        raise RadioError("mesh: start [OWN_ADDR] [fresh], stop [erase], unprov [seconds], "
+                         "prov UUIDHEX [UNICAST] [gatt], nodes, cfg OP DST [numbers], msg OP DST [numbers], keys, "
+                         "node-del UNICAST, listen [seconds]; cfg ops: %s; msg ops: %s" %
+                         (" ".join(MESH_CFG_OPS), " ".join(MESH_MSG_OPS)))
+
+
 def selftest():
     fails = 0
 
@@ -1156,6 +1614,67 @@ def selftest():
         check(False, "espnow stat short")
     except RadioError:
         pass
+    # the BLE mode payloads: bytes from the C codecs (sapp_radio/shared/srp_ble.c)
+    check(build_ble_scan(1, 3, 300, -80).hex() == "01032c01b0", "ble scan")
+    r = parse_ble_scan_ev(bytes.fromhex("00010102030405c6c404050409616263"))
+    check(r == dict(kind="report", addr_type=1, addr=bytes.fromhex("0102030405c6"), rssi=-60, pdu=4,
+                    data=b"\x04\x09abc"), "ble scan report")
+    check(ble_addr_full(r["addr_type"], r["addr"]) == "c6:05:04:03:02:01/random", "ble address order")
+    check(ble_addr_parse("c6:05:04:03:02:01/random") == (1, bytes.fromhex("0102030405c6")), "ble address parse")
+    check(ble_ad_name(r["data"]) == "abc", "ble name")
+    check(parse_ble_scan_ev(bytes.fromhex("01010403020107000000")) ==
+          dict(kind="done", reason=1, sent=0x01020304, dropped=7), "ble scan done")
+    for bad in ("00010102030405c6c404200409616263", "000101020304", "0101040302"):
+        try:
+            parse_ble_scan_ev(bytes.fromhex(bad))
+            check(False, "ble scan event " + bad)
+        except RadioError:
+            pass
+    check(build_ble_connect(1, bytes([1, 2, 3, 4, 5, 6]), 3000, 185).hex() == "01010203040506b80bb900", "ble connect")
+    check(parse_ble_conn(bytes.fromhex("01134000b90000010203040506")) ==
+          dict(state=1, reason=0x13, handle=0x40, mtu=185, addr_type=0, addr=bytes([1, 2, 3, 4, 5, 6])), "ble conn")
+    check(parse_ble_attr(bytes.fromhex("0200100011001202192a" + "00" * 14)) ==
+          dict(kind=2, status=0, handle=0x10, handle2=0x11, props=0x12, uuid=b"\x19\x2a"), "ble attr")
+    check(ble_uuid_str(b"\x19\x2a") == "0x2a19", "ble uuid 16")
+    check(ble_uuid_str(bytes.fromhex("9ecadc240ee5a9e093f3a3b50100406e")) == "6e400001-b5a3-f393-e0a9-e50e24dcca9e",
+          "ble uuid 128")
+    check(parse_ble_value(bytes.fromhex("1100000300640001")) == dict(handle=0x11, status=0, data=b"\x64\x00\x01"),
+          "ble read event")
+    check((struct.pack("<HB", 0x12, 1) + b"\x01\x00").hex() == "1200010100", "ble write")
+    check(parse_ble_value(bytes.fromhex("120003"), False) == dict(handle=0x12, status=3, data=b""), "ble write event")
+    check(parse_ble_value(bytes.fromhex("110001010055")) == dict(handle=0x11, status=1, data=b"\x55"), "ble notify")
+    i = parse_ble_info(bytes.fromhex("0102030405060a094000b900010605040302010a00000002000000"))
+    check(i == dict(addr="06:05:04:03:02:01", state="connected, mesh", tx_dbm=9, conn_handle=0x40, mtu=185,
+                    peer="01:02:03:04:05:06/random", reports_sent=10, reports_dropped=2), "ble info")
+    check(struct.pack("<HB", 1, 1).hex() == "010001", "mesh start")
+    check(parse_mesh_started(bytes.fromhex("0100030044332211")) == dict(own_addr="0x0001", nodes=3,
+                                                                        iv_index=0x11223344), "mesh started")
+    uuid = bytes.fromhex("dddd0102030405060708090a0b0c0d0e")
+    check(parse_mesh_unprov(bytes.fromhex("dddd0102030405060708090a0b0c0d0e01020304050600000001c9")) ==
+          dict(uuid=uuid, addr=bytes([1, 2, 3, 4, 5, 6]), addr_type=0, oob=0, bearer=1, rssi=-55), "mesh unprov")
+    check(build_mesh_prov(uuid, bytes([1, 2, 3, 4, 5, 6]), 0, 1, 5, 0x20).hex() ==
+          "dddd0102030405060708090a0b0c0d0e010203040506000105002000", "mesh prov")
+    check(parse_mesh_prov_ev(bytes.fromhex("dddd0102030405060708090a0b0c0d0e00050002")) ==
+          dict(uuid=uuid, status=0, unicast=5, elements=2), "mesh prov event")
+    total, nodes = parse_mesh_nodes(bytes.fromhex("010001" + "05000201dddd0102030405060708090a0b0c0d0e0000abcd"))
+    check(total == 1 and nodes == [dict(unicast=5, elements=2, comp=True, uuid=uuid, net_idx=0,
+                                        dev_key_hint=b"\xab\xcd")], "mesh nodes")
+    check(build_mesh_req(3, 5, struct.pack("<HHHH", 5, 0, 0x1000, 0xFFFF)).hex() == "030500050000000010ffff",
+          "mesh cfg request")
+    check(build_mesh_req(2, 0xC000, b"\x01", 0).hex() == "0200c0000001", "mesh msg request")
+    check(parse_mesh_ev(bytes.fromhex("020500000000"), False) == dict(op=2, src=5, status=0, flags=0, data=b""),
+          "mesh cfg event")
+    check(parse_mesh_ev(bytes.fromhex("01060000010300010000"), True) ==
+          dict(op=1, src=6, status=0, flags=1, data=b"\x01\x00\x00"), "mesh msg event")
+    k = parse_mesh_keys(bytes.fromhex("11" * 16 + "22" * 16 + "050000000100"))
+    check(k == dict(net_key=b"\x11" * 16, app_key=b"\x22" * 16, iv_index=5, own_addr=1), "mesh keys")
+    check(all(len(f) - 1 == n for f, n in ((MESH_CFG_OPS["bind"][1], 4), (MESH_CFG_OPS["pub-set"][1], 8))) and
+          struct.calcsize(MESH_CFG_OPS["pub-set"][1]) == 13 and struct.calcsize(MESH_CFG_OPS["pub-get"][1]) == 6,
+          "mesh cfg layouts")
+    comp = mesh_comp_str(bytes.fromhex("e502000001000a000300" + "0000" + "0201" + "00000210" + "e5020100"))
+    check(comp[0].startswith("company 0x02e5") and "relay, proxy" in comp[0] and
+          comp[1] == "element 0 (location 0x0000): SIG models 0x0000 0x1002; vendor models 0x02e5:0x0001",
+          "mesh composition")
     print("selftest: %s" % ("ok" if fails == 0 else "%d failed" % fails))
     return 1 if fails else 0
 
@@ -1164,7 +1683,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="serial port of the C5 (bench build: its USB port)")
     ap.add_argument("--baud", type=int, default=115200)
-    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "nrf", "espnow", "selftest",
+    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "nrf", "espnow", "ble", "mesh", "selftest",
                                     "154-config", "154-scan", "154-rx", "154-tx", "154-stats",
                                     "wifi-scan", "wifi-connect", "wifi-state", "wifi-ping", "wifi-ftm", "wifi-csi",
                                     "wifi-config", "wifi-disconnect"])
@@ -1242,6 +1761,10 @@ def main():
             nrf_command(link, a.args)
         elif a.cmd == "espnow":
             espnow_command(link, a.args)
+        elif a.cmd == "ble":
+            ble_command(link, a.args)
+        elif a.cmd == "mesh":
+            mesh_command(link, a.args)
     except (RadioError, ValueError) as e:
         print("error:", e)
         return 1
