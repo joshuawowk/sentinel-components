@@ -150,14 +150,14 @@ static void test_numeric_overflow_chars(void)
     uint32_t cw[16];
     fill_idle(cw);
     cw[0] = enc_address(8, 0);                  /* ric 8 -> frame 0, addr18 1 */
-    uint8_t digits[5] = {0, 10, 12, 13, 15};    /* 0 * (space) - ( */
+    uint8_t digits[5] = {0, 10, 12, 13, 15};    /* 0 * (space) - [ */
     cw[1] = enc_numeric(digits, 5);
     uint8_t buf[80];
     size_t n = build_batch(buf, cw);
     bitdec_pocsag_msg_t m[2];
     size_t got = bitdec_pocsag(buf, n * 8, 0, 0, NULL, m, 2);
     CHECK(got == 1);
-    CHECK(strcmp(m[0].numeric, "0* -(") == 0);
+    CHECK(strcmp(m[0].numeric, "0* -[") == 0);
 }
 
 static void test_alpha(void)
@@ -301,15 +301,138 @@ static void test_manchester(void)
     }
     uint8_t out[4];
     size_t nbits = 0;
-    bool ok = bitdec_manchester(half, 16, false, out, sizeof out, &nbits);
+    bool ok = bitdec_manchester(half, 16, out, sizeof out, &nbits);
     CHECK(ok);
     CHECK(nbits == 8);
     CHECK(out[0] == 0xB0);
 
     /* An illegal pair (1,1) ends the run early. */
     uint8_t bad[1] = {0xF0};                     /* 11 11 ... first pair 1,1 illegal */
-    ok = bitdec_manchester(bad, 8, false, out, sizeof out, &nbits);
+    ok = bitdec_manchester(bad, 8, out, sizeof out, &nbits);
     CHECK(!ok && nbits == 0);
+}
+
+/* A corrupted idle codeword must not become a phantom page: a single flipped parity bit on an
+ * idle slot is corrected back to IDLE (not accepted as a real codeword). */
+static void test_corrupted_idle(void)
+{
+    uint32_t cw[16];
+    fill_idle(cw);
+    uint8_t buf[80];
+    size_t n = build_batch(buf, cw);
+    /* Flip bit 0 (the even-parity bit) of codeword 0: bytes 0..3 are the sync, 4..7 codeword 0,
+     * so byte 7 holds the codeword's low 8 bits. 0x7A89C197 -> 0x7A89C196. */
+    buf[7] ^= 0x01;
+    bitdec_pocsag_msg_t m[4];
+    size_t got = bitdec_pocsag(buf, n * 8, 0, 0, NULL, m, 4);
+    CHECK(got == 0);                            /* restored to IDLE: no page */
+}
+
+/* Lay 16 codewords into a buffer with no sync word (hardware-sync capture). Returns bytes. */
+static size_t build_codewords(uint8_t *buf, const uint32_t cw[16])
+{
+    size_t len = 0;
+    for (int i = 0; i < 16; i++) put_word(buf, &len, cw[i]);
+    return len;
+}
+
+/* Hardware-sync path: the radio consumed the sync word, so the decoder is fed one batch's 16
+ * codewords with no sync. BITDEC_SCAN would find nothing; BITDEC_PRESYNC decodes it. */
+static void test_presync_batch_per_packet(void)
+{
+    uint32_t cw[16];
+    fill_idle(cw);
+    cw[0] = enc_address(1000000, 0);            /* frame 0 */
+    uint8_t d[5] = {1, 2, 3, 4, 5};
+    cw[1] = enc_numeric(d, 5);
+    uint8_t buf[64];
+    size_t n = build_codewords(buf, cw);
+
+    /* SCAN sees no sync word in the bare codewords. */
+    bitdec_pocsag_msg_t s[2];
+    CHECK(bitdec_pocsag(buf, n * 8, 0, 0, NULL, s, 2) == 0);
+
+    /* PRESYNC decodes the batch. */
+    bitdec_pocsag_ctx_t ctx;
+    bitdec_pocsag_init(&ctx);
+    bitdec_pocsag_msg_t m[4];
+    size_t got = bitdec_pocsag_feed(&ctx, buf, n * 8, BITDEC_PRESYNC, -50, 5, NULL, m, 4);
+    got += bitdec_pocsag_flush(&ctx, m + got, 4 - got);
+    CHECK(got == 1);
+    CHECK(m[0].address == 1000000);
+    CHECK(m[0].has_message == true);
+    CHECK(strcmp(m[0].numeric, "12345") == 0);
+    CHECK(m[0].msg_codewords == 1);
+}
+
+/* A message split across two hardware-sync packets (one batch each) carries in the context: the
+ * first packet leaves the page open, the second continues and ends it. */
+static void test_page_split_across_packets(void)
+{
+    uint8_t d[5] = {1, 2, 3, 4, 5};
+
+    uint32_t p1[16];
+    fill_idle(p1);
+    p1[0] = enc_address(1000000, 0);            /* frame 0 */
+    for (int i = 1; i <= 15; i++) p1[i] = enc_numeric(d, 5);   /* 15 message codewords, no idle */
+
+    uint32_t p2[16];
+    fill_idle(p2);
+    p2[0] = enc_numeric(d, 5);                  /* continues the message */
+    /* p2[1..15] idle -> the idle ends the page */
+
+    uint8_t b1[64], b2[64];
+    size_t n1 = build_codewords(b1, p1);
+    size_t n2 = build_codewords(b2, p2);
+
+    bitdec_pocsag_ctx_t ctx;
+    bitdec_pocsag_init(&ctx);
+    bitdec_pocsag_msg_t m[4];
+    size_t got = bitdec_pocsag_feed(&ctx, b1, n1 * 8, BITDEC_PRESYNC, -50, 1, NULL, m, 4);
+    CHECK(got == 0);                            /* page still open, nothing emitted yet */
+    got += bitdec_pocsag_feed(&ctx, b2, n2 * 8, BITDEC_PRESYNC, -50, 2, NULL, m + got, 4 - got);
+    got += bitdec_pocsag_flush(&ctx, m + got, 4 - got);
+    CHECK(got == 1);
+    CHECK(m[0].address == 1000000);
+    CHECK(m[0].msg_codewords == 16);            /* 15 in packet 1 + 1 in packet 2 */
+    CHECK(strlen(m[0].numeric) == BITDEC_POCSAG_TEXT_MAX);   /* 16 * 5 = 80 digits */
+    CHECK(m[0].numeric[0] == '1' && m[0].numeric[4] == '5');
+}
+
+/* Same split, but carrier-sense packets (BITDEC_SCAN): packet 2 opens with preamble bits before
+ * its sync. The carried page must survive that preamble (not be finalised by it) and continue. */
+static void test_page_split_across_cs_packets(void)
+{
+    uint8_t d[5] = {1, 2, 3, 4, 5};
+
+    uint32_t b0[16];
+    fill_idle(b0);
+    b0[0] = enc_address(1000000, 0);
+    for (int i = 1; i <= 15; i++) b0[i] = enc_numeric(d, 5);    /* 15 message codewords, no idle */
+
+    uint32_t b1[16];
+    fill_idle(b1);
+    b1[0] = enc_numeric(d, 5);                                  /* continues the message */
+    /* b1[1..15] idle -> ends the page */
+
+    uint8_t p1[80];
+    size_t n1 = build_batch(p1, b0);                           /* sync at the start */
+
+    uint8_t p2[80];
+    p2[0] = 0xAA; p2[1] = 0xAA; p2[2] = 0xAA;                  /* 24 preamble bits, then the batch */
+    size_t n2 = 3 + build_batch(p2 + 3, b1);
+
+    bitdec_pocsag_ctx_t ctx;
+    bitdec_pocsag_init(&ctx);
+    bitdec_pocsag_msg_t m[4];
+    size_t got = bitdec_pocsag_feed(&ctx, p1, n1 * 8, BITDEC_SCAN, 0, 1, NULL, m, 4);
+    CHECK(got == 0);                                           /* page still open */
+    got += bitdec_pocsag_feed(&ctx, p2, n2 * 8, BITDEC_SCAN, 0, 2, NULL, m + got, 4 - got);
+    got += bitdec_pocsag_flush(&ctx, m + got, 4 - got);
+    CHECK(got == 1);
+    CHECK(m[0].address == 1000000);
+    CHECK(m[0].msg_codewords == 16);
+    CHECK(strlen(m[0].numeric) == BITDEC_POCSAG_TEXT_MAX);
 }
 
 int main(void)
@@ -322,7 +445,11 @@ int main(void)
     test_alpha();
     test_single_bit_correction();
     test_two_bit_error_rejected();
+    test_corrupted_idle();
     test_message_spanning_batches();
+    test_presync_batch_per_packet();
+    test_page_split_across_packets();
+    test_page_split_across_cs_packets();
     test_inverted_polarity();
     test_unaligned_sync();
     test_manchester();

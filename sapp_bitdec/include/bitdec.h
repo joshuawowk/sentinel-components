@@ -3,11 +3,11 @@
  * (sapp_radio: srp_cc_packet_t.data + .len, byte-aligned after a hardware sync word, or a
  * fixed-length carrier-sense capture with no sync word). The input is a bitstream - bytes plus a
  * bit count - not the pulse/gap timings that sapp_rfdec decodes. Plain C99, no ESP-IDF, no heap:
- * the decoder uses the stack and the caller's buffers only.
+ * the decoder uses the stack and the caller's buffers (including a caller-owned context) only.
  *
  * First protocol: POCSAG (radio paging, ITU-R M.584). More FSK/Manchester protocols (TPMS) are
- * meant to share the bit-cursor, Manchester and CRC helpers here. The source of every protocol
- * detail, and what was assumed, is in CLEAN-ROOM.md.
+ * meant to share the bit-cursor and Manchester helpers here. The source of every protocol detail,
+ * and what was assumed, is in CLEAN-ROOM.md.
  *
  * Bit order: bits are read most-significant-bit first within each byte, i.e. data[0] bit 7 is bit
  * 0 of the stream. That matches the order the CC1101 shifts bits onto and off the air.
@@ -45,6 +45,7 @@ unsigned bitcur_at(const bitcur_t *c, size_t index);
  * alphanumeric reading of the same bits are produced; the function bits are a common (not
  * mandated) hint: function 3 is usually alphanumeric, the rest numeric. */
 #define BITDEC_POCSAG_TEXT_MAX 80
+#define BITDEC_POCSAG_MSG_BYTES ((BITDEC_POCSAG_TEXT_MAX * 7 + 7) / 8)
 
 typedef struct {
     uint8_t  proto;              /* BITDEC_POCSAG */
@@ -57,23 +58,67 @@ typedef struct {
     uint16_t msg_codewords;      /* message codewords used for this page */
     bool     truncated;          /* message longer than BITDEC_POCSAG_TEXT_MAX */
     uint8_t  corrected;          /* codewords fixed by single-bit correction */
-    uint8_t  errors;             /* uncorrectable codewords skipped for this page */
+    uint8_t  errors;             /* uncorrectable codewords (each ends the page) */
     bool     inverted;           /* the batch was received with inverted FSK polarity */
     int16_t  rssi_x2;            /* echoed from the caller */
     uint32_t t_ms;               /* echoed from the caller */
 } bitdec_pocsag_msg_t;
 
+/*
+ * Caller-owned decode context (no heap). It holds the page in progress between calls, so a message
+ * that spans batches - or spans two radio packets, which is how the hardware-sync packet job
+ * delivers one batch per packet - is not lost. Initialise with bitdec_pocsag_init() before the
+ * first feed, and treat the fields as opaque.
+ */
 typedef struct {
-    bool try_inverted;   /* also search for the sync word with FSK polarity inverted (default on) */
-    bool keep_idle_only; /* keep address-only pages even with no message/function content */
+    bool     active;
+    uint32_t address;
+    uint8_t  function;
+    bool     has_message;
+    bool     inverted;
+    uint8_t  bits[BITDEC_POCSAG_MSG_BYTES];
+    uint16_t nbits;
+    bool     truncated;
+    uint16_t msg_codewords;
+    uint8_t  corrected;
+    uint8_t  errors;
+    int16_t  rssi_x2;
+    uint32_t t_ms;
+} bitdec_pocsag_ctx_t;
+
+typedef enum {
+    BITDEC_SCAN = 0,   /* search the bitstream for the sync codeword(s) (carrier-sense capture) */
+    BITDEC_PRESYNC     /* the input begins at the first codeword, right after a consumed sync word
+                        * (hardware-sync capture: the chip matched and dropped the sync) */
+} bitdec_in_mode_t;
+
+typedef struct {
+    bool try_inverted;   /* in SCAN mode, also search for the inverted-polarity sync (default on) */
 } bitdec_opts_t;
 
+void bitdec_pocsag_init(bitdec_pocsag_ctx_t *ctx);
+
 /*
- * Decode every POCSAG page found in a bitstream. The stream may start mid-air (carrier sense, no
- * sync word): the frame-synchronisation codeword (0x7CD215D8, and its bit-inverse when
- * try_inverted) is searched bit by bit, and each batch's codewords are read after it. A message
- * that spans batches is followed across the intervening sync codewords. Returns the number of
- * pages written to out (at most max). opts may be NULL for the defaults (try_inverted on).
+ * Feed one chunk of bitstream. In BITDEC_SCAN the chunk is searched for the frame-synchronisation
+ * codeword (0x7CD215D8, and its bit-inverse when try_inverted) and each batch's codewords are read
+ * after it. In BITDEC_PRESYNC the chunk is taken to begin at the first codeword of a batch (the
+ * sync word already consumed by the radio), 16 codewords per batch. A page in progress carries in
+ * ctx across calls and is ended by an address or idle codeword, an uncorrectable codeword, or a
+ * break in the batch stream within this chunk - call bitdec_pocsag_flush() at end of stream to
+ * emit a page still open. Returns the number of pages written to out (at most max). opts may be
+ * NULL (try_inverted on); it is ignored in BITDEC_PRESYNC.
+ */
+size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t nbits,
+                          bitdec_in_mode_t mode, int16_t rssi_x2, uint32_t t_ms,
+                          const bitdec_opts_t *opts, bitdec_pocsag_msg_t *out, size_t max);
+
+/* Emit a page still open in ctx (end of stream). Returns 0 or 1. */
+size_t bitdec_pocsag_flush(bitdec_pocsag_ctx_t *ctx, bitdec_pocsag_msg_t *out, size_t max);
+
+/*
+ * Decode every POCSAG page in one self-contained bitstream: a convenience wrapper that inits a
+ * context, feeds the whole buffer in BITDEC_SCAN, and flushes. Returns the pages written to out
+ * (at most max). opts may be NULL for the defaults.
  */
 size_t bitdec_pocsag(const uint8_t *data, size_t nbits, int16_t rssi_x2, uint32_t t_ms,
                      const bitdec_opts_t *opts, bitdec_pocsag_msg_t *out, size_t max);
@@ -84,16 +129,17 @@ size_t bitdec_pocsag(const uint8_t *data, size_t nbits, int16_t rssi_x2, uint32_
  * Returns the length written (not counting the terminating zero); the text is cut to fit cap. */
 size_t bitdec_pocsag_format(const bitdec_pocsag_msg_t *m, char *buf, size_t cap);
 
-/* ---- shared helpers for Manchester-coded protocols (TPMS etc.) ----------------------------- */
+/* ---- shared helper for Manchester-coded protocols (TPMS etc.) ------------------------------ */
 
 /*
- * Decode a Manchester (bi-phase-L) or differential-Manchester bitstream. The input is the raw
- * half-bit stream (two input bits per decoded bit). For Manchester (differential false), IEEE
- * 802.3 convention: 0 is a high-to-low transition (input pair 1,0), 1 is low-to-high (0,1); the
- * two illegal pairs (0,0 and 1,1) end the run. For differential Manchester (differential true),
- * a decoded 0 keeps the mid-bit transition sense and a 1 flips it; the first half-bit sets the
- * initial sense. Writes decoded bits MSB-first into out (out_cap bytes), stores the count in
- * *out_nbits, and returns true if at least one bit decoded before an illegal pair or the end.
+ * Decode a Manchester (bi-phase-L) bitstream. The input is the raw half-bit stream (two input
+ * bits per decoded bit), IEEE 802.3 convention: a 1 is a low-to-high transition (input pair 0,1),
+ * a 0 is high-to-low (pair 1,0); the two illegal pairs (0,0 and 1,1) end the run. Writes decoded
+ * bits MSB-first into out (out_cap bytes), stores the count in *out_nbits, and returns true if at
+ * least one bit decoded before an illegal pair or the end.
+ *
+ * (Differential Manchester is intentionally not provided yet; it will be added, with tests, when
+ * the TPMS decoders that need it are written - see CLEAN-ROOM.md.)
  */
-bool bitdec_manchester(const uint8_t *halfbits, size_t n_halfbits, bool differential,
+bool bitdec_manchester(const uint8_t *halfbits, size_t n_halfbits,
                        uint8_t *out, size_t out_cap, size_t *out_nbits);
