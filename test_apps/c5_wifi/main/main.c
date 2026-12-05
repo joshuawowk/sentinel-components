@@ -93,8 +93,20 @@ static void show(lv_obj_t *label)
 
 void app_main(void)
 {
+    gfx_early_init();
     sapp_init(&(sapp_info_t){.name = "C5 Wi-Fi probe", .id = "c5wifi"});
-    board_init();
+    /* The order every app uses: gfx_init() needs the panel (board_display_init()) and touch. */
+    esp_err_t err = board_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "board init failed: %s", esp_err_to_name(err));
+        return;
+    }
+    err = board_display_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "display init failed: %s", esp_err_to_name(err));
+        return;
+    }
+    board_touch_init();
     gfx_init();
     net_start();
     net_register_cmds();
