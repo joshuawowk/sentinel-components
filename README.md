@@ -240,7 +240,8 @@ with a Tab5.
   provisioner instead (ESP-BLE-MESH): unprovisioned devices as events, provisioning over PB-ADV
   or PB-GATT, Configuration Client messages (composition, app key, bindings, publish and
   subscribe, reset), Generic OnOff and Health messages, and the node table; the network is kept
-  in the C5's NVS. +9 dBm, capped there in US/Canada. Not yet run on hardware.
+  in the C5's NVS. +9 dBm, capped there in US/Canada. Off by default (`sdkconfig.ble` adds
+  Bluetooth to the C5 build) until bench-tested. Not yet run on hardware.
 - **CC1101 module** (`shared/srp_cc1101.h`, `include/sapp_radio_cc1101.h`, the C5's
   `mod_cc1101.c`): an Ebyte E07-433M20S on the C5's SPI bus, probed at boot (`SRP_CAP_CC1101`).
   Sweeps (RSSI against frequency), packet receive and transmit with the app's settings (2-FSK,

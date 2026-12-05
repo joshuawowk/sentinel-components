@@ -8,8 +8,8 @@ config C5R_MODE_BLE
         Lets the Tab5 use the C5 as a Bluetooth LE central on the NimBLE host: scan, connect to
         one peripheral, discover its services, read, write and receive notifications. The mode
         starts only when the Tab5 asks for it, and gives the radio and the heap back when it
-        stops. Needs Bluetooth with the NimBLE host (sdkconfig.defaults). Left out, the C5
-        answers these requests as not built in.
+        stops. Needs Bluetooth with the NimBLE host, which sdkconfig.ble switches on (off by
+        default until bench-tested). Left out, the C5 answers these requests as not built in.
 
 config C5R_MODE_BLE_MESH
     bool "Bluetooth Mesh provisioner in the BLE mode"
@@ -19,5 +19,5 @@ config C5R_MODE_BLE_MESH
         Adds the mesh requests (MESH_START and the rest) to the BLE mode: the C5 provisions and
         configures Bluetooth Mesh nodes with ESP-BLE-MESH and keeps the network in its NVS.
         Needs ESP-BLE-MESH with the provisioner and the Configuration, Health and Generic OnOff
-        clients (sdkconfig.defaults). Left out, the mesh requests answer SRP_ERR_UNSUPPORTED and
+        clients (sdkconfig.ble). Left out, the mesh requests answer SRP_ERR_UNSUPPORTED and
         the firmware is smaller.
