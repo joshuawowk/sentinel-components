@@ -11,8 +11,9 @@ also owns sentinel-bootloader (the launcher) and reviews and releases other thre
 
 ### Where things are
 
-- **Latest release: v0.20.0** (tag on 8244038, published 2026-12-05 15:12 UTC). main is 5413d2a:
-  one change after the release (#73, the C5 BLE fixes below), for the next release.
+- **Latest release: v0.20.0** (tag on 8244038, published 2026-12-05 15:12 UTC). Its successor
+  v0.21.0 has notes in [docs/releases/v0.21.0.md](docs/releases/v0.21.0.md). On 2026-12-05 it is not
+  tagged; check with `gh release view v0.21.0`.
 - **Releases this project:** v0.1.0 (2026-12-02) to v0.20.0 (2026-12-05).
   Each release's notes are in [docs/releases/](docs/releases/).
 - **Apps pin a tag** of this repository (ESP-IDF component manager `git` + `version`, or a
@@ -40,13 +41,11 @@ also owns sentinel-bootloader (the launcher) and reviews and releases other thre
 | PR | What | Waits on |
 |---|---|---|
 | #50 | `sapp_net`: raw frame hook and raw send for USB Ethernet | The USB Ethernet adapters (not bought yet); compile-checked only |
-| #55 | `sapp_net`: Wi-Fi radio per network (C6 or C5) with failover | **Device test failed 2026-12-05:** the probe app (`test_apps/c5_wifi`, ESP-IDF 6.1) panics about 2 s after every start, before any Wi-Fi step, so the sapp_net change is neither proven nor disproven. Do not merge until the probe boots and the test passes. The branch carries its own `RESUME.md` with the suspects and next steps: drop that file from the merge so it does not replace this one |
-| #58 | `sapp_radio`: link rate on USB-UART bridges | A device test on the CH343 bridge (the FPV receiver app is its first user; paused) |
 
 ### Next
 
-- Release v0.20.1 (or v0.21.0 if more lands) with #73 once its owner has run the Tab5 device test.
-- Merge #50, #55 and #58 when each has its device result and green CI.
+- Release v0.21.0 (notes in `docs/releases/v0.21.0.md`) with #73 once its owner has run the Tab5 device test.
+- Merge #50 when it has its device result and green CI. #55 and #58 are merged (2026-12-05).
 
 ## Two Wi-Fi radios: C6/C5 choice and failover (#55)
 
