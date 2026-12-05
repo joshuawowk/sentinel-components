@@ -93,7 +93,9 @@ typedef struct {
     int8_t rssi;                /* average of the last air unit frames, dBm (0 none yet) */
     uint8_t channel;
     uint8_t version_seen;       /* last packet version heard (for "air unit too old/new") */
-    uint8_t fec_k;              /* data packets per block in use */
+    uint8_t fec_k;              /* data packets per block in use; 0: the air unit's k is above what the
+                                 * C5 build restores (CONFIG_C5R_FPV_K_MAX), so its data packets
+                                 * pass through and lost ones stay lost */
     uint8_t scanning;
     uint8_t flags;              /* SRP_FPV_F_* in force */
     uint16_t queue_kb;          /* C5 send buffer size, KB */

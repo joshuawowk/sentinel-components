@@ -83,6 +83,9 @@ static SemaphoreHandle_t s_mx;          /* guards s_cfg, s_air, s_scan_req; made
 static SemaphoreHandle_t s_rx_done, s_tx_done;  /* given by the tasks as they end; made once, kept */
 static bool s_once;
 static bool s_wedged;
+/* The air unit's k when it is above what this build restores (CONFIG_C5R_FPV_K_MAX), else 0: its
+ * data packets then pass through without the erasure code. */
+static uint8_t s_k_over;
 static volatile bool s_stop;
 static bool s_wifi_inited, s_wifi_started, s_prom_on;
 static bool s_rx_up, s_tx_up;
@@ -332,6 +335,13 @@ static void on_message(void *ctx, const uint8_t *data, size_t len, bool restored
         if (fpv_a2g_config_get(&m, data, &c)) {
             if (c.fec_k >= 1 && c.fec_k <= s_rx.k_max) {
                 fpv_rx_set_k(&s_rx, c.fec_k);
+                s_k_over = 0;
+            } else if (c.fec_k > s_rx.k_max) {
+                if (s_k_over != c.fec_k) {
+                    ESP_LOGW(TAG, "air unit k=%u is above this build's %u: no restoring", (unsigned)c.fec_k,
+                             (unsigned)s_rx.k_max);
+                }
+                s_k_over = c.fec_k;     /* taking its packets 8+ as parity would restore garbage */
             }
             take();
             bool changed = !(s_air.flags & SRP_FPV_AIR_HAS_CONFIG) || s_air.resolution != c.resolution ||
@@ -410,6 +420,7 @@ static void note_rssi(int8_t rssi)
 static void reset_receiver(void)
 {
     fpv_rx_reset(&s_rx);
+    s_k_over = 0;
     if (s_seq.sending) {
         send_part(s_seq.frame, 0, SRP_FPV_P_ABORT, 0, NULL, 0);
     }
@@ -463,6 +474,12 @@ static void take_frame(const slot_t *sl)
     }
     s_air_last_ms = t;
     note_rssi(sl->rssi);
+    if (s_k_over) {
+        if (h.index < s_k_over) {
+            on_message(NULL, data, h.size, false);     /* a data packet as it came; parity is dropped */
+        }
+        return;
+    }
     fpv_rx_feed(&s_rx, &h, data);
 }
 
@@ -685,7 +702,7 @@ static int h_stat(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, si
         .rssi = s_rssi_acc ? rssi_now() : 0,
         .channel = c.channel,
         .version_seen = s_version_seen,
-        .fec_k = s_rx.k,
+        .fec_k = s_k_over ? 0 : s_rx.k,
         .scanning = s_scanning,
         .flags = c.flags,
         .queue_kb = (uint16_t)(s_txq_size / 1024),
@@ -745,9 +762,22 @@ static void free_all(void)
     s_txq_size = 0;
 }
 
-/* Undo whatever start() got as far as, in reverse; also what stop() does. Safe at any stage. */
+/* Undo whatever start() got as far as; also what stop() does. Safe at any stage. The tasks end
+ * first: during a channel search the receive task sets channels, which must not overlap
+ * esp_wifi_stop()/deinit(). The promiscuous callback only touches the queues, which live until
+ * free_all(). */
 static void teardown(void)
 {
+    s_stop = true;
+    bool gone = true;
+    if (s_rx_up) {
+        gone &= xSemaphoreTake(s_rx_done, pdMS_TO_TICKS(STOP_WAIT_MS)) == pdTRUE;
+        s_rx_up = false;
+    }
+    if (s_tx_up) {
+        gone &= xSemaphoreTake(s_tx_done, pdMS_TO_TICKS(STOP_WAIT_MS)) == pdTRUE;
+        s_tx_up = false;
+    }
     if (s_prom_on) {
         esp_wifi_set_promiscuous(false);
         esp_wifi_set_promiscuous_rx_cb(NULL);
@@ -760,16 +790,6 @@ static void teardown(void)
     if (s_wifi_inited) {
         esp_wifi_deinit();
         s_wifi_inited = false;
-    }
-    s_stop = true;
-    bool gone = true;
-    if (s_rx_up) {
-        gone &= xSemaphoreTake(s_rx_done, pdMS_TO_TICKS(STOP_WAIT_MS)) == pdTRUE;
-        s_rx_up = false;
-    }
-    if (s_tx_up) {
-        gone &= xSemaphoreTake(s_tx_done, pdMS_TO_TICKS(STOP_WAIT_MS)) == pdTRUE;
-        s_tx_up = false;
     }
     if (gone) {
         free_all();
@@ -822,6 +842,7 @@ static int start(svc_t *s)
     s_air_sent_ms = 0;
     s_queued = 0;
     s_stop = false;
+    s_k_over = 0;
     xSemaphoreTake(s_rx_done, 0);
     xSemaphoreTake(s_tx_done, 0);
     fpv_seq_init(&s_seq);
@@ -832,7 +853,7 @@ static int start(svc_t *s)
     const char *why = NULL;
     s_nslots = CONFIG_C5R_FPV_RX_SLOTS;
     s_slots = calloc(s_nslots, sizeof(slot_t));
-    s_rx_mem = malloc(fpv_rx_mem_size(CONFIG_C5R_FPV_K_MAX));
+    s_rx_mem = calloc(1, fpv_rx_mem_size(CONFIG_C5R_FPV_K_MAX));
     s_free_q = xQueueCreate(s_nslots, sizeof(uint8_t));
     s_full_q = xQueueCreate(s_nslots, sizeof(uint8_t));
     if (!s_slots || !s_rx_mem || !s_free_q || !s_full_q ||
