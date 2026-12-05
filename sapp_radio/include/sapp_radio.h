@@ -23,8 +23,12 @@
  *                    (firmware/c5_radio, sdkconfig.bench). The link picks the first USB serial port
  *                    with the configured VID:PID (the ESP chip's own 303a:1001), keeps DTR and RTS
  *                    released (on that port RTS resets the C5 and DTR with RTS enters its download
- *                    mode), and opens it again when it is plugged back in or the C5 restarts. There
- *                    is no rate to set, so `baud` and the rate change are unused. sapp_usbserial
+ *                    mode), and opens it again when it is plugged back in or the C5 restarts. The
+ *                    C5's own USB has no rate, so `baud` and the rate change are unused there. A
+ *                    USB-UART bridge in front of the C5's UART0 (any other VID:PID, e.g. the
+ *                    Waveshare kit's CH343, 1a86:55d3, with the C5's default build) moves to
+ *                    `baud` like the UART: the C5 first, then the bridge's line coding, back to
+ *                    115200 on both if the check fails. sapp_usbserial
  *                    opens one port per app, so an app on this link cannot also use another USB
  *                    serial adapter.
  * The link is chosen once, at radio_init(); apps that offer both keep the choice in their settings.
@@ -113,7 +117,7 @@ bool radio_ready(void);
 /* The C5's hello from the last connect, with the region and mode in force now (radio_set_mode()
  * updates the mode). False while no C5 answers. */
 bool radio_info(srp_hello_t *out);
-/* The link rate in use now (UART; 0 on the USB link). */
+/* The link rate in use now (UART or a USB-UART bridge; 0 on the C5's own USB). */
 uint32_t radio_baud(void);
 
 typedef void (*radio_event_cb_t)(void *ctx, const srp_frame_t *f);
