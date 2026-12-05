@@ -87,6 +87,9 @@ static const char *TAG = "nrf24";
  * The link task (priority 10) preempts this task (5) whenever a frame comes in either way. */
 #define LINK_YIELD_US (5 * portTICK_PERIOD_MS * 1000)
 #define TICK_US (portTICK_PERIOD_MS * 1000)
+/* Longest single block on the link queue, so a STOP or CONFIG waiting in the job queue is seen
+ * within about this long even when idle_ms is large. At least one tick. */
+#define LINK_WAIT_MAX_TICKS (pdMS_TO_TICKS(20) > 0 ? pdMS_TO_TICKS(20) : 1)
 #define LINK_BATCH_US 2000              /* acknowledgement payloads wait this long for company */
 #define LINK_STATS_US 100000            /* an event with the counters alone this often */
 
@@ -608,6 +611,9 @@ static void job_link(const srp_nrf_link_t *l, const srp_nrf_cfg_t *checked)
                 int64_t left = until - esp_timer_get_time();
                 if (left >= TICK_US + 1000) {
                     TickType_t ticks = (TickType_t)((left - 1000) / TICK_US);
+                    if (ticks > LINK_WAIT_MAX_TICKS) {
+                        ticks = LINK_WAIT_MAX_TICKS;
+                    }
                     if (xQueueReceive(s_linkq, &p, ticks) == pdTRUE) {
                         queued = true;
                         break;
