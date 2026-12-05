@@ -3,8 +3,9 @@
  * SPI bus: message types SRP_T_NRF_* (sapp_radio/shared/srp_nrf24.h).
  *
  * Handlers run on the link task and only check, store and hand over: a job (scan, packets,
- * carrier watch, transmit) runs on this module's own task and sends its data with svc_event().
- * A new job, a configuration or SRP_T_NRF_STOP ends the running one.
+ * carrier watch, transmit, ESB link) runs on this module's own task and sends its data with
+ * svc_event(). A new job, a configuration or SRP_T_NRF_STOP ends the running one. The ESB link's
+ * uplink packets go through their own queue (s_linkq), so queueing one does not end the link.
  *
  * Wiring on today's board: CSN and CE only (IRQ is not wired), so every job polls the STATUS
  * and FIFO_STATUS registers. CE high also turns the module's LNA on. Each job starts by writing
@@ -73,6 +74,7 @@ static const char *TAG = "nrf24";
 #define ST_MAX_RT     0x10
 #define ST_CLEAR      0x70              /* write 1s to clear RX_DR, TX_DS and MAX_RT */
 #define FIFO_RX_EMPTY 0x01
+#define FIFO_TX_EMPTY 0x10
 #define CONFIG_POWER_DOWN 0x08          /* the chip's reset value: CRC on, powered down */
 
 #define POWER_UP_US 2000                /* power down to standby-I: 1.5 ms */
@@ -80,6 +82,9 @@ static const char *TAG = "nrf24";
 #define RPD_MIN_US 170                  /* RPD is valid after this long in RX */
 #define TX_WAIT_US 100000               /* longest wait for TX_DS or MAX_RT */
 #define YIELD_US 3000                   /* busy work between two vTaskDelay(1) */
+#define LINK_YIELD_US 20000             /* the ESB link's busy polling between two vTaskDelay(1) */
+#define LINK_BATCH_US 2000              /* acknowledgement payloads wait this long for company */
+#define LINK_STATS_US 100000            /* an event with the counters alone this often */
 
 static spi_device_handle_t s_dev;
 static SemaphoreHandle_t s_spi;         /* the chip, between this task and the handlers */
@@ -214,8 +219,15 @@ typedef struct {
             srp_nrf_tx_t tx;
             uint8_t data[SRP_NRF_PAYLOAD_MAX];
         } tx;
+        srp_nrf_link_t link;
     } u;
 } job_t;
+
+/* One uplink packet of the ESB link. */
+typedef struct {
+    uint8_t len;
+    uint8_t data[SRP_NRF_PAYLOAD_MAX];
+} link_pkt_t;
 
 static svc_t *s_svc;
 static QueueHandle_t s_jobs;            /* depth 1, overwritten: the newest request wins */
@@ -225,6 +237,8 @@ static portMUX_TYPE s_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t s_packets, s_tx_ok, s_tx_fail;
 static uint8_t s_ev[SRP_NRF_CARRIER_HDR + SRP_NRF_CARRIER_MAX];   /* event payloads, built on the task */
 static int64_t s_yield_t0;              /* esp_timer time of the last yield */
+static QueueHandle_t s_linkq;           /* ESB link uplink packets (SRP_NRF_LINK_QUEUE) */
+static uint8_t s_link_ev[SRP_NRF_LINK_EV_HDR + 12 * (2 + SRP_NRF_PAYLOAD_MAX)];
 
 /* True when a newer request is waiting: the running job ends. */
 static bool superseded(void)
@@ -487,6 +501,171 @@ static void job_tx(const srp_nrf_tx_t *t, const srp_nrf_cfg_t *checked)
     svc_event(s_svc, SRP_T_NRF_TX, s_ev, len);
 }
 
+/* One ESB transaction in transmit mode: the payload goes out (the chip retransmits up to the
+ * configured retries), then the acknowledgement and its payload, if any, are read. After MAX_RT
+ * the payload stays in the TX FIFO; clearing the flag and pulsing CE again sends it once more
+ * with the same packet ID, so a receiver that already has it drops the copy. Returns true when
+ * acknowledged; *ack_len is the acknowledgement payload's length (0: none). *arc adds the
+ * retransmits. */
+static bool link_xfer(const uint8_t *data, uint8_t len, uint8_t resend, uint8_t *ack, uint8_t *ack_len, uint32_t *arc)
+{
+    *ack_len = 0;
+    take();
+    cmd1(C_FLUSH_TX);
+    write_reg(R_STATUS, ST_CLEAR);
+    write_payload(C_W_TX_PAYLOAD, data, len);
+    give();
+    for (uint8_t attempt = 0;; attempt++) {
+        int64_t t0 = esp_timer_get_time();
+        ce(1);                          /* a pulse of at least 10 us starts the transmit */
+        esp_rom_delay_us(15);
+        ce(0);
+        uint8_t st;
+        for (;;) {
+            take();
+            st = status();
+            give();
+            if ((st & (ST_TX_DS | ST_MAX_RT)) || esp_timer_get_time() - t0 > TX_WAIT_US) {
+                break;
+            }
+            esp_rom_delay_us(40);
+        }
+        take();
+        *arc += read_reg(R_OBSERVE_TX) & 0x0F;
+        if ((st & ST_TX_DS) && !(st & ST_MAX_RT)) {
+            /* An acknowledgement with a payload also sets RX_DR; the payload is in the RX FIFO. */
+            if (!(read_reg(R_FIFO_STATUS) & FIFO_RX_EMPTY)) {
+                uint8_t tx[2] = {C_R_RX_PL_WID, C_NOP}, rx[2] = {0};
+                cmd(tx, rx, 2);
+                uint8_t w = rx[1];
+                if (w == 0 || w > SRP_NRF_PAYLOAD_MAX) {
+                    cmd1(C_FLUSH_RX);   /* a width the chip must not give: drop the FIFO */
+                } else {
+                    read_payload(ack, w);
+                    *ack_len = w;
+                }
+                if (!(read_reg(R_FIFO_STATUS) & FIFO_RX_EMPTY)) {
+                    cmd1(C_FLUSH_RX);   /* never more than one per transmit; drop leftovers */
+                }
+            }
+            write_reg(R_STATUS, ST_CLEAR);
+            give();
+            return true;
+        }
+        write_reg(R_STATUS, ST_CLEAR);
+        if (attempt >= resend || !(st & ST_MAX_RT)) {
+            cmd1(C_FLUSH_TX);           /* given up (or the chip did not answer at all) */
+            give();
+            return false;
+        }
+        give();
+        yield_if_due();
+    }
+}
+
+static void link_emit(srp_nrf_link_ev_t *ev, size_t recs_len)
+{
+    ev->t_ms = now_ms();
+    ev->queue_free = (uint8_t)uxQueueSpacesAvailable(s_linkq);
+    srp_nrf_link_ev_put(s_link_ev, sizeof(s_link_ev), ev);
+    svc_event(s_svc, SRP_T_NRF_LINK, s_link_ev, SRP_NRF_LINK_EV_HDR + recs_len);
+    memset(ev, 0, sizeof(*ev));
+}
+
+static void job_link(const srp_nrf_link_t *l, const srp_nrf_cfg_t *checked)
+{
+    srp_nrf_cfg_t c = *checked;         /* what h_link checked, not a newer CONFIG */
+    srp_nrf_regs_t r;
+    if (srp_nrf_build_link(&c, &r)) {
+        return;                         /* h_link refused it already */
+    }
+    begin(&r, false);
+    take();
+    cmd1(C_FLUSH_RX);
+    give();
+    srp_nrf_link_ev_t ev;
+    memset(&ev, 0, sizeof(ev));
+    size_t recs = 0;                    /* bytes of records in s_link_ev */
+    int64_t batch_t0 = 0;               /* when the oldest record in the batch arrived */
+    int64_t stats_t0 = esp_timer_get_time();
+    int64_t busy_t0 = esp_timer_get_time();
+    bool fast = true;                   /* poll again at once */
+    while (!superseded()) {
+        link_pkt_t p;
+        bool queued = false;
+        if (fast) {
+            queued = xQueueReceive(s_linkq, &p, 0) == pdTRUE;
+        } else {
+            /* Wait for a queued packet or the poll time, whichever comes first. */
+            int64_t until = esp_timer_get_time() + (int64_t)l->idle_ms * 1000;
+            while (!superseded()) {
+                if (xQueueReceive(s_linkq, &p, 0) == pdTRUE) {
+                    queued = true;
+                    break;
+                }
+                int64_t left = until - esp_timer_get_time();
+                if (left <= 0) {
+                    break;
+                }
+                if (left >= 2000) {
+                    vTaskDelay(1);      /* also lets the idle task run */
+                } else {
+                    esp_rom_delay_us(left > 200 ? 200 : (uint32_t)left);
+                }
+            }
+            busy_t0 = esp_timer_get_time();
+            if (superseded()) {
+                break;
+            }
+        }
+        uint8_t ack[SRP_NRF_PAYLOAD_MAX], ack_len = 0;
+        uint32_t arc = 0;
+        bool ok = queued ? link_xfer(p.data, p.len, l->resend, ack, &ack_len, &arc)
+                         : link_xfer(l->poll, l->poll_len, 0, ack, &ack_len, &arc);
+        ev.sent = ev.sent < 0xFFFF ? ev.sent + 1 : ev.sent;
+        uint32_t rt = (uint32_t)ev.retries + arc;
+        ev.retries = rt > 0xFFFF ? 0xFFFF : (uint16_t)rt;
+        if (ok) {
+            s_tx_ok++;
+            ev.acked = ev.acked < 0xFFFF ? ev.acked + 1 : ev.acked;
+        } else {
+            s_tx_fail++;
+            ev.lost = ev.lost < 0xFFFF ? ev.lost + 1 : ev.lost;
+        }
+        if (ack_len) {
+            s_packets++;
+            srp_nrf_link_rec_t rec = {queued ? 0 : SRP_NRF_LINKR_POLL, ack_len, ack};
+            size_t room = sizeof(s_link_ev) - SRP_NRF_LINK_EV_HDR;
+            if (!srp_nrf_link_rec_put(s_link_ev + SRP_NRF_LINK_EV_HDR, room, &recs, &rec)) {
+                link_emit(&ev, recs);   /* full: send the batch, start a new one */
+                recs = 0;
+                srp_nrf_link_rec_put(s_link_ev + SRP_NRF_LINK_EV_HDR, room, &recs, &rec);
+            }
+            if (ev.n == 0) {
+                batch_t0 = esp_timer_get_time();
+            }
+            ev.n++;
+        }
+        /* More data is likely right after a payload or a queued packet (its answer). */
+        fast = ack_len > 0 || queued;
+        int64_t now = esp_timer_get_time();
+        if ((ev.n && now - batch_t0 >= LINK_BATCH_US) || now - stats_t0 >= LINK_STATS_US ||
+            sizeof(s_link_ev) - SRP_NRF_LINK_EV_HDR - recs < 2u + SRP_NRF_PAYLOAD_MAX) {
+            link_emit(&ev, recs);
+            recs = 0;
+            stats_t0 = now;
+        }
+        if (now - busy_t0 >= LINK_YIELD_US) {
+            vTaskDelay(1);
+            busy_t0 = esp_timer_get_time();
+        }
+    }
+    finish();
+    xQueueReset(s_linkq);               /* packets for this link go with it */
+    ev.flags = SRP_NRF_LINKE_STOPPED;
+    link_emit(&ev, recs);
+}
+
 static void task(void *arg)
 {
     (void)arg;
@@ -502,6 +681,9 @@ static void task(void *arg)
         case SRP_T_NRF_TX:
             j.u.tx.tx.data = j.u.tx.data;
             job_tx(&j.u.tx.tx, &j.cfg);
+            break;
+        case SRP_T_NRF_LINK:
+            job_link(&j.u.link, &j.cfg);
             break;
         default:
             finish();
@@ -661,6 +843,76 @@ static int h_stop(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, si
     return SRP_OK;
 }
 
+static int h_link(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
+{
+    *rsp_len = 0;
+    if (req->len < 1) {
+        return SRP_ERR_BAD_PAYLOAD;
+    }
+    switch (req->payload[0]) {
+    case SRP_NRF_LINK_STOP: {
+        /* Ends a running link or one about to start; another job keeps running. */
+        job_t next;
+        bool starting = xQueuePeek(s_jobs, &next, 0) == pdTRUE && next.type == SRP_T_NRF_LINK;
+        if (s_running == SRP_T_NRF_LINK || starting) {
+            job_t j = {.type = SRP_T_NRF_STOP};
+            post(&j);
+        }
+        return SRP_OK;
+    }
+    case SRP_NRF_LINK_START: {
+        job_t j = {.type = SRP_T_NRF_LINK};
+        if (!srp_nrf_link_get(req->payload + 1, req->len - 1, &j.u.link)) {
+            return SRP_ERR_BAD_PAYLOAD;
+        }
+        const char *why = srp_nrf_link_check(&j.u.link);
+        portENTER_CRITICAL(&s_cfg_mux);
+        j.cfg = s_cfg;
+        portEXIT_CRITICAL(&s_cfg_mux);
+        srp_nrf_regs_t r;
+        if (!why) {
+            why = srp_nrf_build_link(&j.cfg, &r);
+        }
+        if (why) {
+            svc_err_text(s, why);
+            return SRP_ERR_BAD_PAYLOAD;
+        }
+        const char *no = srp_nrf_tx_check(s->region, &j.cfg);
+        if (no) {
+            svc_err_text(s, no);
+            return SRP_ERR_DENIED;
+        }
+        xQueueReset(s_linkq);
+        post(&j);
+        return SRP_OK;
+    }
+    case SRP_NRF_LINK_SEND: {
+        if (req->len < 2 || req->payload[1] < 1 || req->payload[1] > SRP_NRF_PAYLOAD_MAX ||
+            req->len < 2u + req->payload[1]) {
+            return SRP_ERR_BAD_PAYLOAD;
+        }
+        /* A start still waiting in s_jobs counts as running: its packets may queue already. */
+        job_t next;
+        bool starting = xQueuePeek(s_jobs, &next, 0) == pdTRUE && next.type == SRP_T_NRF_LINK;
+        if (s_running != SRP_T_NRF_LINK && !starting) {
+            return SRP_ERR_MODE;
+        }
+        link_pkt_t p = {.len = req->payload[1]};
+        memcpy(p.data, req->payload + 2, p.len);
+        if (xQueueSend(s_linkq, &p, 0) != pdTRUE) {
+            return SRP_ERR_BUSY;
+        }
+        if (cap >= 1) {
+            rsp[0] = (uint8_t)uxQueueSpacesAvailable(s_linkq);
+            *rsp_len = 1;
+        }
+        return SRP_OK;
+    }
+    default:
+        return SRP_ERR_BAD_PAYLOAD;
+    }
+}
+
 /* ---------- module ---------- */
 
 static bool probe(void)
@@ -702,6 +954,7 @@ static void init(svc_t *s)
     s_svc = s;
     s_spi = xSemaphoreCreateMutex();
     s_jobs = xQueueCreate(1, sizeof(job_t));
+    s_linkq = xQueueCreate(SRP_NRF_LINK_QUEUE, sizeof(link_pkt_t));
     /* a usable default: channel 76, 2 Mbit/s, no acknowledgement, 32-byte payloads, the lowest power */
     srp_nrf_cfg_t c = {
         .channel = 76, .rate = SRP_NRF_2M, .tx_dbm = -18, .addr_width = 5,
@@ -717,6 +970,7 @@ static void init(svc_t *s)
     svc_register(s, SRP_T_NRF_CARRIER, h_carrier);
     svc_register(s, SRP_T_NRF_TX, h_tx);
     svc_register(s, SRP_T_NRF_STOP, h_stop);
+    svc_register(s, SRP_T_NRF_LINK, h_link);
     xTaskCreate(task, "nrf24", 4096, NULL, 5, NULL);
 }
 

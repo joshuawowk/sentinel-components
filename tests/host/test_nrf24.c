@@ -426,6 +426,83 @@ static void test_rx_rules(void)
     CHECK(srp_nrf_rx_check(SRP_REGION_LAB, &c) != NULL);
 }
 
+/* ESB link: request codec, checks, event codec and records, register image. */
+static void test_link(void)
+{
+    uint8_t buf[SRP_MAX_PAYLOAD];
+    srp_nrf_link_t l = {5, 2, 1, {0xFF, 0, 0, 0}}, l2;
+    CHECK(srp_nrf_link_put(buf, sizeof(buf), &l) == SRP_NRF_LINK_LEN && SRP_NRF_LINK_LEN == 8);
+    CHECK(buf[0] == 5 && buf[1] == 0 && buf[2] == 2 && buf[3] == 1 && buf[4] == 0xFF);
+    CHECK(srp_nrf_link_get(buf, SRP_NRF_LINK_LEN, &l2) && memcmp(&l, &l2, sizeof(l)) == 0);
+    CHECK(!srp_nrf_link_get(buf, SRP_NRF_LINK_LEN - 1, &l2));
+    CHECK(srp_nrf_link_put(buf, SRP_NRF_LINK_LEN - 1, &l) == 0);
+    CHECK(srp_nrf_link_check(&l) == NULL);
+    l.poll_len = 0;
+    CHECK(srp_nrf_link_check(&l) != NULL);
+    l.poll_len = 5;
+    CHECK(srp_nrf_link_check(&l) != NULL);
+    l.poll_len = 1;
+    l.idle_ms = 1001;
+    CHECK(srp_nrf_link_check(&l) != NULL);
+    l.idle_ms = 1000;
+    l.resend = 16;
+    CHECK(srp_nrf_link_check(&l) != NULL);
+
+    /* an event with two records */
+    srp_nrf_link_ev_t ev = {0x01020304, 10, 9, 3, 1, 14, 2, SRP_NRF_LINKE_STOPPED, NULL, 0}, ev2;
+    CHECK(srp_nrf_link_ev_put(buf, sizeof(buf), &ev) == SRP_NRF_LINK_EV_HDR && SRP_NRF_LINK_EV_HDR == 16);
+    CHECK(buf[0] == 0x04 && buf[3] == 0x01 && buf[4] == 10 && buf[6] == 9 && buf[8] == 3 && buf[10] == 1);
+    CHECK(buf[12] == 14 && buf[13] == 2 && buf[14] == SRP_NRF_LINKE_STOPPED && buf[15] == 0);
+    size_t off = 0;
+    const uint8_t a[3] = {0x5C, 1, 2}, b[32] = {0xF3};
+    srp_nrf_link_rec_t ra = {SRP_NRF_LINKR_POLL, 3, a}, rb = {0, 32, b}, r;
+    uint8_t *recs = buf + SRP_NRF_LINK_EV_HDR;
+    CHECK(srp_nrf_link_rec_put(recs, 100, &off, &ra) && off == 5);
+    CHECK(srp_nrf_link_rec_put(recs, 100, &off, &rb) && off == 39);
+    CHECK(!srp_nrf_link_rec_put(recs, 72, &off, &rb) && off == 39);       /* does not fit */
+    srp_nrf_link_rec_t bad = {0, 0, a};
+    CHECK(!srp_nrf_link_rec_put(recs, 100, &off, &bad));
+    bad.len = 33;
+    CHECK(!srp_nrf_link_rec_put(recs, 100, &off, &bad));
+    CHECK(srp_nrf_link_ev_get(buf, SRP_NRF_LINK_EV_HDR + off, &ev2));
+    CHECK(ev2.t_ms == 0x01020304 && ev2.sent == 10 && ev2.acked == 9 && ev2.retries == 3 && ev2.lost == 1);
+    CHECK(ev2.queue_free == 14 && ev2.n == 2 && ev2.flags == SRP_NRF_LINKE_STOPPED && ev2.recs_len == 39);
+    size_t it = 0;
+    CHECK(srp_nrf_link_rec_next(&ev2, &it, &r) && r.flags == SRP_NRF_LINKR_POLL && r.len == 3 && r.data[0] == 0x5C);
+    CHECK(srp_nrf_link_rec_next(&ev2, &it, &r) && r.flags == 0 && r.len == 32 && r.data[0] == 0xF3);
+    CHECK(!srp_nrf_link_rec_next(&ev2, &it, &r));
+    /* n must match the records exactly */
+    CHECK(!srp_nrf_link_ev_get(buf, SRP_NRF_LINK_EV_HDR + off - 1, &ev2));
+    CHECK(!srp_nrf_link_ev_get(buf, SRP_NRF_LINK_EV_HDR + off + 1, &ev2));
+    buf[13] = 1;
+    CHECK(!srp_nrf_link_ev_get(buf, SRP_NRF_LINK_EV_HDR + off, &ev2));
+    buf[13] = 0;
+    CHECK(srp_nrf_link_ev_get(buf, SRP_NRF_LINK_EV_HDR, &ev2) && ev2.n == 0 && ev2.recs_len == 0);
+    CHECK(!srp_nrf_link_ev_get(buf, SRP_NRF_LINK_EV_HDR - 1, &ev2));
+    buf[13] = 1;
+    recs[0] = 0;
+    recs[1] = 0;                                                        /* a zero-length record */
+    CHECK(!srp_nrf_link_ev_get(buf, SRP_NRF_LINK_EV_HDR + 2, &ev2));
+
+    /* register image: transmit, auto-ack and dynamic payload on pipe 0, ack payloads on */
+    srp_nrf_cfg_t c = cfg_default();
+    c.retry_us = 500;
+    c.flags = SRP_NRF_F_PIPE1;                 /* the link drops pipe 1 */
+    srp_nrf_regs_t rg;
+    CHECK(srp_nrf_build_link(&c, &rg) == NULL);
+    CHECK(rg.config == 0x0E && rg.en_aa == 0x01 && rg.en_rxaddr == 0x01 && rg.dynpd == 0x01);
+    CHECK(rg.feature == 0x07 && rg.rx_pw_p0 == 0 && rg.setup_retr == 0x13);
+    c.retry_us = 250;
+    CHECK(srp_nrf_build_link(&c, &rg) != NULL);          /* too short for a 32-byte ack payload */
+    c.retry_us = 1000;
+    c.rate = SRP_NRF_250K;
+    CHECK(srp_nrf_build_link(&c, &rg) != NULL);
+    c.retry_us = 1500;
+    CHECK(srp_nrf_build_link(&c, &rg) == NULL && rg.rf_setup == 0x20);
+    c.crc = 0;
+    CHECK(srp_nrf_build_link(&c, &rg) != NULL);
+}
+
 int main(void)
 {
     test_codecs();
@@ -434,5 +511,6 @@ int main(void)
     test_registers();
     test_tx_rules();
     test_rx_rules();
+    test_link();
     return DONE();
 }

@@ -176,7 +176,8 @@ enum {
  *   0x5D SRP_T_NRF_TX      request srp_nrf_tx_t; reply empty, or SRP_ERR_DENIED with the reason;
  *                          event srp_nrf_txdone_t (8)
  *   0x5E SRP_T_NRF_STOP    request empty; reply empty
- *   0x5F unused
+ *   0x5F SRP_T_NRF_LINK    request u8 op (stop, start srp_nrf_link_t (8), send u8 len + packet);
+ *                          reply empty (send: u8 free slots); events srp_nrf_link_ev_t (16) + records
  */
 
 /*

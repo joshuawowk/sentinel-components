@@ -356,6 +356,7 @@ const char *srp_nrf_txreq_check(const srp_nrf_tx_t *t)
 #define RF_DR_LOW  0x20u
 #define RF_DR_HIGH 0x08u
 #define FEATURE_EN_DPL     0x04u
+#define FEATURE_EN_ACK_PAY 0x02u
 #define FEATURE_EN_DYN_ACK 0x01u
 
 const char *srp_nrf_build(const srp_nrf_cfg_t *c, bool rx, srp_nrf_regs_t *out)
@@ -387,6 +388,141 @@ const char *srp_nrf_build(const srp_nrf_cfg_t *c, bool rx, srp_nrf_regs_t *out)
     memcpy(out->rx_addr_p0, c->addr, 5);
     memcpy(out->rx_addr_p1, c->addr1, 5);
     return NULL;
+}
+
+const char *srp_nrf_build_link(const srp_nrf_cfg_t *c, srp_nrf_regs_t *out)
+{
+    srp_nrf_cfg_t l = *c;
+    l.flags = (uint8_t)((l.flags | SRP_NRF_F_AUTOACK | SRP_NRF_F_DYNPD) & ~SRP_NRF_F_PIPE1);
+    l.payload_len = 0;
+    if (l.crc == 0) {
+        return "the link needs a CRC";
+    }
+    /* nRF24L01+ datasheet 7.4.2: the wait must cover an acknowledgement with a 32-byte payload */
+    if (l.retry_us < (l.rate == SRP_NRF_250K ? 1500 : 500)) {
+        return l.rate == SRP_NRF_250K ? "link retry wait must be >= 1500 us at 250k" : "link retry wait must be >= 500 us";
+    }
+    const char *why = srp_nrf_build(&l, false, out);
+    if (why) {
+        return why;
+    }
+    out->feature |= FEATURE_EN_ACK_PAY;
+    return NULL;
+}
+
+/* ---------- ESB link codecs ---------- */
+
+size_t srp_nrf_link_put(uint8_t *out, size_t cap, const srp_nrf_link_t *l)
+{
+    if (cap < SRP_NRF_LINK_LEN) {
+        return 0;
+    }
+    srp_put16(out, l->idle_ms);
+    out[2] = l->resend;
+    out[3] = l->poll_len;
+    memcpy(out + 4, l->poll, 4);
+    return SRP_NRF_LINK_LEN;
+}
+
+bool srp_nrf_link_get(const uint8_t *in, size_t len, srp_nrf_link_t *l)
+{
+    if (len < SRP_NRF_LINK_LEN) {
+        return false;
+    }
+    l->idle_ms = srp_get16(in);
+    l->resend = in[2];
+    l->poll_len = in[3];
+    memcpy(l->poll, in + 4, 4);
+    return true;
+}
+
+const char *srp_nrf_link_check(const srp_nrf_link_t *l)
+{
+    if (l->idle_ms > 1000) {
+        return "idle gap must be 0 to 1000 ms";
+    }
+    if (l->resend > 15) {
+        return "resend must be 0 to 15";
+    }
+    if (l->poll_len < 1 || l->poll_len > 4) {
+        return "poll packet must be 1 to 4 bytes";
+    }
+    return NULL;
+}
+
+size_t srp_nrf_link_ev_put(uint8_t *out, size_t cap, const srp_nrf_link_ev_t *ev)
+{
+    if (cap < SRP_NRF_LINK_EV_HDR) {
+        return 0;
+    }
+    srp_put32(out, ev->t_ms);
+    srp_put16(out + 4, ev->sent);
+    srp_put16(out + 6, ev->acked);
+    srp_put16(out + 8, ev->retries);
+    srp_put16(out + 10, ev->lost);
+    out[12] = ev->queue_free;
+    out[13] = ev->n;
+    out[14] = ev->flags;
+    out[15] = 0;
+    return SRP_NRF_LINK_EV_HDR;
+}
+
+bool srp_nrf_link_ev_get(const uint8_t *in, size_t len, srp_nrf_link_ev_t *ev)
+{
+    if (len < SRP_NRF_LINK_EV_HDR) {
+        return false;
+    }
+    ev->t_ms = srp_get32(in);
+    ev->sent = srp_get16(in + 4);
+    ev->acked = srp_get16(in + 6);
+    ev->retries = srp_get16(in + 8);
+    ev->lost = srp_get16(in + 10);
+    ev->queue_free = in[12];
+    ev->n = in[13];
+    ev->flags = in[14];
+    ev->recs = in + SRP_NRF_LINK_EV_HDR;
+    ev->recs_len = len - SRP_NRF_LINK_EV_HDR;
+    /* the n records must fill the rest exactly */
+    size_t off = 0;
+    for (uint8_t i = 0; i < ev->n; i++) {
+        if (off + 2 > ev->recs_len) {
+            return false;
+        }
+        uint8_t l = ev->recs[off + 1];
+        if (l < 1 || l > SRP_NRF_PAYLOAD_MAX || off + 2 + l > ev->recs_len) {
+            return false;
+        }
+        off += 2u + l;
+    }
+    return off == ev->recs_len;
+}
+
+bool srp_nrf_link_rec_put(uint8_t *out, size_t cap, size_t *off, const srp_nrf_link_rec_t *r)
+{
+    if (r->len < 1 || r->len > SRP_NRF_PAYLOAD_MAX || *off + 2u + r->len > cap) {
+        return false;
+    }
+    out[*off] = r->flags;
+    out[*off + 1] = r->len;
+    memcpy(out + *off + 2, r->data, r->len);
+    *off += 2u + r->len;
+    return true;
+}
+
+bool srp_nrf_link_rec_next(const srp_nrf_link_ev_t *ev, size_t *off, srp_nrf_link_rec_t *r)
+{
+    if (*off + 2 > ev->recs_len) {
+        return false;
+    }
+    uint8_t l = ev->recs[*off + 1];
+    if (l < 1 || l > SRP_NRF_PAYLOAD_MAX || *off + 2u + l > ev->recs_len) {
+        return false;
+    }
+    r->flags = ev->recs[*off];
+    r->len = l;
+    r->data = ev->recs + *off + 2;
+    *off += 2u + l;
+    return true;
 }
 
 /* ---------- transmit rules ---------- */
