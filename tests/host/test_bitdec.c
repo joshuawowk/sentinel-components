@@ -476,13 +476,17 @@ static void test_presync_inverted(void)
     CHECK(m[0].address == 1000000);
     CHECK(strcmp(m[0].numeric, "12345") == 0);
     CHECK(m[0].inverted == true);
+    CHECK(m[0].errors == 0);
 
-    /* Without the flag the inverted capture does not recover the true page. */
+    /* Without the flag the inverted capture still decodes cleanly (errors==0) - that is the trap -
+     * but to a different, wrong address, so the true page is not recovered. */
     bitdec_pocsag_init(&ctx);
     bitdec_pocsag_msg_t w[4];
     size_t gw = bitdec_pocsag_feed(&ctx, buf, n * 8, BITDEC_PRESYNC, 0, 0, NULL, w, 4);
     gw += bitdec_pocsag_flush(&ctx, w + gw, 4 - gw);
-    for (size_t i = 0; i < gw; i++) CHECK(w[i].address != 1000000);
+    CHECK(gw == 1);
+    CHECK(w[0].errors == 0);
+    CHECK(w[0].address != 1000000);
 }
 
 /* truncated reflects the message exceeding the buffer, not an artificial per-reading cap: a long

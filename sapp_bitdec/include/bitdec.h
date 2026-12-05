@@ -124,8 +124,9 @@ void bitdec_pocsag_init(bitdec_pocsag_ctx_t *ctx);
  *   a page still open.
  *
  * Returns the number of pages written to out (at most max; the rest of the chunk is dropped once
- * out is full). opts may be NULL (try_inverted on, inverted off). In BITDEC_PRESYNC only
- * opts->inverted is read (try_inverted does not apply - there is no sync word to search for).
+ * out is full - and in BITDEC_PRESYNC a page still in progress when out fills is dropped too, not
+ * carried to the next call). opts may be NULL (try_inverted on, inverted off). In BITDEC_PRESYNC
+ * only opts->inverted is read (try_inverted does not apply - there is no sync word to search for).
  */
 size_t bitdec_pocsag_feed(bitdec_pocsag_ctx_t *ctx, const uint8_t *data, size_t nbits,
                           bitdec_in_mode_t mode, int16_t rssi_x2, uint32_t t_ms,

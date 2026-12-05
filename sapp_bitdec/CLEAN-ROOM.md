@@ -22,22 +22,23 @@ which the ITU publishes as a **free** download (edition page
 <https://www.itu.int/rec/R-REC-M.584-2-199711-I/en>, PDF
 <https://www.itu.int/dms_pubrec/itu-r/rec/m/R-REC-M.584-2-199711-I!!PDF-E.pdf>). It was fetched and
 read (via `pdftotext`, and the character-set table also opened as the PDF image of page 5) on
-2026-12-05, after the decoder had been written, to check it. POCSAG (Radiopaging Code No. 1) is
-Annex 1 of that Recommendation, labelled "ANNEX I" in the document. These clause numbers are its
-POCSAG annex and were read, not guessed:
+2026-12-05, after the decoder had been written, to check it. POCSAG is Annex 1 of that
+Recommendation - headed "ANNEX I" and titled "Radio-paging code No. 1"; its section 1 adds "This
+code is sometimes referred to as POCSAG". These clause numbers are that annex's and were read, not
+guessed:
 
 - **§1.4 "Codeword Generation (31: 21 BCH + Parity)"**: 21 information bits (polynomial terms x^30
   down to x^10) divided, modulo-2, by the generating polynomial `x^10 + x^9 + x^8 + x^6 + x^5 + x^3 +
   1`; the 10 check bits are the remainder's x^9..x^0 terms; a 32nd bit is added for even parity over
   the whole codeword.
 - **§1.2 "Batch structure"**: a synchronisation codeword then 8 frames of 2 codewords; a pager is
-  allocated to one of the 8 frames by the 3 LSBs of its 21-bit identity. §1.2 also states the last
-  codeword in any transmission should be an idle codeword.
+  allocated to one of the 8 frames by the 3 LSBs of its 21-bit identity (000 = frame 0, 111 = frame
+  7). §1.2 also states "message termination is indicated by the next address codeword or idle
+  codeword" and that the last codeword in any transmission should be an idle codeword.
 - **§1.3.2 / §1.3.3 / §1.3.4 (address / message / idle codewords)**: an address codeword's flag
   (bit 1) is always 0 and a message codeword's is 1; an address carries 18 identity bits (bits 2-19)
   and 2 function bits (bits 20-21) that "select the required address from the four assigned to the
-  pager"; a message codeword carries 20 message bits (bits 2-21); §1.3.3 says a message continues
-  until the next address or idle codeword.
+  pager"; a message codeword carries 20 message bits (bits 2-21).
 - **§2.1 "Numeric-only" / §2.2 "Alpha-numeric or general data" formats**: the address that
   introduces a numeric message has its **function bits set to 00**, an alphanumeric message **11**;
   numeric is 4-bit groups (Table 3) and alphanumeric is International Alphabet No. 5 (ISO 646, 7 bits
@@ -83,15 +84,16 @@ format, not code. The facts used:
 ## Assumptions and choices (the places to check against a real capture)
 
 - **Numeric overflow characters (values 10-15).** Digits 0-9 are certain. The six overflow values
-  are rendered `*  U  (space)  -  ]  [` (indices 10..15). The primary M.584-2 numeric table (Annex
-  1, section 2.1) **confirms** 0xA = "Spare", 0xB = "U (urgency indicator)", 0xC = "Space", 0xD =
-  "Hyphen". Its glyphs for 0xE and 0xF did **not** survive the PDF text extraction (they came out as
-  placeholder marks), so the bracket direction is still unconfirmed from the primary text: the
-  specification copy at The Fringe renders them `]` and `[` (used here), while the Wikipedia POCSAG
-  article renders them `)` and `(`. 0xA is rendered `*` here (a common display convention; the
-  standard only labels it "Spare"). The spare glyph and the bracket direction should still be
-  confirmed by eye against the M.584-2 PDF or a real capture. `tests/host/test_bitdec.c` only checks
-  that encode and decode agree, not that this mapping is the one on the air.
+  are rendered `*  U  (space)  -  ]  [` (indices 10..15). The primary M.584-2 numeric table (§2.1,
+  Table 3) **confirms** 0xA = "Spare", 0xB = "U (urgency indicator)", 0xC = "Space", 0xD = "Hyphen";
+  its §2.1 prose also states the format carries "spaces, hyphens, opening and closing brackets, an
+  urgency symbol U and one other symbol", so 0xE and 0xF **are** brackets (one opening, one closing).
+  The actual glyphs at 0xE/0xF were inspected on the page-5 image of the PDF but render as
+  substituted bracket marks I could not resolve to a definite style or direction; the specification
+  copy at The Fringe renders them `]` and `[` (used here, with 0xA shown as `*`), while the Wikipedia
+  POCSAG article renders them `)` and `(`. Which bracket style/direction is on the air should be
+  confirmed against a real capture. `tests/host/test_bitdec.c` only checks that encode and decode
+  agree, not that this mapping is the one on the air.
 - **Numeric vs. alphanumeric.** M.584-2 assigns the two standard formats to the address function
   bits: numeric uses function 00 (§2.1), alphanumeric 11 (§2.2); functions 01 and 10 carry no
   standard format, and nothing in the message bits themselves marks the format. Because operators

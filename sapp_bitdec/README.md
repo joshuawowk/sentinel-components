@@ -40,13 +40,18 @@ POCSAG is 512/1200/2400 bps 2-FSK, NRZ. Configure the CC1101 packet job (`SRP_T_
 `srp_cc_cfg_t`) for 2-FSK at the chosen rate. The decoder keeps its state in a **caller-owned
 context** (`bitdec_pocsag_ctx_t`, no heap). The two capture shapes feed it differently:
 
-- **Hardware sync** on one half of the frame-synchronisation codeword `0x7CD215D8`, e.g. `0x15D8`,
-  with a fixed length of one batch (16 x 32 bits = 64 bytes). The chip consumes the sync word, so
-  each packet arrives byte-aligned at its first codeword with no sync word in the bytes. Feed each
-  packet with `bitdec_pocsag_feed(..., BITDEC_PRESYNC, ...)`; a message that spans the one-batch
-  packets **carries in the context** from one packet to the next. Call `bitdec_pocsag_flush()` at
-  the end of the stream to emit a page still open. Flush between captures that are **not** known to
-  be consecutive, so a dropped batch is not spliced silently onto the next packet's codewords.
+- **Hardware sync** on the **low** half of the frame-synchronisation codeword `0x7CD215D8` -
+  sync word `0x15D8` for normal polarity, or its complement `0xEA27` for inverted polarity. Use the
+  low half, not the high half: syncing on `0x7CD2` would leave `0x15D8` sitting at the start of the
+  data where the first codeword must begin. Fixed length of one batch (16 x 32 bits = 64 bytes). The
+  chip consumes the sync word, so each packet arrives byte-aligned at its first codeword with no sync
+  word in the bytes. Feed each packet with `bitdec_pocsag_feed(..., BITDEC_PRESYNC, ...)`; set
+  `opts->inverted` when the chip matched `0xEA27` (the complement of a valid codeword is itself a
+  valid codeword, so without this an inverted capture decodes to a clean-looking but wrong page). A
+  message that spans the one-batch packets **carries in the context** from one packet to the next.
+  Call `bitdec_pocsag_flush()` at the end of the stream to emit a page still open. Flush between
+  captures that are **not** known to be consecutive, so a dropped batch is not spliced silently onto
+  the next packet's codewords.
 - **Carrier sense** (`SRP_CC_SYNC_CS`, no sync word) with a fixed length. The bytes are not
   bit-aligned; use `BITDEC_SCAN` (the one-shot `bitdec_pocsag()` above does this), which does a
   bit-level search for the sync codeword (both FSK polarities when `try_inverted`), reads each
@@ -71,6 +76,13 @@ flags a page that ended because the input ran out rather than on an idle/address
   format and 11 (`function == 3`) to alphanumeric; functions 1 and 2 carry no standard format and
   operators may deviate. Both readings are therefore always produced; `function == 3` is exposed as
   `alpha_is_hint`, not a hard switch.
+- **FSK polarity is handled but the tone convention is unverified.** M.584-2's POCSAG annex does
+  not define which 2-FSK shift is a binary 0, so whether the CC1101's bit mapping matches on-air
+  POCSAG is an open bench question - it is possible every real capture comes in inverted. The code
+  does not depend on the answer: `BITDEC_SCAN` searches both the sync codeword and its bit-inverse
+  (`try_inverted`, default on) and reports `inverted`; `BITDEC_PRESYNC` takes the polarity from
+  `opts->inverted` (sync on `0x15D8` normal, `0xEA27` inverted). The convention should be pinned on
+  the bench once a real receiver exists.
 - **Where the protocol details came from** and what was assumed: [`CLEAN-ROOM.md`](CLEAN-ROOM.md).
 
 ## Also here
