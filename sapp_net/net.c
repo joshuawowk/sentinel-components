@@ -1,7 +1,10 @@
+#include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_event.h"
 #include "esp_hosted.h"
@@ -17,6 +20,7 @@
 #include "sapp_net.h"
 #include "sapp_net_eth.h"
 #include "sapp_settings.h"
+#include "net_pick.h"
 #include "net_priv.h"
 
 static const char *TAG = "net";
@@ -24,10 +28,14 @@ static const char *TAG = "net";
 #define BIT_STARTED     BIT0
 #define BIT_GOT_IP      BIT1
 #define BIT_FAILED      BIT2
+#define BIT_PICK_UP     BIT3    /* two radios: one of them carries the network */
+#define BIT_PICK_FAIL   BIT4    /* two radios: nothing will bring the network (np_hopeless) */
 
 static EventGroupHandle_t s_ev;
-static volatile net_state_t s_state = NET_OFF;
+static volatile net_state_t s_state = NET_OFF;     /* the ESP32-C6's */
 static char s_ssid[33];
+/* The network's password while it is wanted, for joins the radio choice makes later. */
+static char s_pass[65];
 static char s_ip[16];
 static char s_c6[24];
 static volatile bool s_c6_known;
@@ -44,9 +52,59 @@ static net_mode_t s_mode;
 static volatile bool s_parked;  /* Wi-Fi left its network because Ethernet is up */
 static volatile bool s_park_rejoin;     /* ... and joins again when Ethernet goes away */
 
-net_state_t net_state(void) { return s_state; }
+/*
+ * Two Wi-Fi radios (sapp_net.h): an extra interface registered with join() and leave() is a
+ * second radio for the saved network, and net_pick.c decides which radio carries it. s_wx is its
+ * id (-1: none, everything as before). s_np is touched on the event task only; other tasks read
+ * the s_np_* snapshot that np_do() refreshes.
+ */
+static volatile int s_wx = -1;
+static volatile int s_wx_pending = -1;  /* registered, the event task has not taken it yet */
+static np_t s_np;
+static volatile int s_np_active;        /* np_radio_t */
+static volatile bool s_np_want, s_np_hopeless, s_np_x_on;
+static volatile bool s_c6_settled;      /* the C6's bring-up finished, well or not */
+static volatile bool s_c6_blocked;      /* test hook: the radio choice treats the C6 as down */
+static esp_timer_handle_t s_np_timer;
+static SemaphoreHandle_t s_pref_lock;   /* the per-network radio settings */
+
+static bool np_on(void) { return s_wx >= 0; }
+static void np_register(void);
+
+bool net_c6_connected(void) { return s_state == NET_CONNECTED && s_ip[0]; }
+
+net_state_t net_state(void)
+{
+    if (!np_on()) {
+        return s_state;
+    }
+    if (s_np_active != NP_NONE) {
+        return NET_CONNECTED;
+    }
+    if (s_np_want) {
+        return s_np_hopeless ? NET_FAILED : NET_CONNECTING;
+    }
+    return s_state == NET_OFF && !s_dead ? NET_OFF : NET_IDLE;
+}
+
 const char *net_ssid(void) { return s_ssid; }
-void net_wifi_ip(char out[16]) { strlcpy(out, s_ip, 16); }
+
+net_radio_t net_wifi_radio(void)
+{
+    if (!np_on()) {
+        return net_c6_connected() ? NET_RADIO_C6 : NET_RADIO_NONE;
+    }
+    return s_np_active == NP_C6 ? NET_RADIO_C6 : s_np_active == NP_X ? NET_RADIO_EXTRA : NET_RADIO_NONE;
+}
+
+void net_wifi_ip(char out[16])
+{
+    if (net_wifi_radio() == NET_RADIO_EXTRA) {
+        net_extra_addr(s_wx, out);
+    } else {
+        strlcpy(out, s_ip, 16);
+    }
+}
 const char *net_mode(void) { return s_mode == MODE_WIFI ? "wifi" : s_mode == MODE_ETH ? "eth" : "auto"; }
 bool net_wifi_parked(void) { return s_parked; }
 bool net_configured(void) { return s_mode == MODE_ETH || net_has_saved(); }
@@ -56,6 +114,12 @@ bool net_configured(void) { return s_mode == MODE_ETH || net_has_saved(); }
 #define PRIO_ETH  150
 #define PRIO_WIFI 100
 
+/* The second Wi-Fi radio carries Wi-Fi: it is up while the C6 has no network. */
+static bool wx_carries(void)
+{
+    return np_on() && !net_c6_connected() && net_extra_live(s_wx, NULL);
+}
+
 net_if_t net_active(void)
 {
     net_if_t a = NET_IF_NONE;
@@ -63,11 +127,15 @@ net_if_t net_active(void)
     if (s_mode != MODE_WIFI && net_eth_state() == NET_ETH_UP) {
         a = NET_IF_ETH;
         prio = PRIO_ETH;
-    } else if (s_state == NET_CONNECTED && s_ip[0]) {
+    } else if (net_c6_connected()) {
         a = NET_IF_WIFI;
         prio = PRIO_WIFI;
+    } else if (wx_carries()) {
+        a = NET_IF_WIFI;
+        prio = esp_netif_get_route_prio(net_extra_netif(s_wx));
     }
-    return net_extra_best(prio, NULL) >= 0 ? NET_IF_EXTRA : a;
+    /* Other extra interfaces rank by route priority; the second Wi-Fi radio is Wi-Fi. */
+    return net_extra_best(prio, s_wx, NULL) >= 0 ? NET_IF_EXTRA : a;
 }
 
 esp_netif_t *net_active_netif(void)
@@ -76,7 +144,7 @@ esp_netif_t *net_active_netif(void)
     case NET_IF_ETH:
         return esp_netif_get_handle_from_ifkey("ETH_USB");
     case NET_IF_WIFI:
-        return esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+        return net_c6_connected() ? esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") : net_extra_netif(s_wx);
     case NET_IF_EXTRA:
         return net_extra_netif(net_active_extra());
     default:
@@ -91,10 +159,17 @@ void net_ip(char out[16])
         net_eth_ip(out);
     } else if (a == NET_IF_EXTRA) {
         out[0] = 0;
-        net_extra_best(-1, out);
+        net_extra_best(-1, s_wx, out);
+    } else if (a == NET_IF_WIFI) {
+        net_wifi_ip(out);
     } else {
-        strlcpy(out, a == NET_IF_WIFI ? s_ip : "", 16);
+        out[0] = 0;
     }
+}
+
+int net_active_extra(void)
+{
+    return net_active() == NET_IF_EXTRA ? net_extra_best(-1, s_wx, NULL) : -1;
 }
 void net_c6_version(char *out, size_t len) { strlcpy(out, s_c6, len); }
 
@@ -122,6 +197,10 @@ void net_c6_expected(char *out, size_t len)
 
 int net_rssi(void)
 {
+    if (net_wifi_radio() == NET_RADIO_EXTRA) {
+        net_wifi_link_t l;
+        return net_wifi_link(&l) ? l.rssi : 0;
+    }
     wifi_ap_record_t ap;
     return s_state == NET_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
 }
@@ -132,6 +211,9 @@ static void on_time_synced(struct timeval *tv)
 }
 
 static void sntp_once(void);
+static void np_do(unsigned actions);
+static void np_c6_changed(void);
+static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 
 static void on_link_failure(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -144,6 +226,7 @@ static void on_link_failure(void *arg, esp_event_base_t base, int32_t id, void *
     s_ip[0] = 0;
     s_dead = true;
     s_state = NET_OFF;
+    np_c6_changed();            /* a second radio takes over, if there is one */
 }
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -158,6 +241,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         const wifi_event_sta_disconnected_t *d = data;
         ESP_LOGI(TAG, "disconnected, reason %d", d ? d->reason : -1);
         bool ours = s_self_leave;
+        bool had_ip = s_ip[0] != 0;
         s_self_leave = false;
         s_ip[0] = 0;
         if (ours && s_want && d && d->reason == WIFI_REASON_ASSOC_LEAVE) {
@@ -176,6 +260,20 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             s_state = s_want ? NET_FAILED : NET_IDLE;
             xEventGroupSetBits(s_ev, BIT_FAILED);
         }
+        if (np_on() && s_want) {
+            /* The C6 keeps its retries; the radio choice hears that it lost the network, and
+             * that it found none (a 5 GHz-only network) or gave up. */
+            uint8_t r = d ? d->reason : 0;
+            bool missing = r == WIFI_REASON_NO_AP_FOUND || r == WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY ||
+                           r == WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD ||
+                           r == WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD;
+            if (had_ip) {
+                np_do(np_c6_up(&s_np, now_ms(), false));
+            }
+            if (missing || s_state == NET_FAILED) {
+                np_do(np_c6_lost(&s_np, now_ms(), s_state == NET_FAILED));
+            }
+        }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = data;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
@@ -188,6 +286,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         esp_wifi_set_ps(cfg_get_int("wifi_ps", 0) ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
         xEventGroupSetBits(s_ev, BIT_GOT_IP);
         sntp_once();
+        if (np_on() && s_want) {
+            np_do(np_c6_up(&s_np, now_ms(), true));
+        }
     }
 }
 
@@ -205,7 +306,19 @@ static void sntp_once(void)
 /* ------------------------------------------------------------ Ethernet beside Wi-Fi */
 
 ESP_EVENT_DEFINE_BASE(SN_NET_EVENT);
-enum { SN_NET_RETRY = 1, SN_NET_ETH, SN_NET_EXTRA };
+enum {
+    SN_NET_RETRY = 1,
+    SN_NET_ETH,
+    SN_NET_EXTRA,
+    SN_NET_C6_READY,    /* the C6's bring-up finished: join the saved network */
+    SN_NET_PICK_ADOPT,  /* a second Wi-Fi radio was registered */
+    SN_NET_PICK_TICK,
+    SN_NET_PICK_CONNECT,    /* net_connect(): this network now (pick_target_t) */
+    SN_NET_PICK_RESTORE,    /* net_connect() failed: back to the saved network */
+    SN_NET_PICK_STOP,       /* net_forget() */
+    SN_NET_PICK_CONFIG,     /* the target network's radio setting changed */
+    SN_NET_PICK_RESUME,     /* a scan interrupted the C6's attempt */
+};
 
 typedef struct {
     int id;
@@ -234,6 +347,9 @@ static void on_extra(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (s_mdns_started) {
         net_extra_mdns(e->id, e->up);
     }
+    if (np_on() && e->id == s_wx) {
+        np_do(np_x_up(&s_np, now_ms(), e->up));
+    }
 }
 
 bool net_post_eth(bool up)
@@ -244,6 +360,7 @@ bool net_post_eth(bool up)
 }
 
 static void rejoin_saved(void);
+static void np_on_eth(bool up);
 
 /* On the event task. net = auto: Wi-Fi leaves its network while Ethernet has an address and
  * comes back when Ethernet loses its link or adapter. */
@@ -253,6 +370,10 @@ static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
     (void)base;
     (void)id;
     bool up = *(const bool *)data;
+    if (np_on()) {
+        np_on_eth(up);
+        return;
+    }
     if (up) {
         sntp_once();
         if (s_mode == MODE_AUTO && !s_parked) {
@@ -281,6 +402,10 @@ static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
 }
 
 static esp_err_t join(const char *ssid, const char *pass);
+static void c6_settled(void);
+static void auto_join(void);
+static void on_c6_ready(void *arg, esp_event_base_t base, int32_t id, void *data);
+static void np_begin(bool fresh);
 
 static char s_host[32];
 
@@ -370,7 +495,12 @@ static esp_err_t join(const char *ssid, const char *pass)
     strlcpy((char *)wc.sta.password, pass ? pass : "", sizeof(wc.sta.password));
     wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
-    strlcpy(s_ssid, ssid, sizeof(s_ssid));
+    if (ssid != s_ssid) {
+        strlcpy(s_ssid, ssid, sizeof(s_ssid));
+    }
+    if (pass != s_pass) {
+        strlcpy(s_pass, pass ? pass : "", sizeof(s_pass));   /* for a second radio (np_do) */
+    }
     ESP_LOGI(TAG, "joining \"%s\" (password of %d characters)", ssid, pass ? (int)strlen(pass) : 0);
     /* Only an existing association (or attempt) answers a disconnect with an event. */
     bool leaving = s_state == NET_CONNECTED || s_state == NET_CONNECTING;
@@ -404,6 +534,7 @@ static void bringup_task(void *arg)
         ESP_LOGE(TAG, "co-processor link failed (%d)", rc);
         s_dead = true;
         net_mdns_start();       /* still wanted for Ethernet */
+        c6_settled();           /* and a second Wi-Fi radio may still join */
         vTaskDelete(NULL);
     }
     esp_hosted_coprocessor_fwver_t fw = {0};
@@ -438,6 +569,7 @@ static void bringup_task(void *arg)
     esp_err_t e = esp_wifi_init(&cfg);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "wifi init: %s", esp_err_to_name(e));
+        c6_settled();
         vTaskDelete(NULL);
     }
     esp_wifi_set_storage(WIFI_STORAGE_RAM);     /* credentials live in the app's settings */
@@ -459,6 +591,7 @@ static void bringup_task(void *arg)
     e = esp_wifi_start();
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "wifi start: %s", esp_err_to_name(e));
+        c6_settled();
         vTaskDelete(NULL);
     }
     /* Modem power save holds received packets until the next beacon: tens to hundreds of
@@ -482,24 +615,69 @@ static void bringup_task(void *arg)
     /* Here, not in the IP event handler: that runs on the small event-loop task. mDNS
      * follows the interface's IP events itself. */
     net_mdns_start();
+    c6_settled();               /* the saved network is joined on the event task */
+    vTaskDelete(NULL);
+}
 
-    char ssid[33], pass[65];
-    if (cfg_get_int("wifi_auto", 1) && cfg_get_str("wifi_ssid", ssid, sizeof(ssid)) && ssid[0]) {
-        strlcpy(s_ssid, ssid, sizeof(s_ssid));
-        if (s_parked) {
-            ESP_LOGI(TAG, "Ethernet is up: not joining \"%s\" for now", ssid);
-            s_park_rejoin = true;       /* it would have joined: do so when Ethernet goes */
+/* The bring-up is over; on_c6_ready() joins the saved network. On the event task, so that it
+ * runs in line with Ethernet coming and going and with a second radio being registered. */
+static void c6_settled(void)
+{
+    s_c6_settled = true;
+    if (esp_event_post(SN_NET_EVENT, SN_NET_C6_READY, NULL, 0, pdMS_TO_TICKS(1000)) != ESP_OK) {
+        if (np_on()) {
+            ESP_LOGE(TAG, "event queue full: the saved network waits for the radio choice's next tick");
         } else {
-            saved_pass(pass, sizeof(pass));
-            join(ssid, pass);
+            auto_join();    /* one radio: join from here, as before the event */
         }
     }
-    vTaskDelete(NULL);
+}
+
+/* Join the saved network, if there is one and joining it at start is on (wifi_auto). */
+static void auto_join(void)
+{
+    char ssid[33];
+    if (!np_on() && (s_dead || s_state == NET_OFF)) {
+        return;     /* one radio and its bring-up failed: nothing joins, as before */
+    }
+    if (!cfg_get_int("wifi_auto", 1) || !cfg_get_str("wifi_ssid", ssid, sizeof(ssid)) || !ssid[0]) {
+        return;
+    }
+    strlcpy(s_ssid, ssid, sizeof(s_ssid));
+    saved_pass(s_pass, sizeof(s_pass));
+    if (s_parked) {
+        ESP_LOGI(TAG, "Ethernet is up: not joining \"%s\" for now", ssid);
+        s_park_rejoin = true;       /* it would have joined: do so when Ethernet goes */
+    } else if (np_on()) {
+        np_begin(false);
+    } else if (!s_dead && s_state != NET_OFF) {
+        join(s_ssid, s_pass);
+    }
+}
+
+static void on_c6_ready(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    (void)data;
+    if (np_on() && s_np.want) {
+        np_c6_changed();        /* started already (a radio registered first): the C6 may join now */
+    } else {
+        auto_join();
+    }
 }
 
 void net_stop_for_launch(void)
 {
-    /* Leave the network the polite way, so the access point does not keep a stale client. */
+    /* Leave the network the polite way, so the access point does not keep a stale client. The
+     * second radio is a separate chip that would stay on the network: tell it too, and give it a
+     * moment (its leave is sent from its own task). */
+    const net_extra_t *x = np_on() ? net_extra_get(s_wx) : NULL;
+    if (x && s_np_x_on) {
+        x->leave(x->ctx);
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
     if (s_state != NET_OFF && !s_dead) {
         s_want = false;
         esp_wifi_disconnect();
@@ -566,6 +744,8 @@ void net_start(void)
     esp_event_loop_create_default();
     esp_event_handler_instance_register(SN_NET_EVENT, SN_NET_ETH, on_eth, NULL, NULL);
     esp_event_handler_instance_register(SN_NET_EVENT, SN_NET_EXTRA, on_extra, NULL, NULL);
+    esp_event_handler_instance_register(SN_NET_EVENT, SN_NET_C6_READY, on_c6_ready, NULL, NULL);
+    np_register();
     if (s_mode == MODE_ETH) {
         ESP_LOGI(TAG, "net is eth: the ESP32-C6 stays off");
         net_mdns_start();
@@ -590,13 +770,23 @@ void net_forget(void)
         cfg_erase("wifi_ssid");
     }
     cfg_erase("wifi_pass");
+    if (np_on()) {
+        /* Both radios leave, on the event task with the rest of the radio choice. */
+        if (esp_event_post(SN_NET_EVENT, SN_NET_PICK_STOP, NULL, 0, pdMS_TO_TICKS(1000)) != ESP_OK) {
+            ESP_LOGE(TAG, "event queue full: Wi-Fi stays on \"%s\" until the restart", s_ssid);
+        }
+        return;
+    }
     s_want = false;
     s_ssid[0] = 0;
+    memset(s_pass, 0, sizeof(s_pass));
     if (s_state != NET_OFF) {
         esp_wifi_disconnect();
         s_state = NET_IDLE;
     }
 }
+
+static esp_err_t np_connect(const char *ssid, const char *pass, int timeout_ms);
 
 esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms)
 {
@@ -604,6 +794,9 @@ esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms)
      * refuse a "wifi connect" that arrives early. */
     for (int i = 0; i < 100 && s_state == NET_OFF && !s_dead && s_mode != MODE_ETH && s_ev; i++) {
         vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (np_on()) {
+        return np_connect(ssid, pass, timeout_ms);
     }
     if (s_state == NET_OFF || s_dead) {
         return ESP_ERR_INVALID_STATE;
@@ -633,6 +826,17 @@ esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms)
     return ESP_ERR_TIMEOUT;
 }
 
+/* After a scan that stopped the C6's attempt: start it again. With a second radio, only if the
+ * radio choice still wants the C6 (on the event task); without, rejoin the saved network. */
+static void c6_resume(void)
+{
+    if (!np_on()) {
+        rejoin_saved();
+    } else if (esp_event_post(SN_NET_EVENT, SN_NET_PICK_RESUME, NULL, 0, pdMS_TO_TICKS(1000)) != ESP_OK) {
+        ESP_LOGW(TAG, "event queue full: the C6 waits for its next retry");
+    }
+}
+
 int net_scan(net_ap_t *out, int max)
 {
     if (s_state == NET_OFF) {
@@ -654,7 +858,7 @@ int net_scan(net_ap_t *out, int max)
     wifi_ap_record_t *recs = e == ESP_OK ? calloc(n, sizeof(*recs)) : NULL;
     if (!recs) {
         if (interrupted) {
-            rejoin_saved();
+            c6_resume();
         }
         return -1;
     }
@@ -686,7 +890,572 @@ int net_scan(net_ap_t *out, int max)
     }
     free(recs);
     if (interrupted) {
-        rejoin_saved();
+        c6_resume();
     }
     return count;
+}
+
+/* ------------------------------------------------------------ two Wi-Fi radios (net_pick.h) */
+
+#define BIT_PICK_STARTED BIT5   /* np_connect(): the event task took the new network */
+
+typedef struct {
+    char ssid[33];
+    char pass[65];
+} pick_target_t;
+
+static uint32_t fnv1a(const char *s)
+{
+    uint32_t h = 2166136261u;
+    while (*s) {
+        h ^= (uint8_t)*s++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+/* The per-network radio setting: key "wr_" + the SSID's FNV-1a hash in hex (setting keys are at
+ * most 15 characters), value "<pick> <learned>": pick "auto", "c6" or the second radio's key;
+ * learned "-", "c6" or that key. No setting: auto, nothing learned. */
+static void pref_key(const char *ssid, char key[12])
+{
+    snprintf(key, 12, "wr_%08lx", (unsigned long)fnv1a(ssid));
+}
+
+static const char *x_key(void)
+{
+    const net_extra_t *x = net_extra_get(s_wx);
+    return x && x->key && x->key[0] ? x->key : "x";
+}
+
+static np_radio_t radio_named(const char *w)
+{
+    return !strcmp(w, "c6") ? NP_C6 : np_on() && !strcmp(w, x_key()) ? NP_X : NP_NONE;
+}
+
+static const char *radio_word(np_radio_t r)
+{
+    return r == NP_C6 ? "c6" : r == NP_X ? x_key() : "-";
+}
+
+/* The setting's two words as stored, so that one of them is rewritten without losing the other,
+ * even a radio key this app does not know (the C5 pinned, and this boot without it). Defaults
+ * "auto" and "-". Writers hold s_pref_lock around the read and the write. */
+static void prefs_raw(const char *ssid, char pw[16], char lw[16])
+{
+    char key[12], v[40] = "";
+    strlcpy(pw, "auto", 16);
+    strlcpy(lw, "-", 16);
+    if (!ssid || !ssid[0]) {
+        return;
+    }
+    pref_key(ssid, key);
+    if (!cfg_get_str(key, v, sizeof(v)) || !v[0]) {
+        return;
+    }
+    char *sp = strchr(v, ' ');
+    if (sp) {
+        *sp = 0;
+        if (sp[1]) {
+            strlcpy(lw, sp + 1, 16);
+        }
+    }
+    strlcpy(pw, v, 16);
+}
+
+static void prefs_write(const char *ssid, const char *pw, const char *lw)
+{
+    char key[12], v[40];
+    pref_key(ssid, key);
+    if (!strcmp(pw, "auto") && !strcmp(lw, "-")) {
+        cfg_erase(key);
+        return;
+    }
+    snprintf(v, sizeof(v), "%s %s", pw, lw);
+    cfg_set_str(key, v);
+}
+
+static void prefs_get(const char *ssid, np_pick_t *pick, np_radio_t *learned)
+{
+    char pw[16], lw[16];
+    prefs_raw(ssid, pw, lw);
+    *learned = radio_named(lw);
+    np_radio_t r = radio_named(pw);
+    *pick = r == NP_C6 ? NP_PIN_C6 : r == NP_X ? NP_PIN_X : NP_AUTO;
+}
+
+/* Learned radios are written from a short-lived task, not the event task: an NVS write is too
+ * long and too deep for it. The last one asked for wins. */
+static portMUX_TYPE s_learn_mux = portMUX_INITIALIZER_UNLOCKED;
+static struct {
+    char ssid[33];
+    char word[16];
+    bool pending, running;
+} s_learn;
+
+static void learn_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        char ssid[33], word[16], pw[16], lw[16];
+        taskENTER_CRITICAL(&s_learn_mux);
+        if (!s_learn.pending) {
+            s_learn.running = false;
+            taskEXIT_CRITICAL(&s_learn_mux);
+            break;
+        }
+        memcpy(ssid, s_learn.ssid, sizeof(ssid));
+        memcpy(word, s_learn.word, sizeof(word));
+        s_learn.pending = false;
+        taskEXIT_CRITICAL(&s_learn_mux);
+        if (xSemaphoreTake(s_pref_lock, pdMS_TO_TICKS(1000)) == pdTRUE) {
+            prefs_raw(ssid, pw, lw);
+            if (strcmp(lw, word)) {
+                prefs_write(ssid, pw, word);
+            }
+            xSemaphoreGive(s_pref_lock);
+        }
+    }
+    vTaskDelete(NULL);
+}
+
+static void prefs_learn(const char *ssid, np_radio_t learned)
+{
+    if (!ssid[0]) {
+        return;
+    }
+    const char *word = radio_word(learned);     /* outside: it may take net_extra's lock */
+    taskENTER_CRITICAL(&s_learn_mux);
+    strlcpy(s_learn.ssid, ssid, sizeof(s_learn.ssid));
+    strlcpy(s_learn.word, word, sizeof(s_learn.word));
+    s_learn.pending = true;
+    bool start = !s_learn.running;
+    s_learn.running = true;
+    taskEXIT_CRITICAL(&s_learn_mux);
+    if (start && xTaskCreate(learn_task, "net-learn", 3072, NULL, 2, NULL) != pdPASS) {
+        taskENTER_CRITICAL(&s_learn_mux);
+        s_learn.running = false;
+        taskEXIT_CRITICAL(&s_learn_mux);
+        ESP_LOGW(TAG, "no memory for a task: \"%s\" keeps the radio it learned before", ssid);
+    }
+}
+
+/* The C6 joins the wanted network; before its bring-up finished, on_c6_ready() catches up. */
+static void c6_join_now(void)
+{
+    if (!s_dead && s_state != NET_OFF && !s_c6_blocked && s_ssid[0]) {
+        join(s_ssid, s_pass);
+    }
+}
+
+/* The C6 leaves, and does not retry. */
+static void c6_leave_now(void)
+{
+    bool leaving = s_state == NET_CONNECTED || s_state == NET_CONNECTING;
+    s_want = false;
+    s_ip[0] = 0;
+    if (s_dead || s_state == NET_OFF) {
+        return;
+    }
+    if (leaving) {
+        /* If the C6 joins again before the disconnect event comes, that event is this leave,
+         * not a failure of the new attempt (on_event). */
+        s_self_leave = true;
+        if (esp_wifi_disconnect() != ESP_OK) {
+            s_self_leave = false;
+        }
+    }
+    s_state = NET_IDLE;
+}
+
+/* np's inputs that follow the radios themselves. */
+static void np_sync(void)
+{
+    s_np.c6_ok = !s_dead && s_state != NET_OFF && !s_c6_blocked;
+    s_np.x_ok = np_on();
+}
+
+static const char *np_name(np_radio_t r)
+{
+    const net_extra_t *x = net_extra_get(s_wx);
+    return r == NP_C6 ? "the ESP32-C6" : r == NP_X && x ? x->name : "no radio";
+}
+
+/* Carry out what np asked for, then publish its state to other tasks. Event task. */
+static void np_do(unsigned a)
+{
+    const net_extra_t *x = net_extra_get(s_wx);
+    if (a & NP_C6_LEAVE) {
+        ESP_LOGI(TAG, "the ESP32-C6 leaves \"%s\"", s_ssid);
+        c6_leave_now();
+    }
+    if ((a & NP_X_LEAVE) && x) {
+        ESP_LOGI(TAG, "%s leaves \"%s\"", x->name, s_ssid);
+        x->leave(x->ctx);
+    }
+    if (a & NP_C6_JOIN) {
+        c6_join_now();
+    }
+    if ((a & NP_X_JOIN) && x) {
+        ESP_LOGI(TAG, "%s joins \"%s\"", x->name, s_ssid);
+        if (!x->join(x->ctx, s_ssid, s_pass)) {
+            ESP_LOGW(TAG, "%s refused to join \"%s\"", x->name, s_ssid);
+        }
+    }
+    if (a & NP_LEARN) {
+        prefs_learn(s_ssid, s_np.learned);
+    }
+    np_radio_t act = np_active(&s_np);
+    if (act != (np_radio_t)s_np_active) {
+        ESP_LOGI(TAG, "Wi-Fi \"%s\": %s carries it", s_ssid, np_name(act));
+    }
+    s_np_active = act;
+    s_np_want = s_np.want;
+    s_np_x_on = s_np.x_on;
+    s_np_hopeless = np_hopeless(&s_np);
+    if (act != NP_NONE) {
+        xEventGroupSetBits(s_ev, BIT_PICK_UP);
+    }
+    if (s_np_hopeless) {
+        xEventGroupSetBits(s_ev, BIT_PICK_FAIL);
+    }
+}
+
+/* Start np on s_ssid / s_pass. fresh: net_connect() of a network, which races both radios unless
+ * one is remembered for it. */
+static void np_begin(bool fresh)
+{
+    np_sync();
+    prefs_get(s_ssid, &s_np.pick, &s_np.learned);
+    np_do(np_start(&s_np, now_ms(), fresh && s_np.learned == NP_NONE));
+}
+
+/* The C6 came up, or its link failed. */
+static void np_c6_changed(void)
+{
+    if (!np_on()) {
+        return;
+    }
+    np_sync();
+    np_do(np_replan(&s_np, now_ms()));
+}
+
+/* Ethernet came (up) or went, with two radios: as on_eth(), for both. */
+static void np_on_eth(bool up)
+{
+    if (up) {
+        sntp_once();
+        if (s_mode == MODE_AUTO && !s_parked) {
+            s_parked = true;
+            s_park_rejoin = s_np.want;
+            if (s_np.want) {
+                ESP_LOGI(TAG, "Ethernet is up: Wi-Fi leaves \"%s\"", s_ssid);
+                np_do(np_stop(&s_np));
+            }
+        }
+    } else if (s_parked) {
+        s_parked = false;
+        if (s_park_rejoin) {
+            ESP_LOGI(TAG, "Ethernet is down: back to Wi-Fi");
+            np_begin(false);
+        }
+        s_park_rejoin = false;
+    }
+}
+
+static void on_np_timer(void *arg)
+{
+    (void)arg;
+    if (s_np_want) {
+        esp_event_post(SN_NET_EVENT, SN_NET_PICK_TICK, NULL, 0, 0);
+    }
+}
+
+static void on_pick(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    switch (id) {
+    case SN_NET_PICK_ADOPT: {
+        int x = *(const int *)data;
+        if (s_wx >= 0 || s_mode == MODE_ETH) {
+            return;     /* one second radio; with net = eth, no Wi-Fi at all */
+        }
+        const esp_timer_create_args_t ta = {.callback = on_np_timer, .name = "net-pick"};
+        if (esp_timer_create(&ta, &s_np_timer) != ESP_OK || esp_timer_start_periodic(s_np_timer, 1000000) != ESP_OK) {
+            ESP_LOGE(TAG, "no timer: the second Wi-Fi radio is not used");
+            return;
+        }
+        s_wx = x;
+        ESP_LOGI(TAG, "second Wi-Fi radio: %s", np_name(NP_X));
+        if (!s_c6_settled) {
+            return;     /* on_c6_ready() joins the saved network with both */
+        }
+        np_sync();
+        if (s_want) {
+            /* The C6 has the network or is joining it: carry on from there. */
+            s_np.c6_on = true;
+            s_np.c6_up = net_c6_connected();
+            np_begin(false);
+            if (s_state == NET_FAILED) {
+                np_do(np_c6_lost(&s_np, now_ms(), s_state == NET_FAILED));
+            }
+        } else if (!s_park_rejoin && (s_dead || s_state == NET_OFF)) {
+            auto_join();    /* the C6 cannot: the second radio joins the saved network */
+        }
+        return;
+    }
+    case SN_NET_PICK_TICK:
+        if (np_on()) {
+            np_c6_changed();
+        }
+        return;
+    case SN_NET_PICK_CONNECT: {
+        const pick_target_t *t = data;
+        if (np_on()) {
+            np_do(np_stop(&s_np));     /* both leave the network they are on */
+        }
+        strlcpy(s_ssid, t->ssid, sizeof(s_ssid));
+        strlcpy(s_pass, t->pass, sizeof(s_pass));
+        xEventGroupClearBits(s_ev, BIT_PICK_UP | BIT_PICK_FAIL);
+        xEventGroupSetBits(s_ev, BIT_PICK_STARTED);
+        if (np_on()) {
+            np_begin(true);
+        }
+        return;
+    }
+    case SN_NET_PICK_RESTORE: {
+        char ssid[33];
+        if (!np_on()) {
+            return;
+        }
+        np_do(np_stop(&s_np));
+        if (cfg_get_str("wifi_ssid", ssid, sizeof(ssid)) && ssid[0]) {
+            strlcpy(s_ssid, ssid, sizeof(s_ssid));
+            saved_pass(s_pass, sizeof(s_pass));
+            np_begin(false);
+        } else {
+            s_ssid[0] = 0;
+            memset(s_pass, 0, sizeof(s_pass));
+        }
+        return;
+    }
+    case SN_NET_PICK_STOP:
+        if (np_on()) {
+            np_do(np_stop(&s_np));
+        }
+        s_ssid[0] = 0;
+        memset(s_pass, 0, sizeof(s_pass));
+        s_park_rejoin = false;
+        return;
+    case SN_NET_PICK_CONFIG:
+        if (np_on() && xSemaphoreTake(s_pref_lock, pdMS_TO_TICKS(1000)) == pdTRUE) {
+            prefs_get(s_ssid, &s_np.pick, &s_np.learned);
+            xSemaphoreGive(s_pref_lock);
+            np_c6_changed();
+        }
+        return;
+    case SN_NET_PICK_RESUME:
+        if (np_on() && s_np.c6_on && !s_want) {
+            c6_join_now();
+        }
+        return;
+    default:
+        return;
+    }
+}
+
+static atomic_bool s_np_ready;  /* net_start() registered on_pick */
+
+static void np_register(void)
+{
+    if (!s_pref_lock) {
+        s_pref_lock = xSemaphoreCreateMutex();
+    }
+    for (int id = SN_NET_PICK_ADOPT; id <= SN_NET_PICK_RESUME; id++) {
+        esp_event_handler_instance_register(SN_NET_EVENT, id, on_pick, NULL, NULL);
+    }
+    atomic_store(&s_np_ready, true);
+    int x = s_wx_pending;
+    if (x >= 0) {
+        esp_event_post(SN_NET_EVENT, SN_NET_PICK_ADOPT, &x, sizeof(x), pdMS_TO_TICKS(1000));
+    }
+}
+
+void net_wifi_radio_added(int id)
+{
+    if (s_wx_pending >= 0) {
+        ESP_LOGW(TAG, "only one second Wi-Fi radio: extra interface %d stays a plain one", id);
+        return;
+    }
+    s_wx_pending = id;
+    if (atomic_load(&s_np_ready)) {
+        esp_event_post(SN_NET_EVENT, SN_NET_PICK_ADOPT, &id, sizeof(id), pdMS_TO_TICKS(1000));
+    }
+}
+
+static esp_err_t np_connect(const char *ssid, const char *pass, int timeout_ms)
+{
+    /* As without a second radio: the C6 is still coming up for about 4 s after start. */
+    for (int i = 0; i < 100 && !s_c6_settled; i++) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    pick_target_t t = {0};
+    strlcpy(t.ssid, ssid, sizeof(t.ssid));
+    strlcpy(t.pass, pass ? pass : "", sizeof(t.pass));
+    xEventGroupClearBits(s_ev, BIT_PICK_STARTED | BIT_PICK_UP | BIT_PICK_FAIL);
+    esp_err_t e = esp_event_post(SN_NET_EVENT, SN_NET_PICK_CONNECT, &t, sizeof(t), pdMS_TO_TICKS(1000));
+    memset(&t, 0, sizeof(t));
+    if (e != ESP_OK) {
+        return e;
+    }
+    int64_t t0 = now_ms();
+    if (!(xEventGroupWaitBits(s_ev, BIT_PICK_STARTED, pdFALSE, pdFALSE, pdMS_TO_TICKS(2000)) & BIT_PICK_STARTED)) {
+        /* The event task is busy: the switch is still queued. Queue the way back behind it, so
+         * the caller's "failed" holds. */
+        esp_event_post(SN_NET_EVENT, SN_NET_PICK_RESTORE, NULL, 0, pdMS_TO_TICKS(1000));
+        return ESP_ERR_TIMEOUT;
+    }
+    int left = timeout_ms - (int)(now_ms() - t0);
+    EventBits_t b = xEventGroupWaitBits(s_ev, BIT_PICK_UP | BIT_PICK_FAIL, pdFALSE, pdFALSE,
+                                        pdMS_TO_TICKS(left > 0 ? left : 0));
+    if (b & BIT_PICK_UP) {
+        cfg_set_str("wifi_ssid", ssid);
+        cfg_set_str("wifi_pass", pass ? pass : "");
+        return ESP_OK;
+    }
+    /* Neither radio got the new network: back to the saved one, or with none saved, stop. */
+    esp_event_post(SN_NET_EVENT, SN_NET_PICK_RESTORE, NULL, 0, pdMS_TO_TICKS(1000));
+    return ESP_ERR_TIMEOUT;
+}
+
+bool net_test_c6_block(bool block)
+{
+    if (!np_on()) {
+        return false;
+    }
+    s_c6_blocked = block;
+    esp_event_post(SN_NET_EVENT, SN_NET_PICK_CONFIG, NULL, 0, pdMS_TO_TICKS(1000));
+    return true;
+}
+
+net_pick_t net_wifi_pick(const char *ssid)
+{
+    np_pick_t p;
+    np_radio_t l;
+    if (!ssid) {
+        ssid = s_ssid[0] ? s_ssid : NULL;
+    }
+    char saved[33];
+    if (!ssid && cfg_get_str("wifi_ssid", saved, sizeof(saved)) && saved[0]) {
+        ssid = saved;
+    }
+    if (!ssid || !s_pref_lock || xSemaphoreTake(s_pref_lock, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        return NET_PICK_AUTO;
+    }
+    prefs_get(ssid, &p, &l);
+    xSemaphoreGive(s_pref_lock);
+    return p == NP_PIN_C6 ? NET_PICK_C6 : p == NP_PIN_X ? NET_PICK_EXTRA : NET_PICK_AUTO;
+}
+
+esp_err_t net_wifi_set_pick(const char *ssid, net_pick_t pick)
+{
+    char cur[33];
+    if (!ssid) {
+        strlcpy(cur, s_ssid, sizeof(cur));
+        if (!cur[0] && (!cfg_get_str("wifi_ssid", cur, sizeof(cur)) || !cur[0])) {
+            return ESP_ERR_NOT_FOUND;
+        }
+        ssid = cur;
+    }
+    if (!ssid[0] || (pick == NET_PICK_EXTRA && !np_on()) || !s_pref_lock) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    char pw[16], lw[16];
+    if (xSemaphoreTake(s_pref_lock, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    prefs_raw(ssid, pw, lw);
+    prefs_write(ssid, pick == NET_PICK_C6 ? "c6" : pick == NET_PICK_EXTRA ? x_key() : "auto", lw);
+    xSemaphoreGive(s_pref_lock);
+    if (np_on() && !strcmp(ssid, s_ssid)) {
+        esp_event_post(SN_NET_EVENT, SN_NET_PICK_CONFIG, NULL, 0, pdMS_TO_TICKS(1000));
+    }
+    return ESP_OK;
+}
+
+const char *net_wifi_radio_key(net_radio_t r)
+{
+    return r == NET_RADIO_C6 ? "c6" : r == NET_RADIO_EXTRA && np_on() ? x_key() : "-";
+}
+
+const char *net_wifi_band(uint8_t channel)
+{
+    return !channel ? "?" : channel > 14 ? "5 GHz" : "2.4 GHz";
+}
+
+const char *net_wifi_phy_name(uint8_t gen)
+{
+    static const char *const names[] = {"?", "802.11b", "802.11a", "802.11g", "802.11n", "802.11ac", "802.11ax"};
+    return gen < sizeof(names) / sizeof(names[0]) ? names[gen] : "?";
+}
+
+/* The top PHY rate of one spatial stream with the short guard interval, at the highest MCS the
+ * ESP32-C6 and C5 support (802.11n MCS7, 802.11ac MCS8 at 20 MHz, 802.11ax MCS9). */
+static uint32_t phy_kbps(uint8_t gen, uint8_t mhz)
+{
+    switch (gen) {
+    case 1:
+        return 11000;
+    case 2:
+    case 3:
+        return 54000;
+    case 4:
+        return mhz >= 40 ? 150000 : 72200;
+    case 5:
+        return mhz >= 80 ? 433300 : mhz >= 40 ? 200000 : 86700;
+    case 6:
+        return mhz >= 80 ? 480400 : mhz >= 40 ? 229400 : 114700;
+    default:
+        return 0;
+    }
+}
+
+bool net_wifi_link(net_wifi_link_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    net_radio_t r = net_wifi_radio();
+    if (r == NET_RADIO_C6) {
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+            return false;
+        }
+        out->channel = ap.primary;
+        out->rssi = ap.rssi;
+        wifi_phy_mode_t pm;
+        if (esp_wifi_sta_get_negotiated_phymode(&pm) == ESP_OK) {
+            static const uint8_t gen[] = {
+                [WIFI_PHY_MODE_11B] = 1, [WIFI_PHY_MODE_11A] = 2, [WIFI_PHY_MODE_11G] = 3, [WIFI_PHY_MODE_HT20] = 4,
+                [WIFI_PHY_MODE_HT40] = 4, [WIFI_PHY_MODE_VHT20] = 5, [WIFI_PHY_MODE_HE20] = 6,
+            };
+            out->wifi_gen = (unsigned)pm < sizeof(gen) ? gen[pm] : 0;
+            out->bandwidth = pm == WIFI_PHY_MODE_HT40 ? 40 : out->wifi_gen ? 20 : 0;
+        } else {
+            out->wifi_gen = ap.phy_11ax ? 6 : ap.phy_11n ? 4 : ap.phy_11g ? 3 : ap.phy_11b ? 1 : 0;
+            out->bandwidth = out->wifi_gen ? (ap.second ? 40 : 20) : 0;
+        }
+        out->name = "ESP32-C6";
+    } else if (r == NET_RADIO_EXTRA) {
+        const net_extra_t *x = net_extra_get(s_wx);
+        if (!x || !x->assoc || !x->assoc(x->ctx, &out->channel, &out->bandwidth, &out->wifi_gen, &out->rssi)) {
+            return false;
+        }
+        out->name = x->name;
+    } else {
+        return false;
+    }
+    out->radio = r;
+    strlcpy(out->ssid, s_ssid, sizeof(out->ssid));
+    out->phy_kbps = phy_kbps(out->wifi_gen, out->bandwidth);
+    return true;
 }
