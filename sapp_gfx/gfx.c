@@ -96,6 +96,17 @@ void gfx_lock(void)
     __atomic_fetch_sub(&s_lock_waiting, 1, __ATOMIC_RELAXED);
 }
 
+bool gfx_lock_timeout(uint32_t ms)
+{
+    if (xSemaphoreTakeRecursive(s_lock, 0) == pdTRUE) {
+        return true;
+    }
+    __atomic_fetch_add(&s_lock_waiting, 1, __ATOMIC_RELAXED);
+    bool got = xSemaphoreTakeRecursive(s_lock, pdMS_TO_TICKS(ms)) == pdTRUE;
+    __atomic_fetch_sub(&s_lock_waiting, 1, __ATOMIC_RELAXED);
+    return got;
+}
+
 bool gfx_priv_lock_wanted(void) { return __atomic_load_n(&s_lock_waiting, __ATOMIC_RELAXED) != 0; }
 void gfx_unlock(void) { xSemaphoreGiveRecursive(s_lock); }
 int gfx_rotation(void) { return s_rot; }
@@ -644,6 +655,7 @@ void gfx_pause(bool pause)
             s_nstale[i] = 0;
         }
         s_repaint = true;
+        gfx_kbd_flush();                /* keys pressed meanwhile were not meant for the UI */
     }
     gfx_unlock();
 }

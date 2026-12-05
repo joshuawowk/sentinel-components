@@ -97,6 +97,9 @@ async function loop() {
         hash = r.headers.get('X-Hash') || hash;
         quiet++;
         await sleep(150);
+      } else if (r.status === 503) {
+        status(`busy: ${(await r.text()).slice(0, 80)}`, true);
+        await sleep(300);
       } else {
         status(`error ${r.status}: ${(await r.text()).slice(0, 80)}`, true);
         await sleep(2000);

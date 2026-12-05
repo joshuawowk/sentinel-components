@@ -21,6 +21,10 @@ bool gfx_ready(void);
 /* LVGL is not thread safe: hold the lock around any lv_* call outside the UI task. */
 void gfx_lock(void);
 void gfx_unlock(void);
+/* gfx_lock() that gives up after `ms` milliseconds: true when the lock is held (then call
+ * gfx_unlock()). For tasks that must not wait forever, such as a server handler that a stop
+ * from the UI task waits for. Since v0.21.0. */
+bool gfx_lock_timeout(uint32_t ms);
 
 /* Rotation in quarter turns (1 or 3 are the two landscape orientations). */
 void gfx_set_rotation(int quarter_turns);

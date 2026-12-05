@@ -194,11 +194,15 @@ static void kb_task(void *arg)
         }
         uint8_t sys[4];
         bool ok = rd(REG_SYS, sys, sizeof(sys)) == ESP_OK;
+        bool mode_lost = false;
         if (ok && ++polls % 32 == 0) {
             /* A keyboard that was unplugged and replugged, or reset, still answers
-             * but is back in normal mode. */
+             * but is back in normal mode: connect again at once (the next good poll would
+             * reset the failure count, so counting failures never gets there). */
             uint8_t mode = 0;
-            ok = rd(REG_MODE, &mode, 1) == ESP_OK && mode == s_mode;
+            ok = rd(REG_MODE, &mode, 1) == ESP_OK;
+            mode_lost = ok && mode != s_mode;
+            ok = ok && !mode_lost;
         }
         for (unsigned i = 0; ok && s_mode == MODE_NORMAL && i < sys[2] && i < 16; i++) {
             uint8_t raw;
@@ -230,7 +234,7 @@ static void kb_task(void *arg)
             s_events++;
         }
         failures = ok ? 0 : failures + 1;
-        if (failures >= 3) {
+        if (failures >= 3 || mode_lost) {
             s_present = false;
             ESP_LOGI(TAG, "disconnected");
         }

@@ -142,9 +142,12 @@ int32_t cfg_get_int(const char *key, int32_t def)
     if (!cfg_get_str(key, buf, sizeof(buf)) || !buf[0]) {
         return def;
     }
+    /* Decimal, or hex with "0x": a leading zero is not octal ("030" is 30, "08" is 8). */
     char *end;
-    long v = strtol(buf, &end, 0);
-    return *end ? def : (int32_t)v;
+    bool hex = (buf[0] == '0' && (buf[1] == 'x' || buf[1] == 'X')) ||
+               ((buf[0] == '-' || buf[0] == '+') && buf[1] == '0' && (buf[2] == 'x' || buf[2] == 'X'));
+    long v = strtol(buf, &end, hex ? 16 : 10);
+    return (*end || end == buf) ? def : (int32_t)v;
 }
 
 esp_err_t cfg_set_str(const char *key, const char *val)

@@ -338,6 +338,11 @@ const char *srp_nrf_tx_check(uint8_t region, const srp_nrf_cfg_t *c);
  * acknowledgements, so it must pass the transmit rules; without it, only the configuration check
  * applies. NULL when it may, else the reason. */
 const char *srp_nrf_rx_check(uint8_t region, const srp_nrf_cfg_t *c);
+/* Does a job of this type, with the configuration it was checked with, transmit? Then it was
+ * checked under one region and must end when the region changes: transmit, carrier and link
+ * jobs, and a packets job with SRP_NRF_F_AUTOACK (it acknowledges each packet; see
+ * srp_nrf_rx_check). A packets job without it only listens and may run on. */
+bool srp_nrf_job_gated(uint8_t type, const srp_nrf_cfg_t *c);
 
 #ifdef __cplusplus
 }
