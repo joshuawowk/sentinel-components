@@ -7,6 +7,7 @@
 #include "lvgl.h"
 #include "board.h"
 #include "gfx.h"
+#include "gfx_priv.h"
 #include "sapp_console.h"
 
 /* Screenshot, input injection and UI-settle commands; the protocol matches Sentinel's, so
@@ -302,4 +303,5 @@ void gfx_register_cmds(void)
     console_register("rot", "rot [0-3]: display rotation in quarter turns", cmd_rot);
     console_register("settle", "settle [ms]: wait until animations and redraws are done (default 2000)", cmd_settle);
     console_register("bl", "bl <0-100>: backlight", cmd_bl);
+    gfx_video_register_cmd();
 }
