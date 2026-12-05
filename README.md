@@ -182,7 +182,7 @@ with a Tab5.
   finds the C5 at 115200.
 - **Messages so far:** hello (firmware version, protocol, C5 MAC, capabilities, region, mode),
   ping, status, link rate, restart, region and mode, then each radio mode's and module's own
-  (802.15.4, Wi-Fi, ESP-NOW, and the CC1101 and nRF24 modules, below). The Thread radio
+  (802.15.4, Wi-Fi, ESP-NOW, BLE, and the CC1101 and nRF24 modules, below). The Thread radio
   co-processor, BLE and other modules each come with the task that needs them, as message types
   registered with `svc_register()`. The C5 runs one radio mode at a time.
 - **Region.** The C5 starts in US/Canada. It accepts Licensed Laboratory unless the request
@@ -232,6 +232,16 @@ with a Tab5.
   the air unit's own settings and statistics, and a passive channel search (2.4 GHz 1-11, 5 GHz
   36-64, 100-144, 149-165). Off by default (`CONFIG_C5R_MODE_FPV`) until bench-tested. Not yet run
   on hardware.
+- **BLE mode** (`shared/srp_ble.h`, `include/sapp_radio_ble.h`, the C5's `mode_ble.c`): the
+  C5's own radio as a Bluetooth LE central on NimBLE (`SRP_MODE_BLE`, `SRP_CAP_BLE`): scan with
+  advertising data passed on raw, one connection with an MTU exchange, discovery of services,
+  characteristics and descriptors, read (long reads joined), write (with or without response,
+  long writes), and notifications and indications as events. On request it is a Bluetooth Mesh
+  provisioner instead (ESP-BLE-MESH): unprovisioned devices as events, provisioning over PB-ADV
+  or PB-GATT, Configuration Client messages (composition, app key, bindings, publish and
+  subscribe, reset), Generic OnOff and Health messages, and the node table; the network is kept
+  in the C5's NVS. +9 dBm, capped there in US/Canada. Off by default (`sdkconfig.ble` adds
+  Bluetooth to the C5 build) until bench-tested. Not yet run on hardware.
 - **CC1101 module** (`shared/srp_cc1101.h`, `include/sapp_radio_cc1101.h`, the C5's
   `mod_cc1101.c`): an Ebyte E07-433M20S on the C5's SPI bus, probed at boot (`SRP_CAP_CC1101`).
   Sweeps (RSSI against frequency), packet receive and transmit with the app's settings (2-FSK,
