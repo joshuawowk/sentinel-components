@@ -1,0 +1,23 @@
+# The BLE radio mode (mode_ble.c): a Bluetooth LE central and a Bluetooth Mesh provisioner.
+
+config C5R_MODE_BLE
+    bool "BLE mode"
+    depends on SOC_BT_SUPPORTED && BT_NIMBLE_ENABLED
+    default y
+    help
+        Lets the Tab5 use the C5 as a Bluetooth LE central on the NimBLE host: scan, connect to
+        one peripheral, discover its services, read, write and receive notifications. The mode
+        starts only when the Tab5 asks for it, and gives the radio and the heap back when it
+        stops. Needs Bluetooth with the NimBLE host (sdkconfig.defaults). Left out, the C5
+        answers these requests as not built in.
+
+config C5R_MODE_BLE_MESH
+    bool "Bluetooth Mesh provisioner in the BLE mode"
+    depends on C5R_MODE_BLE && BLE_MESH && BLE_MESH_PROVISIONER && BLE_MESH_CFG_CLI && BLE_MESH_HEALTH_CLI && BLE_MESH_GENERIC_ONOFF_CLI
+    default y
+    help
+        Adds the mesh requests (MESH_START and the rest) to the BLE mode: the C5 provisions and
+        configures Bluetooth Mesh nodes with ESP-BLE-MESH and keeps the network in its NVS.
+        Needs ESP-BLE-MESH with the provisioner and the Configuration, Health and Generic OnOff
+        clients (sdkconfig.defaults). Left out, the mesh requests answer SRP_ERR_UNSUPPORTED and
+        the firmware is smaller.

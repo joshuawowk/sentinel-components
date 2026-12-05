@@ -151,6 +151,10 @@ add_test(NAME test_fpv_air COMMAND test_fpv_air)
 add_executable(test_srp_fpv test_srp_fpv.c ${SRP}/srp_fpv.c ${SRP}/fpv_air.c ${SRP}/srp_msg.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_fpv.c)
 target_include_directories(test_srp_fpv PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_srp_fpv COMMAND test_srp_fpv)
+# BLE mode: the shared codecs and helpers, and the Tab5's typed calls (radio_ble.c, over a fake radio_call()).
+add_executable(test_srp_ble test_srp_ble.c ${SRP}/srp_ble.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_ble.c)
+target_include_directories(test_srp_ble PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_srp_ble COMMAND test_srp_ble)
 
 # sapp_scan: the C API over zxing-cpp, reading codes drawn from scan/scan_vectors.h (made by
 # scan/scan_vectors.py). zxing-cpp builds as on the Tab5: readers only, C++20; its own warnings
