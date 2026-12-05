@@ -122,17 +122,11 @@ CONFIG_ESP_TIMER_TASK_STACK_SIZE=4096
 CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y
 CONFIG_HEAP_POISONING_LIGHT=y
 
-# USB-A: a hub lets a capture dongle and a USB Ethernet adapter share the port (high-speed
-# devices only behind a hub on the P4: IDF 5.4 has no transaction translator). The
-# enumeration filter picks an adapter's standard ECM/NCM configuration (sapp_net_eth.h).
-CONFIG_USB_HOST_HUBS_SUPPORTED=y
-CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK=y
-# The USB host reads a device's whole configuration descriptor through its control-transfer
-# buffer, so the buffer must hold the largest descriptor: at the 256-byte default a
-# MacroSilicon MS2130 capture dongle (UVC with many MJPEG/YUY2 modes, plus audio) failed
-# enumeration ("Configuration descriptor larger than control transfer max length").
-# Each attached device gets one such buffer in internal DMA-capable RAM.
-CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=4096
+# USB-A: no hub support, no enumeration filter and no larger control-transfer buffer. The probe
+# uses USB only for the C5 kit's CH343 (1a86:55d3) plugged straight into the port. Built with
+# CONFIG_USB_HOST_HUBS_SUPPORTED, CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK and a 4096-byte
+# control-transfer buffer (copied from apps with USB Ethernet), the probe never saw the kit
+# ("link: down, USB 1a86:55d3 not plugged in") while the launcher did (2026-12-05).
 # mDNS has 3 interface slots; the predefined soft-AP and default-Ethernet ones are unused
 # here and would leave none for the USB Ethernet netif (registered by sapp_net).
 CONFIG_MDNS_PREDEF_NETIF_AP=n
