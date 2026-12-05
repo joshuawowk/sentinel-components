@@ -655,6 +655,7 @@ void gfx_pause(bool pause)
             s_nstale[i] = 0;
         }
         s_repaint = true;
+        gfx_kbd_flush();                /* keys pressed meanwhile were not meant for the UI */
     }
     gfx_unlock();
 }

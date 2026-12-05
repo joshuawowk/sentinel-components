@@ -198,6 +198,7 @@ static void on_usb_event(tinyusb_event_t *ev, void *arg)
         break;
     case TINYUSB_EVENT_DETACHED:
         s_mounted = false;
+        hid_release_all();          /* nothing stays held for when the target comes back */
         ESP_LOGI(TAG, "target let go of the device");
         break;
 #ifdef CONFIG_TINYUSB_SUSPEND_CALLBACK
@@ -462,7 +463,9 @@ static void hid_task(void *arg)
             if (ev.type == EV_TYPE || ev.type == EV_KEYS) {
                 free(ev.text);
             }
-            if (ev.type == EV_KEY || ev.type == EV_RELEASE_ALL) {
+            if (ev.type == EV_ABS || ev.type == EV_REL) {
+                s_buttons = (uint8_t)ev.a;      /* a release while away must not stay held */
+            } else if (ev.type == EV_KEY || ev.type == EV_RELEASE_ALL) {
                 /* keep the book-keeping right for when the target comes back */
                 if (ev.type == EV_RELEASE_ALL) {
                     hk_clear(&s_kbd);

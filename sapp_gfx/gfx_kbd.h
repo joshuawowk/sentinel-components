@@ -3,3 +3,7 @@
 #include "lvgl.h"
 
 void gfx_kbd_init(lv_display_t *disp);
+
+/* Drop key events queued while LVGL was paused and forget the held key (gfx_pause(false)):
+ * presses made while a view owned the panel must not reach the UI afterwards. */
+void gfx_kbd_flush(void);
