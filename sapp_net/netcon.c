@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -14,8 +15,10 @@
 
 /*
  * The console over TCP. Each connection is a console transport that starts
- * unauthenticated: until "auth <password>" succeeds only that command runs. Plain TCP on
- * the local network, like the web interface's HTTP; see docs/kvm/security.md.
+ * unauthenticated: until "auth <password>" succeeds only that command runs.
+ *
+ * Clear text: the app password and every command cross the network unencrypted, so anyone
+ * who can see the traffic can read them. Off unless the user sets con_port (default 0).
  */
 static const char *TAG = "netcon";
 
@@ -41,7 +44,7 @@ typedef struct {
     volatile bool dead;         /* the peer is gone: drop output at once */
 } client_t;
 
-static volatile int s_clients;
+static atomic_int s_clients;   /* changed by the server task and every client task */
 
 static void client_write(console_tp_t *tp, const char *data, size_t len)
 {
@@ -92,7 +95,14 @@ static void client_task(void *arg)
     client_write(&c->tp, "@ sentinel console; send: auth <password>\n", 42);
     char buf[512];
     bool alive = true;
+    uint8_t fails = 0;
     while (alive) {
+        /* A wrong password ("auth" runs on the shared console task and answers at once): this
+         * connection, and only it, waits a second before its next line is read. */
+        if (c->tp.auth_fails != fails) {
+            fails = c->tp.auth_fails;
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
         /* Send what is queued, then wait briefly for input. */
         size_t n;
         while (alive && (n = xStreamBufferReceive(c->out, buf, sizeof(buf), 0)) > 0) {
@@ -124,7 +134,7 @@ static void client_task(void *arg)
     vSemaphoreDelete(c->wlock);
     client_free_out(c);
     free(c);
-    s_clients--;
+    atomic_fetch_sub(&s_clients, 1);
     vTaskDelete(NULL);
 }
 
@@ -153,12 +163,14 @@ static void server_task(void *arg)
     }
     ESP_LOGI(TAG, "console on TCP port %d", port);
     while (1) {
-        int fd = accept(ls, NULL, NULL);
+        struct sockaddr_storage pa;
+        socklen_t pal = sizeof(pa);
+        int fd = accept(ls, (struct sockaddr *)&pa, &pal);
         if (fd < 0) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
-        if (s_clients >= MAX_CLIENTS) {
+        if (atomic_load(&s_clients) >= MAX_CLIENTS) {   /* only this task adds */
             send(fd, "@err too many connections\n", 26, 0);
             close(fd);
             continue;
@@ -188,12 +200,21 @@ static void server_task(void *arg)
             continue;
         }
         c->tp.name = "net";
+        if (pa.ss_family == AF_INET) {      /* the lockout counts per address (sapp_auth) */
+            memcpy(c->tp.peer, &((struct sockaddr_in *)&pa)->sin_addr, 4);
+            c->tp.peer_known = true;
+#if LWIP_IPV6
+        } else if (pa.ss_family == AF_INET6) {
+            memcpy(c->tp.peer, &((struct sockaddr_in6 *)&pa)->sin6_addr, 16);
+            c->tp.peer_known = true;
+#endif
+        }
         c->tp.write = client_write;
         c->tp.ctx = c;
         c->tp.drop = client_drop;
-        s_clients++;
+        atomic_fetch_add(&s_clients, 1);
         if (xTaskCreate(client_task, "netcon", 4096, c, 3, NULL) != pdPASS) {
-            s_clients--;
+            atomic_fetch_sub(&s_clients, 1);
             close(fd);
             vSemaphoreDelete(c->wlock);
             client_free_out(c);
@@ -205,7 +226,7 @@ static void server_task(void *arg)
 void netcon_start(void)
 {
     static bool started;
-    int port = cfg_get_int("con_port", 2323);
+    int port = cfg_get_int("con_port", 0);      /* clear text: only when the user asks */
     if (started || port <= 0) {
         return;
     }

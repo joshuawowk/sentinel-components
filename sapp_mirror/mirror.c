@@ -28,6 +28,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "driver/jpeg_encode.h"
+#include "lwip/sockets.h"
 #include "lvgl.h"
 #include "board.h"
 #include "gfx.h"
@@ -60,7 +61,10 @@ extern const char page_end[] asm("_binary_page_html_end");
 static SemaphoreHandle_t s_ctl;             /* start, stop, new certificate */
 static SemaphoreHandle_t s_mtx;             /* the lockout and the counters */
 static httpd_handle_t s_srv;
-static mi_lockout_t s_lockout;
+static mi_peers_t s_peers;                  /* gave the right password (mirror_core.h) */
+/* Set while the server stops: a frame request then answers 503 at once instead of waiting
+ * for gfx_lock, which the stopping task may hold (httpd_ssl_stop waits for the handler). */
+static volatile bool s_stopping;
 static mirror_status_t s_st;
 static volatile int64_t s_last_frame_us;
 static lv_obj_t *s_badge;                   /* "Screen shared", on LVGL's system layer */
@@ -103,15 +107,40 @@ static esp_err_t fail(httpd_req_t *req, const char *status, const char *msg)
 
 /* ---- login ---- */
 
-/* True when the request carries the app password; otherwise the reply has been sent. */
+/* The peer's address as 16 bytes (IPv4 in the first 4); all zero when unknown. */
+static void peer_addr(httpd_req_t *req, uint8_t out[16])
+{
+    memset(out, 0, 16);
+    struct sockaddr_storage a;
+    socklen_t len = sizeof(a);
+    if (getpeername(httpd_req_to_sockfd(req), (struct sockaddr *)&a, &len) != 0) {
+        return;
+    }
+    if (a.ss_family == AF_INET) {
+        memcpy(out, &((struct sockaddr_in *)&a)->sin_addr, 4);
+#if LWIP_IPV6
+    } else if (a.ss_family == AF_INET6) {
+        memcpy(out, &((struct sockaddr_in6 *)&a)->sin6_addr, 16);
+#endif
+    }
+}
+
+/* True when the request carries the app password; otherwise the reply has been sent. The
+ * lockout is sapp_auth's, per peer address (mi_login_result in mirror_core.h), so wrong guesses
+ * from another host cannot block a viewer, and a trusted peer does not get unlimited guesses. */
 static bool authorize(httpd_req_t *req)
 {
-    int64_t now = esp_timer_get_time();
+    uint8_t peer[16];
+    peer_addr(req, peer);
+    sapp_auth_src_t src;
+    sapp_auth_src_ip(&src, peer);
+    mi_login_t lg = {.known = src.kind == SAPP_AUTH_SRC_IP};
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    bool blocked = mi_lockout_blocked(&s_lockout, now);
-    int retry = mi_lockout_retry_s(&s_lockout, now);
+    lg.trusted = lg.known && mi_peers_has(&s_peers, peer);
     xSemaphoreGive(s_mtx);
-    if (blocked) {
+    int retry = sapp_auth_lockout_src_s(&src);
+    lg.blocked = retry > 0;
+    if (!mi_login_check(&lg)) {
         static char r[12];
         snprintf(r, sizeof(r), "%d", retry);
         httpd_resp_set_hdr(req, "Retry-After", r);
@@ -129,23 +158,35 @@ static bool authorize(httpd_req_t *req)
     bool good = e == ESP_OK && mi_basic_password(hdr, pass, sizeof(pass)) && sapp_auth_check(pass);
     memset(pass, 0, sizeof(pass));
     memset(hdr, 0, sizeof(hdr));
-    if (!good) {
-        xSemaphoreTake(s_mtx, portMAX_DELAY);
-        bool now_blocked = mi_lockout_fail(&s_lockout, esp_timer_get_time());
+    unsigned act = mi_login_result(&lg, good);
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    if (act & MI_LOGIN_UNTRUST) {
+        mi_peers_drop(&s_peers, peer);
+    }
+    if (act & MI_LOGIN_TRUST) {
+        mi_peers_add(&s_peers, peer, esp_timer_get_time());
+    }
+    if (!(act & MI_LOGIN_ALLOW)) {
         s_st.refused++;
-        xSemaphoreGive(s_mtx);
-        if (now_blocked) {
-            ESP_LOGW(TAG, "five wrong passwords in a minute: logins blocked for a minute");
-        }
-        vTaskDelay(pdMS_TO_TICKS(MI_LOGIN_DELAY_MS));
+    }
+    xSemaphoreGive(s_mtx);
+    if (act & MI_LOGIN_CLEAR) {
+        sapp_auth_ok_src(&src);
+    }
+    if (act & MI_LOGIN_ALLOW) {
+        return true;
+    }
+    if (act & MI_LOGIN_STRIKE) {
+        sapp_auth_fail_src(&src, "mirror");
+    }
+    vTaskDelay(pdMS_TO_TICKS(MI_LOGIN_DELAY_MS));
+    if (act & MI_LOGIN_BLOCKED) {
+        fail(req, "429 Too Many Requests", "too many wrong passwords, try again in a minute");
+    } else {
         httpd_resp_set_hdr(req, "WWW-Authenticate", REALM);
         fail(req, "401 Unauthorized", "wrong password");
-        return false;
     }
-    xSemaphoreTake(s_mtx, portMAX_DELAY);
-    mi_lockout_ok(&s_lockout);
-    xSemaphoreGive(s_mtx);
-    return true;
+    return false;
 }
 
 /* ---- the page ---- */
@@ -216,8 +257,12 @@ static esp_err_t h_frame(httpd_req_t *req)
     }
     int64_t t0 = esp_timer_get_time();
     /* Read the front buffer while the UI task is parked: the buffers swap on every refresh. The
-     * accelerator writes them behind the cache's back, hence the invalidate. */
-    gfx_lock();
+     * accelerator writes them behind the cache's back, hence the invalidate. Never wait for
+     * the lock without a limit: a task that stops the server while it holds the lock (an LVGL
+     * event callback) waits for this handler to finish. */
+    if (s_stopping || !gfx_lock_timeout(500)) {
+        return fail(req, "503 Service Unavailable", "busy, trying again");
+    }
     board_framebuffer_invalidate_front();
     const uint16_t *fb = board_framebuffer();
     uint32_t h = mi_hash((const uint32_t *)fb, FB_BYTES / 4);
@@ -399,7 +444,6 @@ static void ensure_sems(void)
     if (!s_ctl) {
         s_ctl = xSemaphoreCreateMutex();
         s_mtx = xSemaphoreCreateMutex();
-        mi_lockout_init(&s_lockout);
     }
 }
 
@@ -450,10 +494,15 @@ static esp_err_t start_locked(void)
 static void stop_locked(void)
 {
     if (s_srv) {
+        s_stopping = true;                  /* a frame handler stops waiting for gfx_lock */
         httpd_ssl_stop(s_srv);              /* the server task is gone after this */
         s_srv = NULL;
+        s_stopping = false;
         ESP_LOGI(TAG, "screen mirror off");
     }
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    mi_peers_clear(&s_peers);
+    xSemaphoreGive(s_mtx);
     encoder_free();
     s_last_frame_us = 0;
 }
@@ -597,12 +646,12 @@ static void cmd_mirror(int argc, char **argv)
     print_status();
 }
 
+/* The app restarts or returns to the launcher right after this, on whatever task asked
+ * (often the UI task, holding gfx_lock): no need to stop the server, only to make its frame
+ * handler stop waiting for the lock. */
 static void mirror_exit(void)
 {
-    if (s_ctl && xSemaphoreTake(s_ctl, pdMS_TO_TICKS(2000)) == pdTRUE) {
-        stop_locked();
-        xSemaphoreGive(s_ctl);
-    }
+    s_stopping = true;
 }
 
 void mirror_init(void)

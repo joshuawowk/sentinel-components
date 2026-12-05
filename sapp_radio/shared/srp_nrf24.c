@@ -562,3 +562,17 @@ const char *srp_nrf_rx_check(uint8_t region, const srp_nrf_cfg_t *c)
     }
     return srp_nrf_cfg_check(c);
 }
+
+bool srp_nrf_job_gated(uint8_t type, const srp_nrf_cfg_t *c)
+{
+    switch (type) {
+    case SRP_T_NRF_TX:
+    case SRP_T_NRF_CARRIER:
+    case SRP_T_NRF_LINK:
+        return true;
+    case SRP_T_NRF_PACKETS:
+        return (c->flags & SRP_NRF_F_AUTOACK) != 0;
+    default:
+        return false;
+    }
+}

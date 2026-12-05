@@ -44,6 +44,8 @@ applies to them.
 | `tab5_board/panel_tables.c` | As its header says (Apache-2.0 / MIT) | M5Stack's M5Tab5-UserDemo |
 | The key table `s_key_usage` in `tab5_board/keyboard.c` | MIT (the notice above the table) | M5Stack's M5Tab5-Keyboard-Internal-FW |
 | `sapp_wg/wireguard/` | BSD-3-Clause (its `LICENSE`), and MIT for `crypto/refc/x25519.*`; the Sentinel changes are listed in its `PROVENANCE.md` and marked in the source | esphome-libs/wireguard and trombik/esp_wireguard |
+| `tab5_imu/bosch/` | BSD-3-Clause (its `LICENSE`); see its `PROVENANCE.md` | Bosch Sensortec BMI270_SensorAPI |
+| `sapp_scan/zxing-cpp/` | Apache-2.0 (its `LICENSE`); see its `PROVENANCE.md` | zxing-cpp |
 | `sapp_scan/zxing-cpp/` | Apache-2.0 (its `LICENSE`); the Sentinel changes are listed in its `PROVENANCE.md` | zxing-cpp |
 | `tab5_imu/bosch/` | BSD-3-Clause (its `LICENSE`), unchanged | Bosch Sensortec's BMI270 Sensor API |
 | Third-party code built into the firmware: ESP-IDF and the components fetched from the ESP Component Registry (see `dependencies.lock` or each `idf_component.yml`) | Their own licenses: Apache-2.0, MIT, BSD, the ESPRESSIF MIT License and others | Espressif and others |

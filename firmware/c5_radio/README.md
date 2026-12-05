@@ -57,9 +57,13 @@ any mode, is probed at boot, and is offered only when it answers.
    for most replies). Longer work runs on the mode's own task, and what the radio receives goes
    to the Tab5 with `svc_event()`, which any task may call. Handlers and `set_mode` run without
    the link's lock, so they may send events too.
-6. **Transmitting.** Check `s->region` before sending. In US/Canada stay within FCC Part 15 and
-   ISED limits, at low power until the Radio region task's limits exist. Licensed Laboratory
-   lifts them; it is never offered on a sold unit.
+6. **Transmitting.** Check `s->region` before sending, with the shared rules:
+   `srp_cc_tx_check()` (CC1101), `srp_nrf_tx_check()` (nRF24), `srp_espnow_channel_ok()`
+   (ESP-NOW) and the Wi-Fi and 802.15.4 power caps. They keep US/Canada within FCC Part 15 and
+   ISED limits. A transmitting job is checked under one region and ends when the region changes.
+   Licensed Laboratory lifts the limits; it is never offered on a sold unit. The C5 refuses it
+   when SET_REGION carries the sold flag, and after it has seen that flag once, until it
+   restarts. The lock is advisory: the C5 keeps no sold state of its own and trusts the Tab5.
 7. **Pins.** Kconfig options in the module's own file, defaulting to Sentinel's C5 wiring (raw
    ESP32-C5 GPIO numbers): SPI2, shared with the C5's SD card, on SCK 6, MOSI 7 and MISO 2 (the
    card's CS, GPIO10, is held high when this firmware starts the bus); the

@@ -1347,3 +1347,11 @@ void gfx_kbd_init(lv_display_t *disp)
     console_register("kbd", "kbd [scan | regs | key <code> [mod] | type <text>]: Tab5 Keyboard", cmd_kbd);
     board_kbd_start();
 }
+
+void gfx_kbd_flush(void)
+{
+    board_kbd_event_t ev;
+    for (int i = 0; i < 64 && board_kbd_get(&ev); i++) {
+    }
+    s_rep.keycode = 0;
+}

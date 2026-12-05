@@ -36,6 +36,10 @@ typedef struct console_tp {
     uint32_t lines;     /* command lines received so far */
     uint32_t commands;  /* of which named a registered command (a modem probe's "AT" does not) */
     uint8_t auth_fails; /* wrong passwords given to "auth" on this transport */
+    /* The remote address, for the per-source lockout in "auth" (sapp_auth.h): 16 bytes, IPv4 in
+     * the first 4. Without it (peer_known false, as zeroed) the transport is the source. */
+    bool peer_known;
+    uint8_t peer[16];
     /* Optional: end the connection. "auth" calls it after the third wrong password. */
     void (*drop)(struct console_tp *tp);
     /* private */

@@ -57,8 +57,8 @@ add_executable(test_net_pick test_net_pick.c ${NET}/net_pick.c)
 target_include_directories(test_net_pick PRIVATE ${NET})
 add_test(NAME test_net_pick COMMAND test_net_pick)
 set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
-add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c)
-target_include_directories(test_mirror_core PRIVATE ${MIRROR})
+add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/authlock.c)
+target_include_directories(test_mirror_core PRIVATE ${MIRROR} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include)
 add_test(NAME test_mirror_core COMMAND test_mirror_core)
 
 # sapp_wg: wg_core.c and the ciphers it uses; then wireguard.c's handshake against the vectors
@@ -182,3 +182,9 @@ add_executable(test_scan scan/test_scan.c ${SCAN}/scan.cpp)
 target_include_directories(test_scan PRIVATE ${SCAN}/include ${CMAKE_CURRENT_LIST_DIR}/scan/stub)
 target_link_libraries(test_scan PRIVATE ZXing)
 add_test(NAME test_scan COMMAND test_scan)
+
+# sapp_core's SD card settings import (sdcfg.c) with the settings store stubbed.
+set(CORE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core)
+add_executable(test_sdcfg test_sdcfg.c ${CORE}/sdcfg.c)
+target_include_directories(test_sdcfg PRIVATE ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_sdcfg COMMAND test_sdcfg)

@@ -426,6 +426,43 @@ static void test_rx_rules(void)
     CHECK(srp_nrf_rx_check(SRP_REGION_LAB, &c) != NULL);
 }
 
+/* The second review: which jobs end when the region changes (srp_nrf_job_gated), and a
+ * region change during a transmitting job, as the job task's superseded() sees it. This tests
+ * the rule, not the task loop on the C5. */
+static bool job_ends(uint8_t type, const srp_nrf_cfg_t *c, uint8_t checked, uint8_t region)
+{
+    return srp_nrf_job_gated(type, c) && region != checked;
+}
+
+static void test_job_gating(void)
+{
+    srp_nrf_cfg_t c = cfg_default();
+    c.flags |= SRP_NRF_F_AUTOACK;
+    CHECK(srp_nrf_job_gated(SRP_T_NRF_TX, &c));
+    CHECK(srp_nrf_job_gated(SRP_T_NRF_CARRIER, &c));
+    CHECK(srp_nrf_job_gated(SRP_T_NRF_LINK, &c));
+    CHECK(srp_nrf_job_gated(SRP_T_NRF_PACKETS, &c));       /* auto-acknowledge transmits */
+    CHECK(!srp_nrf_job_gated(SRP_T_NRF_SCAN, &c));
+    c.flags &= (uint8_t)~SRP_NRF_F_AUTOACK;
+    CHECK(!srp_nrf_job_gated(SRP_T_NRF_PACKETS, &c));      /* listening only: runs on */
+    CHECK(srp_nrf_job_gated(SRP_T_NRF_TX, &c));
+
+    /* a packets job with auto-acknowledge at 250 kbit/s, accepted under Licensed Laboratory:
+     * US/Canada forbids it, and the change to US/Canada ends it */
+    c = cfg_default();
+    c.flags |= SRP_NRF_F_AUTOACK;
+    c.rate = SRP_NRF_250K;
+    CHECK(srp_nrf_rx_check(SRP_REGION_LAB, &c) == NULL);
+    CHECK(srp_nrf_rx_check(SRP_REGION_US_CA, &c) != NULL);
+    CHECK(!job_ends(SRP_T_NRF_PACKETS, &c, SRP_REGION_LAB, SRP_REGION_LAB));
+    CHECK(job_ends(SRP_T_NRF_PACKETS, &c, SRP_REGION_LAB, SRP_REGION_US_CA));
+    CHECK(job_ends(SRP_T_NRF_TX, &c, SRP_REGION_LAB, SRP_REGION_US_CA));
+    /* the same job without auto-acknowledge is legal in every region and is not ended */
+    c.flags &= (uint8_t)~SRP_NRF_F_AUTOACK;
+    CHECK(srp_nrf_rx_check(SRP_REGION_US_CA, &c) == NULL);
+    CHECK(!job_ends(SRP_T_NRF_PACKETS, &c, SRP_REGION_LAB, SRP_REGION_US_CA));
+}
+
 /* ESB link: request codec, checks, event codec and records, register image. */
 static void test_link(void)
 {
@@ -511,6 +548,7 @@ int main(void)
     test_registers();
     test_tx_rules();
     test_rx_rules();
+    test_job_gating();
     test_link();
     return DONE();
 }
