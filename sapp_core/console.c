@@ -76,9 +76,12 @@ static void vline(const char *prefix, const char *fmt, va_list ap)
      * and a reply glued to its tail would not be recognised by the host. */
     char buf[400];
     int n = snprintf(buf, sizeof(buf), "\n%s", prefix);
-    n += vsnprintf(buf + n, sizeof(buf) - (size_t)n - 2, fmt, ap);
-    if (n > (int)sizeof(buf) - 2) {
-        n = sizeof(buf) - 2;
+    int m = vsnprintf(buf + n, sizeof(buf) - (size_t)n - 2, fmt, ap);
+    n += m > 0 ? m : 0;
+    /* vsnprintf stores at most sizeof(buf) - 3 characters in all, then its NUL: a longer reply is
+     * cut there, so the NUL is not sent. */
+    if (n > (int)sizeof(buf) - 3) {
+        n = sizeof(buf) - 3;
     }
     buf[n++] = '\n';
     out(buf, (size_t)n);
