@@ -179,12 +179,15 @@ int net_active_extra(void);     /* the id when net_active() is NET_IF_EXTRA, els
  *         address carries.
  *   c6    the C6 only, as without a second radio.
  *   c5    (the radio's key) the second radio only.
- * Settings: one per network, key "wr_" + a hash of the SSID, value "<pick> <learned>".
+ * Settings: one per network, key "wr_" + a hash of the SSID, value "<pick> <learned>"; a radio
+ * key the app does not have this time is kept as it is.
  *
  * The Wi-Fi calls above then describe the network on whichever radio carries it: net_state(),
  * net_wifi_ip(), net_rssi(); net_active() says NET_IF_WIFI for both, and net_active_netif()
  * gives the carrying radio's netif. net_scan() scans with the C6. Register the radio after
- * net_start() or before; it joins the saved network at start like the C6.
+ * net_start() or before; it joins the saved network at start like the C6. The choice runs on
+ * the default event task, which makes the C6's join calls: give it the stack the apps use
+ * (CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096, as test_apps/build_all).
  */
 typedef enum { NET_RADIO_NONE = 0, NET_RADIO_C6, NET_RADIO_EXTRA } net_radio_t;
 typedef enum { NET_PICK_AUTO = 0, NET_PICK_C6, NET_PICK_EXTRA } net_pick_t;

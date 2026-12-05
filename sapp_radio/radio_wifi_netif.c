@@ -499,7 +499,9 @@ bool radio_wifi_netif_join(void *ctx, const char *ssid, const char *pass)
     }
     srp_wifi_connect_t r = {.flags = SRP_WIFI_CONN_BRIDGE, .ssid_len = (uint8_t)sl, .pass_len = (uint8_t)pl};
     memcpy(r.ssid, ssid, sl);
-    memcpy(r.pass, pass, pl);
+    if (pl) {
+        memcpy(r.pass, pass, pl);
+    }
     taskENTER_CRITICAL(&s_mux);
     s_jreq = r;
     s_jwant = true;

@@ -21,8 +21,10 @@ static void test_no_second_radio(void)
     setup(NP_AUTO, NP_NONE, false);
     CHECK(JOINS(np_start(&P, 0, true)) == NP_C6_JOIN);
     CHECK(JOINS(np_replan(&P, 60000)) == 0);            /* never anything else */
-    CHECK(JOINS(np_c6_lost(&P, 61000)) == 0);
+    CHECK(JOINS(np_c6_lost(&P, 61000, false)) == 0);
     CHECK(!P.x_on && P.c6_on);
+    CHECK(!np_hopeless(&P));                            /* no AP yet: the C6 keeps its retries */
+    CHECK(JOINS(np_c6_lost(&P, 62000, true)) == 0);
     CHECK(np_hopeless(&P));                             /* net_connect gives up as before */
     np_c6_up(&P, 70000, true);
     CHECK(np_active(&P) == NP_C6 && !np_hopeless(&P));
@@ -65,7 +67,7 @@ static void test_outage_won_by_x(void)
     np_start(&P, 0, false);
     np_c6_up(&P, 3000, true);
     np_c6_up(&P, 10000, false);
-    CHECK(JOINS(np_c6_lost(&P, 11000)) == NP_X_JOIN);   /* gave up or no network: no grace */
+    CHECK(JOINS(np_c6_lost(&P, 11000, false)) == NP_X_JOIN);   /* gave up or no network: no grace */
     unsigned a = np_x_up(&P, 14000, true);
     CHECK(np_active(&P) == NP_X && (a & NP_LEARN) && JOINS(a) == NP_C6_LEAVE);
 }
@@ -74,9 +76,9 @@ static void test_no_network_on_c6_joins_x_at_once(void)
 {
     setup(NP_AUTO, NP_NONE, true);
     np_start(&P, 0, false);
-    CHECK(JOINS(np_c6_lost(&P, 2500)) == NP_X_JOIN);
+    CHECK(JOINS(np_c6_lost(&P, 2500, false)) == NP_X_JOIN);
     CHECK(!np_hopeless(&P));
-    CHECK(JOINS(np_c6_lost(&P, 6000)) == 0);            /* again: nothing new */
+    CHECK(JOINS(np_c6_lost(&P, 6000, true)) == 0);            /* again: nothing new */
     np_x_up(&P, 7000, true);
     CHECK(np_active(&P) == NP_X && !P.c6_on);
 }
@@ -135,8 +137,9 @@ static void test_pins(void)
     np_c6_up(&P, 95000, true);
     CHECK(np_active(&P) == NP_C6);
     np_c6_up(&P, 99000, false);
-    CHECK(JOINS(np_c6_lost(&P, 100000)) == 0 && JOINS(np_replan(&P, 200000)) == 0);
-    CHECK(np_hopeless(&P));
+    CHECK(JOINS(np_c6_lost(&P, 100000, false)) == 0 && JOINS(np_replan(&P, 200000)) == 0);
+    CHECK(!np_hopeless(&P));                            /* pinned, no AP: the C6 still retries */
+    CHECK(JOINS(np_c6_lost(&P, 201000, true)) == 0 && np_hopeless(&P));
 
     setup(NP_PIN_X, NP_NONE, false);                    /* pinned to a radio the app lacks: the C6 */
     CHECK(JOINS(np_start(&P, 0, true)) == NP_C6_JOIN);

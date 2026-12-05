@@ -58,6 +58,7 @@ typedef struct {
     bool c6_on, x_on;       /* asked to join and not asked to leave since */
     bool c6_up, x_up;       /* has an address */
     bool c6_lost;           /* the C6 found no network or gave up, since it last had an address */
+    bool c6_gave_up;        /* ... and it gave up (used up its retries): only then is it hopeless */
     bool down;              /* the carrier has lost its address ... */
     int64_t t_down;         /* ... at this time (ms) */
     int64_t t_start;        /* when this round started (ms) */
@@ -74,7 +75,9 @@ unsigned np_start(np_t *p, int64_t now, bool fresh);
 unsigned np_stop(np_t *p);
 
 unsigned np_c6_up(np_t *p, int64_t now, bool up);   /* the C6 got (true) or lost (false) its address */
-unsigned np_c6_lost(np_t *p, int64_t now);          /* the C6 found no such network, or gave up */
+/* The C6 found no such network (gave_up false: it keeps trying), or gave up (true). Either brings
+ * in the other radio in auto; only giving up makes np hopeless. */
+unsigned np_c6_lost(np_t *p, int64_t now, bool gave_up);
 unsigned np_x_up(np_t *p, int64_t now, bool up);    /* the other radio got or lost its address */
 
 /* Timers, and after pick, learned, c6_ok or x_ok changed. */
@@ -83,7 +86,7 @@ unsigned np_replan(np_t *p, int64_t now);
 /* The radio carrying the network now (it has an address), else NP_NONE. */
 np_radio_t np_active(const np_t *p);
 /* A network is wanted but nothing will bring it: the radios np wants have given up (only the C6
- * can), or np wants none (the C6 pinned and down). */
+ * can: np_c6_lost(gave_up)), or np wants none (the C6 pinned and down). */
 bool np_hopeless(const np_t *p);
 
 #ifdef __cplusplus

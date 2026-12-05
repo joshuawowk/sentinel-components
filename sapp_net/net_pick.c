@@ -93,6 +93,7 @@ static unsigned plan(np_t *p, int64_t now)
         a |= NP_C6_JOIN;
         p->c6_on = true;
         p->c6_lost = false;
+        p->c6_gave_up = false;
     }
     if (!p->x_on && x) {
         a |= NP_X_JOIN;
@@ -128,6 +129,7 @@ unsigned np_start(np_t *p, int64_t now, bool fresh)
     p->t_start = now;
     p->race = both(p) && (fresh || p->learned == NP_X);
     p->c6_lost = false;
+    p->c6_gave_up = false;
     p->down = false;
     p->carrier = NP_NONE;
     unsigned a = NP_CARRIER;
@@ -163,6 +165,7 @@ unsigned np_c6_up(np_t *p, int64_t now, bool up)
     p->c6_up = up;
     if (up) {
         p->c6_lost = false;
+        p->c6_gave_up = false;
         /* The C6 carries unless the other radio does and the race is over. */
         if (p->carrier != NP_C6 && (np_active(p) != NP_X || settling(p, now))) {
             a |= set_carrier(p, NP_C6);
@@ -176,12 +179,13 @@ unsigned np_c6_up(np_t *p, int64_t now, bool up)
     return a | plan(p, now);
 }
 
-unsigned np_c6_lost(np_t *p, int64_t now)
+unsigned np_c6_lost(np_t *p, int64_t now, bool gave_up)
 {
     if (!p->c6_on || p->c6_up) {
         return 0;
     }
     p->c6_lost = true;
+    p->c6_gave_up |= gave_up;
     if (p->carrier == NP_C6 && !p->down) {
         p->down = true;
         p->t_down = now;
@@ -217,5 +221,5 @@ unsigned np_replan(np_t *p, int64_t now)
 
 bool np_hopeless(const np_t *p)
 {
-    return p->want && np_active(p) == NP_NONE && !p->x_on && (p->c6_lost || !p->c6_on);
+    return p->want && np_active(p) == NP_NONE && !p->x_on && (p->c6_gave_up || !p->c6_on);
 }

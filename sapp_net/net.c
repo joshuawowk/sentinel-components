@@ -271,7 +271,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
                 np_do(np_c6_up(&s_np, now_ms(), false));
             }
             if (missing || s_state == NET_FAILED) {
-                np_do(np_c6_lost(&s_np, now_ms()));
+                np_do(np_c6_lost(&s_np, now_ms(), s_state == NET_FAILED));
             }
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
@@ -403,6 +403,7 @@ static void on_eth(void *arg, esp_event_base_t base, int32_t id, void *data)
 
 static esp_err_t join(const char *ssid, const char *pass);
 static void c6_settled(void);
+static void auto_join(void);
 static void on_c6_ready(void *arg, esp_event_base_t base, int32_t id, void *data);
 static void np_begin(bool fresh);
 
@@ -624,7 +625,11 @@ static void c6_settled(void)
 {
     s_c6_settled = true;
     if (esp_event_post(SN_NET_EVENT, SN_NET_C6_READY, NULL, 0, pdMS_TO_TICKS(1000)) != ESP_OK) {
-        ESP_LOGE(TAG, "event queue full: the saved network is not joined");
+        if (np_on()) {
+            ESP_LOGE(TAG, "event queue full: the saved network waits for the radio choice's next tick");
+        } else {
+            auto_join();    /* one radio: join from here, as before the event */
+        }
     }
 }
 
@@ -632,6 +637,9 @@ static void c6_settled(void)
 static void auto_join(void)
 {
     char ssid[33];
+    if (!np_on() && (s_dead || s_state == NET_OFF)) {
+        return;     /* one radio and its bring-up failed: nothing joins, as before */
+    }
     if (!cfg_get_int("wifi_auto", 1) || !cfg_get_str("wifi_ssid", ssid, sizeof(ssid)) || !ssid[0]) {
         return;
     }
@@ -771,6 +779,7 @@ void net_forget(void)
     }
     s_want = false;
     s_ssid[0] = 0;
+    memset(s_pass, 0, sizeof(s_pass));
     if (s_state != NET_OFF) {
         esp_wifi_disconnect();
         s_state = NET_IDLE;
@@ -929,51 +938,106 @@ static const char *radio_word(np_radio_t r)
     return r == NP_C6 ? "c6" : r == NP_X ? x_key() : "-";
 }
 
-static void prefs_get(const char *ssid, np_pick_t *pick, np_radio_t *learned)
+/* The setting's two words as stored, so that one of them is rewritten without losing the other,
+ * even a radio key this app does not know (the C5 pinned, and this boot without it). Defaults
+ * "auto" and "-". Writers hold s_pref_lock around the read and the write. */
+static void prefs_raw(const char *ssid, char pw[16], char lw[16])
 {
     char key[12], v[40] = "";
-    *pick = NP_AUTO;
-    *learned = NP_NONE;
+    strlcpy(pw, "auto", 16);
+    strlcpy(lw, "-", 16);
     if (!ssid || !ssid[0]) {
         return;
     }
     pref_key(ssid, key);
-    if (!cfg_get_str(key, v, sizeof(v))) {
+    if (!cfg_get_str(key, v, sizeof(v)) || !v[0]) {
         return;
     }
     char *sp = strchr(v, ' ');
     if (sp) {
         *sp = 0;
-        *learned = radio_named(sp + 1);
+        if (sp[1]) {
+            strlcpy(lw, sp + 1, 16);
+        }
     }
-    np_radio_t r = radio_named(v);
-    *pick = r == NP_C6 ? NP_PIN_C6 : r == NP_X ? NP_PIN_X : NP_AUTO;
+    strlcpy(pw, v, 16);
 }
 
-static void prefs_put(const char *ssid, np_pick_t pick, np_radio_t learned)
+static void prefs_write(const char *ssid, const char *pw, const char *lw)
 {
     char key[12], v[40];
     pref_key(ssid, key);
-    if (pick == NP_AUTO && learned == NP_NONE) {
+    if (!strcmp(pw, "auto") && !strcmp(lw, "-")) {
         cfg_erase(key);
         return;
     }
-    snprintf(v, sizeof(v), "%s %s", pick == NP_PIN_C6 ? "c6" : pick == NP_PIN_X ? x_key() : "auto", radio_word(learned));
+    snprintf(v, sizeof(v), "%s %s", pw, lw);
     cfg_set_str(key, v);
+}
+
+static void prefs_get(const char *ssid, np_pick_t *pick, np_radio_t *learned)
+{
+    char pw[16], lw[16];
+    prefs_raw(ssid, pw, lw);
+    *learned = radio_named(lw);
+    np_radio_t r = radio_named(pw);
+    *pick = r == NP_C6 ? NP_PIN_C6 : r == NP_X ? NP_PIN_X : NP_AUTO;
+}
+
+/* Learned radios are written from a short-lived task, not the event task: an NVS write is too
+ * long and too deep for it. The last one asked for wins. */
+static portMUX_TYPE s_learn_mux = portMUX_INITIALIZER_UNLOCKED;
+static struct {
+    char ssid[33];
+    char word[16];
+    bool pending, running;
+} s_learn;
+
+static void learn_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        char ssid[33], word[16], pw[16], lw[16];
+        taskENTER_CRITICAL(&s_learn_mux);
+        if (!s_learn.pending) {
+            s_learn.running = false;
+            taskEXIT_CRITICAL(&s_learn_mux);
+            break;
+        }
+        memcpy(ssid, s_learn.ssid, sizeof(ssid));
+        memcpy(word, s_learn.word, sizeof(word));
+        s_learn.pending = false;
+        taskEXIT_CRITICAL(&s_learn_mux);
+        if (xSemaphoreTake(s_pref_lock, pdMS_TO_TICKS(1000)) == pdTRUE) {
+            prefs_raw(ssid, pw, lw);
+            if (strcmp(lw, word)) {
+                prefs_write(ssid, pw, word);
+            }
+            xSemaphoreGive(s_pref_lock);
+        }
+    }
+    vTaskDelete(NULL);
 }
 
 static void prefs_learn(const char *ssid, np_radio_t learned)
 {
-    np_pick_t pick;
-    np_radio_t old;
-    if (!ssid[0] || xSemaphoreTake(s_pref_lock, pdMS_TO_TICKS(1000)) != pdTRUE) {
+    if (!ssid[0]) {
         return;
     }
-    prefs_get(ssid, &pick, &old);
-    if (old != learned) {
-        prefs_put(ssid, pick, learned);
+    const char *word = radio_word(learned);     /* outside: it may take net_extra's lock */
+    taskENTER_CRITICAL(&s_learn_mux);
+    strlcpy(s_learn.ssid, ssid, sizeof(s_learn.ssid));
+    strlcpy(s_learn.word, word, sizeof(s_learn.word));
+    s_learn.pending = true;
+    bool start = !s_learn.running;
+    s_learn.running = true;
+    taskEXIT_CRITICAL(&s_learn_mux);
+    if (start && xTaskCreate(learn_task, "net-learn", 3072, NULL, 2, NULL) != pdPASS) {
+        taskENTER_CRITICAL(&s_learn_mux);
+        s_learn.running = false;
+        taskEXIT_CRITICAL(&s_learn_mux);
+        ESP_LOGW(TAG, "no memory for a task: \"%s\" keeps the radio it learned before", ssid);
     }
-    xSemaphoreGive(s_pref_lock);
 }
 
 /* The C6 joins the wanted network; before its bring-up finished, on_c6_ready() catches up. */
@@ -1134,7 +1198,7 @@ static void on_pick(void *arg, esp_event_base_t base, int32_t id, void *data)
             s_np.c6_up = net_c6_connected();
             np_begin(false);
             if (s_state == NET_FAILED) {
-                np_do(np_c6_lost(&s_np, now_ms()));
+                np_do(np_c6_lost(&s_np, now_ms(), s_state == NET_FAILED));
             }
         } else if (!s_park_rejoin && (s_dead || s_state == NET_OFF)) {
             auto_join();    /* the C6 cannot: the second radio joins the saved network */
@@ -1247,6 +1311,9 @@ static esp_err_t np_connect(const char *ssid, const char *pass, int timeout_ms)
     }
     int64_t t0 = now_ms();
     if (!(xEventGroupWaitBits(s_ev, BIT_PICK_STARTED, pdFALSE, pdFALSE, pdMS_TO_TICKS(2000)) & BIT_PICK_STARTED)) {
+        /* The event task is busy: the switch is still queued. Queue the way back behind it, so
+         * the caller's "failed" holds. */
+        esp_event_post(SN_NET_EVENT, SN_NET_PICK_RESTORE, NULL, 0, pdMS_TO_TICKS(1000));
         return ESP_ERR_TIMEOUT;
     }
     int left = timeout_ms - (int)(now_ms() - t0);
@@ -1293,23 +1360,23 @@ net_pick_t net_wifi_pick(const char *ssid)
 
 esp_err_t net_wifi_set_pick(const char *ssid, net_pick_t pick)
 {
-    char saved[33];
+    char cur[33];
     if (!ssid) {
-        if (!cfg_get_str("wifi_ssid", saved, sizeof(saved)) || !saved[0]) {
+        strlcpy(cur, s_ssid, sizeof(cur));
+        if (!cur[0] && (!cfg_get_str("wifi_ssid", cur, sizeof(cur)) || !cur[0])) {
             return ESP_ERR_NOT_FOUND;
         }
-        ssid = saved;
+        ssid = cur;
     }
     if (!ssid[0] || (pick == NET_PICK_EXTRA && !np_on()) || !s_pref_lock) {
         return ESP_ERR_INVALID_STATE;
     }
-    np_pick_t p;
-    np_radio_t l;
+    char pw[16], lw[16];
     if (xSemaphoreTake(s_pref_lock, pdMS_TO_TICKS(1000)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
     }
-    prefs_get(ssid, &p, &l);
-    prefs_put(ssid, pick == NET_PICK_C6 ? NP_PIN_C6 : pick == NET_PICK_EXTRA ? NP_PIN_X : NP_AUTO, l);
+    prefs_raw(ssid, pw, lw);
+    prefs_write(ssid, pick == NET_PICK_C6 ? "c6" : pick == NET_PICK_EXTRA ? x_key() : "auto", lw);
     xSemaphoreGive(s_pref_lock);
     if (np_on() && !strcmp(ssid, s_ssid)) {
         esp_event_post(SN_NET_EVENT, SN_NET_PICK_CONFIG, NULL, 0, pdMS_TO_TICKS(1000));
