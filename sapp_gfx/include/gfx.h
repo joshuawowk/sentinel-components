@@ -79,7 +79,69 @@ void gfx_live_view(bool on);
 bool gfx_paused(void);
 lv_display_t *gfx_display(void);
 
-/* Register shot, tap, drag, touch2, hold, holddrag, touch, rot, settle and bl on the console. */
+/*
+ * Video window: pictures go straight into the frame buffers, scaled to fit, turned to the panel's
+ * portrait scan and colour-converted by the pixel-processing accelerator (PPA) in one pass,
+ * instead of LVGL redrawing an image (about 150 ms for a full screen; this is a few ms of the
+ * accelerator's time and none of a CPU's).
+ *
+ * The window is a rectangle of the screen (logical coordinates), or all of it. LVGL keeps
+ * running around it: touch, the Tab5 Keyboard (Esc still presses the control marked with
+ * gfx_kbd_mark_escape(), so Esc can close a full-screen view) and everything outside the window.
+ * Nothing LVGL draws inside the window on the screen itself is shown while it shows pictures
+ * (the app's own image of the picture, say), and LVGL does not render there.
+ *
+ * The window steps aside by itself - pictures stop, LVGL draws its place again - while anything
+ * visible on lv_layer_top() overlaps it (a dialog, a menu, an on-screen keyboard), while another
+ * screen is loaded or a screen change animates, and while gfx_pause(true) holds. gfx_video_show()
+ * then returns ESP_ERR_INVALID_STATE: draw the picture the LVGL way meanwhile (an lv_image), so
+ * whatever shows through around the dialog is current. The next picture after that brings the
+ * window back. LVGL changes outside the window go out with the next picture (or after 80 ms
+ * when none comes).
+ *
+ * Any task may call these; gfx_video_show() takes gfx_lock while it writes the frame buffer.
+ */
+typedef enum {
+    GFX_VIDEO_RGB565 = 0,   /* as LVGL's and the JPEG decoder's RGB565 */
+    GFX_VIDEO_RGB888,       /* 3 bytes a pixel, B G R in memory (LVGL's RGB888) */
+    GFX_VIDEO_YUV420,       /* the P4's own 4:2:0 layout (JPEG decoder, PPA, H.264 encoder): 1.5
+                             * bytes a pixel, even rows U Y Y, odd rows V Y Y for each two pixels */
+} gfx_video_fmt_t;
+
+enum {
+    GFX_VIDEO_FILL = 1 << 0,        /* cover the window, cropping the picture's edges evenly,
+                                     * instead of fitting all of it with black bars */
+    GFX_VIDEO_FULL_RANGE = 1 << 1,  /* YUV: full range (JPEG); default limited (video, 16-235) */
+    GFX_VIDEO_BT709 = 1 << 2,       /* YUV: BT.709 colours (HD video); default BT.601 */
+};
+
+typedef struct {
+    const void *data;       /* the picture; any memory the PPA can read (PSRAM or internal) */
+    gfx_video_fmt_t fmt;
+    int stride;             /* pixels from one row to the next (even for YUV); 0 = x + w */
+    int x, y, w, h;         /* the part of it to show (even values for YUV): usually 0, 0 and its size */
+    unsigned flags;         /* GFX_VIDEO_* */
+} gfx_video_pic_t;
+
+/* Opens the video window at (x, y), w x h, or moves an open one there. Nothing changes on
+ * screen until the first picture. ESP_ERR_INVALID_STATE before gfx_init(). */
+esp_err_t gfx_video_open(int x, int y, int w, int h);
+/* Closes it; LVGL draws its place again. */
+void gfx_video_close(void);
+/*
+ * Shows a picture in the window: the largest scale (in steps of 1/16) that fits it, centred, the
+ * rest black (or with GFX_VIDEO_FILL the smallest that covers the window). It is on screen from
+ * the panel's next frame on, and the buffer is free again, when this returns.
+ *   ESP_OK                 shown
+ *   ESP_ERR_INVALID_STATE  no window, or it is stepped aside (see above): draw it the LVGL way
+ *   ESP_ERR_INVALID_ARG    a picture it cannot show (over 16 times the window's size, odd YUV)
+ *   ESP_ERR_TIMEOUT        the accelerator stopped answering: the window stays off from now on
+ */
+esp_err_t gfx_video_show(const gfx_video_pic_t *pic);
+/* The window is open and its last picture is on screen (it has not stepped aside since). */
+bool gfx_video_showing(void);
+
+/* Register shot, tap, drag, touch2, hold, holddrag, touch, rot, settle, bl and video on the console. */
 void gfx_register_cmds(void);
 
 /*

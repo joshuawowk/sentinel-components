@@ -390,6 +390,12 @@ static bool ppa_geometry_safe(int w, int h, int quarter_turns)
 bool board_framebuffer_put(const uint16_t *src, int w, int h, int quarter_turns, int x, int y,
                            void (*done)(void *arg), void *arg)
 {
+    return board_framebuffer_put_part(src, w, 0, 0, w, h, quarter_turns, x, y, done, arg);
+}
+
+bool board_framebuffer_put_part(const uint16_t *src, int src_w, int sx, int sy, int w, int h, int quarter_turns,
+                                int x, int y, void (*done)(void *arg), void *arg)
+{
     /* Small blocks (labels, icons) gain nothing from the accelerator, and keeping
      * them away means it only ever sees the band shapes a scrolling list produces. */
     if (!s_ppa || !s_fbs[0] || w * h < 4096 || !ppa_geometry_safe(w, h, quarter_turns)) {
@@ -401,8 +407,9 @@ bool board_framebuffer_put(const uint16_t *src, int w, int h, int quarter_turns,
     s_put_done = done;
     s_put_arg = arg;
     ppa_srm_oper_config_t op = {
-        .in = {.buffer = src, .pic_w = (uint32_t)w, .pic_h = (uint32_t)h, .block_w = (uint32_t)w,
-               .block_h = (uint32_t)h, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+        .in = {.buffer = src, .pic_w = (uint32_t)src_w, .pic_h = (uint32_t)(sy + h), .block_w = (uint32_t)w,
+               .block_h = (uint32_t)h, .block_offset_x = (uint32_t)sx, .block_offset_y = (uint32_t)sy,
+               .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
         .out = {.buffer = board_framebuffer_back(), .buffer_size = BOARD_LCD_W * BOARD_LCD_H * 2,
                 .pic_w = BOARD_LCD_W, .pic_h = BOARD_LCD_H, .block_offset_x = (uint32_t)x,
                 .block_offset_y = (uint32_t)y, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},

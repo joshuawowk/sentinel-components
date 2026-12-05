@@ -1,0 +1,42 @@
+# Adds the BLE mode (GATT central and Bluetooth Mesh provisioner) to the build: off by default
+# until bench-tested.
+#   idf.py -B build-ble -D SDKCONFIG=build-ble/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.ble" build
+# With the bench build (link on the C5's own USB port):
+#   -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench;sdkconfig.ble"
+# BLE mode (main/mode_ble.c): Bluetooth with the NimBLE host as a central and observer; the mesh
+# also advertises (broadcaster), and NimBLE's GATT server needs the peripheral role compiled in.
+# BLE 4.2 features, as ESP-IDF's mesh examples set for the ESP32-C5 (the mesh uses legacy advertising).
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+CONFIG_BT_NIMBLE_GATT_CLIENT=y
+# One connection: the GATT side holds one at a time, and the mesh provisioner's PB-GATT link
+# (BLE_MESH_PBG_SAME_TIME 1, no proxy client) runs only while the GATT side is stopped.
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
+CONFIG_BT_NIMBLE_NVS_PERSIST=n
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=5120
+CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y
+CONFIG_BT_BLE_50_FEATURES_SUPPORTED=n
+CONFIG_BT_LE_50_FEATURE_SUPPORT=n
+CONFIG_BT_LE_SCAN_DUPL_TYPE_DATA_DEVICE=y
+# The mesh provisioner in the BLE mode (C5R_MODE_BLE_MESH): PB-ADV and PB-GATT, the Configuration,
+# Health and Generic OnOff clients, the network kept in NVS, and a stack that can be stopped.
+CONFIG_BLE_MESH=y
+CONFIG_BLE_MESH_PROVISIONER=y
+CONFIG_BLE_MESH_NODE=n
+CONFIG_BLE_MESH_PB_ADV=y
+CONFIG_BLE_MESH_PB_GATT=y
+CONFIG_BLE_MESH_MAX_PROV_NODES=64
+CONFIG_BLE_MESH_CFG_CLI=y
+CONFIG_BLE_MESH_HEALTH_CLI=y
+CONFIG_BLE_MESH_GENERIC_ONOFF_CLI=y
+CONFIG_BLE_MESH_SETTINGS=y
+CONFIG_BLE_MESH_DEINIT=y
+# Segmented messages in flight: the C5 sends one acknowledged message at a time and takes one
+# answer (composition data is the long one) plus a publication; each slot is static RAM.
+CONFIG_BLE_MESH_TX_SEG_MSG_COUNT=2
+CONFIG_BLE_MESH_RX_SEG_MSG_COUNT=2

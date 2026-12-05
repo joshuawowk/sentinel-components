@@ -8,7 +8,7 @@
  *
  * Type ranges: 0x01-0x0F link and service; 0x10-0x1F IEEE 802.15.4; 0x20-0x2F Wi-Fi;
  * 0x30-0x3F BLE; 0x40-0x4F ESP-NOW; the SPI modules 0x50-0x57 CC1101, 0x58-0x5F nRF24,
- * 0x60-0x6F LoRa (SX1262 or LR2021); 0x70-0x7F service events. A mode's or module's events use
+ * 0x60-0x6F LoRa (SX1262 or LR2021); 0x70-0x7F service events; 0x80-0x8F FPV video. A mode's or module's events use
  * its own types with SRP_F_EVENT. The C5 runs one 2.4 GHz job at a time (SRP_T_SET_MODE): Wi-Fi
  * traffic makes it drop 802.15.4 frames.
  */
@@ -124,6 +124,26 @@ enum {
  */
 
 /*
+ * BLE mode (SRP_MODE_BLE), 0x30-0x3F. Layouts, codecs and the rules are in srp_ble.h; in short:
+ *   0x30 SRP_T_BLE_SCAN       request srp_ble_scan_t (5); reply empty; events srp_ble_scan_ev_t
+ *   0x31 SRP_T_BLE_CONNECT    request srp_ble_connect_t (11); reply empty; events srp_ble_conn_t (13)
+ *   0x32 SRP_T_BLE_DISCONNECT request empty; reply empty
+ *   0x33 SRP_T_BLE_DISCOVER   request empty; reply empty; events srp_ble_attr_t (24)
+ *   0x34 SRP_T_BLE_READ       request u16 handle; reply empty; event handle, status, value
+ *   0x35 SRP_T_BLE_WRITE      request handle, flags, value; reply empty; event handle, status
+ *   0x36 SRP_T_BLE_NOTIFY     event only: handle, kind, value
+ *   0x37 SRP_T_BLE_INFO       request empty or i8 tx dBm; reply srp_ble_info_t (27)
+ *   0x38 SRP_T_MESH_START     request srp_mesh_start_t (3); reply srp_mesh_started_t (8)
+ *   0x39 SRP_T_MESH_STOP      request u8 flags; reply empty
+ *   0x3A SRP_T_MESH_UNPROV    event only: srp_mesh_unprov_t (27)
+ *   0x3B SRP_T_MESH_PROV      request srp_mesh_prov_t (28); reply empty; event srp_mesh_prov_ev_t (20)
+ *   0x3C SRP_T_MESH_NODES     request u16 first; reply total, count, srp_mesh_node_t records (24)
+ *   0x3D SRP_T_MESH_CFG       request op, destination, params; reply empty; event srp_mesh_ev_t
+ *   0x3E SRP_T_MESH_MSG       request op, destination, app key index, params; reply empty; event
+ *   0x3F SRP_T_MESH_ADMIN     request op, params; reply inline (KEYS: srp_mesh_keys_t, 38)
+ */
+
+/*
  * ESP-NOW mode (SRP_MODE_ESPNOW), 0x40-0x43. Types, structs and codecs: srp_espnow.h. A plain pipe
  * for ESP-NOW frames: the C5 sends the bytes it is given and passes on what it hears; the peers
  * encrypt their own payloads, so the C5 keeps no keys and does no crypto. MAC addresses are 6
@@ -176,7 +196,21 @@ enum {
  *   0x5D SRP_T_NRF_TX      request srp_nrf_tx_t; reply empty, or SRP_ERR_DENIED with the reason;
  *                          event srp_nrf_txdone_t (8)
  *   0x5E SRP_T_NRF_STOP    request empty; reply empty
- *   0x5F unused
+ *   0x5F SRP_T_NRF_LINK    request u8 op (stop, start srp_nrf_link_t (8), send u8 len + packet);
+ *                          reply empty (send: u8 free slots); events srp_nrf_link_ev_t (16) + records
+ */
+
+/*
+ * FPV video mode (SRP_MODE_FPV), 0x80-0x84 (SRP_CAP_FPV). Receive only: the C5 listens on one
+ * channel for an ESP32 camera FPV air unit and sends its video on as JPEG frames, part by part,
+ * dropping frames the link cannot carry. Field-by-field layouts and codecs: srp_fpv.h; in short:
+ *   0x80 SRP_T_FPV_CONFIG  request srp_fpv_config_t (8: channel, flags, air ID, max frames/s);
+ *                          reply the same as applied
+ *   0x81 SRP_T_FPV_STAT    request empty; reply srp_fpv_stat_t (60)
+ *   0x82 SRP_T_FPV_FRAME   event only: srp_fpv_part_t (8-byte header, then 0-1446 bytes of JPEG)
+ *   0x83 SRP_T_FPV_AIR     event only: srp_fpv_air_t (46), the air unit's settings and statistics
+ *   0x84 SRP_T_FPV_SCAN    request srp_fpv_scan_t (4); reply u8 channels to visit; event when done:
+ *                          u8 count, then srp_fpv_found_t (10 each)
  */
 
 typedef enum {
@@ -213,6 +247,7 @@ typedef enum {
     SRP_MODE_WIFI   = 3,
     SRP_MODE_BLE    = 4,
     SRP_MODE_ESPNOW = 5,
+    SRP_MODE_FPV    = 6,        /* receive an ESP32 camera FPV air unit's video (srp_fpv.h) */
 } srp_mode_t;
 
 #define SRP_BAUD_RTSCTS 0x01u
@@ -224,6 +259,7 @@ typedef enum {
 #define SRP_CAP_BLE     (1u << 3)
 #define SRP_CAP_ESPNOW  (1u << 4)
 #define SRP_CAP_PPP     (1u << 5)
+#define SRP_CAP_FPV     (1u << 6)
 #define SRP_CAP_CC1101  (1u << 8)   /* fitted and answering */
 #define SRP_CAP_NRF24   (1u << 9)
 #define SRP_CAP_SX1262  (1u << 10)

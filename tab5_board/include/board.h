@@ -44,7 +44,7 @@ esp_err_t board_camera_reset(void);
  * is full, so it cannot say whether USB-C power is connected.
  */
 bool board_charging(void);
-void board_power_off(void);                 /* does not return on battery */
+void board_power_off(void);                 /* with a battery fitted: off, USB-C in or not */
 /*
  * Restart by resetting the whole digital system, not just the CPUs as esp_restart()
  * does on the P4. Peripherals (SDMMC, DSI, I2S...) then start from their reset state,
@@ -93,6 +93,9 @@ int board_framebuffer_back_index(void);     /* 0 .. BOARD_FB_COUNT-1 */
  */
 bool board_framebuffer_put(const uint16_t *src, int w, int h, int quarter_turns, int x, int y,
                            void (*done)(void *arg), void *arg);
+/* The same for the w x h block at (sx, sy) of a picture whose rows are src_w pixels long. */
+bool board_framebuffer_put_part(const uint16_t *src, int src_w, int sx, int sy, int w, int h, int quarter_turns,
+                                int x, int y, void (*done)(void *arg), void *arg);
 /* Rows [y0, y1) of the back buffer were written by the CPU (pushes them out of the cache). */
 void board_framebuffer_commit(int y0, int y1);
 /*

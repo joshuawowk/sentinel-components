@@ -1,0 +1,31 @@
+name: Sentinel app third-party notices
+description: >
+  Write THIRD-PARTY-NOTICES.md for a Sentinel app release: the app's own LICENSING.md, NOTICE and
+  submodule license files, then sentinel-components' notices for ESP-IDF, the registry components
+  and sentinel-components itself, with every license text in full.
+inputs:
+  output:
+    description: File to write, relative to the workspace.
+    required: false
+    default: build/THIRD-PARTY-NOTICES.md
+  name:
+    description: The app's name in the file's title. Defaults to the repository name.
+    required: false
+    default: ''
+  root:
+    description: The app's repository checkout.
+    required: false
+    default: .
+outputs:
+  file:
+    description: The file written.
+    value: ${{ inputs.output }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        ROOT: ${{ inputs.root }}
+        OUT: ${{ inputs.output }}
+        NAME: ${{ inputs.name || github.event.repository.name }}
+      run: bash "$GITHUB_ACTION_PATH/app_notices.sh" "$ROOT" "$OUT" "$NAME"

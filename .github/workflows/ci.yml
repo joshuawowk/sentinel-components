@@ -58,6 +58,34 @@ jobs:
           test "$KEY_ID" = "$(python3 tools/sign-app/sign_app.py keyid --public "$RUNNER_TEMP/k.pub.pem")"
           python3 tools/sign-app/sign_app.py verify build/a.bin build/b.bin --public "$RUNNER_TEMP/k.pub.pem"
 
+  app-notices:
+    name: App notices (script and action)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: A made-up app with its own notice and a submodule license
+        run: |
+          mkdir -p "$RUNNER_TEMP/app/lib/thing"
+          cd "$RUNNER_TEMP/app"
+          printf '# Licensing\nown code\n' > LICENSING.md
+          printf 'Thing MIT license\n' > lib/thing/LICENSE
+          printf '[submodule "thing"]\n\tpath = lib/thing\n\turl = https://example.invalid/thing\n' > .gitmodules
+      - name: The action writes the notices
+        uses: ./tools/app-notices
+        with:
+          root: ${{ runner.temp }}/app
+          output: build/THIRD-PARTY-NOTICES.md
+          name: Test App
+      - name: The file holds the app's parts and the shared notices
+        run: |
+          f=build/THIRD-PARTY-NOTICES.md
+          head -1 "$f" | grep -qx '# Third-party notices: Test App'
+          grep -q '^## Test App: LICENSING.md$' "$f"
+          grep -q '^## lib/thing: LICENSE$' "$f"
+          grep -q 'Thing MIT license' "$f"
+          grep -q '^## Newlib: COPYING.NEWLIB$' "$f"
+          test "$(grep -c '^# Part' "$f")" = 2
+
   build-all:
     name: Build every component (ESP-IDF v5.4.1, esp32p4)
     runs-on: ubuntu-latest
@@ -94,7 +122,7 @@ jobs:
     container: espressif/idf:v6.1
     steps:
       - uses: actions/checkout@v4
-      - name: Build the firmware and its bench variant
+      - name: Build the firmware, its bench variant, and the FPV and BLE modes (off by default)
         shell: bash
         working-directory: firmware/c5_radio
         run: |
@@ -102,3 +130,7 @@ jobs:
           idf.py build
           idf.py -B build-bench -D SDKCONFIG=build-bench/sdkconfig \
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
+          idf.py -B build-fpv -D SDKCONFIG=build-fpv/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.fpv" build
+          idf.py -B build-ble -D SDKCONFIG=build-ble/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.ble" build

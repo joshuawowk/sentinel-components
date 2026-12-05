@@ -205,6 +205,20 @@ static bool is_textarea(lv_obj_t *o)
 #endif
 }
 
+/* A text field that hides what is typed (a password): `kbd` shows neither its text nor the keys
+ * typed into it. */
+static bool is_secret(lv_obj_t *o)
+{
+#if LV_USE_TEXTAREA
+    return o && is_textarea(o) && lv_textarea_get_password_mode(o);
+#else
+    (void)o;
+    return false;
+#endif
+}
+
+static int64_t s_secret_us;     /* when a key last went to a password field (esp_timer) */
+
 static bool is_keyboard(lv_obj_t *o)
 {
 #if LV_USE_KEYBOARD
@@ -954,6 +968,9 @@ static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     }
     board_kbd_event_t ev;
     while (next_press(&ev)) {
+        if (s_group && is_secret(lv_group_get_focused(s_group))) {
+            s_secret_us = esp_timer_get_time();     /* `kbd` hides this key and the ones before */
+        }
         uint32_t key = handle(ev);
         if (key) {
             s_out_key = key;
@@ -1198,15 +1215,22 @@ static void cmd_kbd(int argc, char **argv)
     gfx_lock();
     lv_obj_t *f = s_group ? lv_group_get_focused(s_group) : NULL;
     int members = s_group ? (int)lv_group_get_obj_count(s_group) : 0;
-    char what[96] = "none focused";
+    char what[96] = "none focused", hidden[32];
+    bool secret = is_secret(f);
+    int64_t secret_us = secret ? INT64_MAX : s_secret_us;
     if (f) {
         lv_area_t a;
         lv_obj_get_coords(f, &a);
-        /* the first words inside tell which control it is */
+        /* the first words inside tell which control it is; never a password's */
 #if LV_USE_TEXTAREA
         const char *text = is_textarea(f) ? lv_textarea_get_text(f) : first_words(f, 0);
+        if (secret) {
+            snprintf(hidden, sizeof(hidden), "(password, %u chars)", (unsigned)strlen(text ? text : ""));
+            text = hidden;
+        }
 #else
         const char *text = first_words(f, 0);
+        (void)hidden;
 #endif
         text = text ? text : "";
         snprintf(what, sizeof(what), "focused %s at %d,%d %dx%d \"%.40s\"",
@@ -1217,8 +1241,13 @@ static void cmd_kbd(int argc, char **argv)
     board_kbd_event_t ev[8];
     uint32_t age[8];
     int n = board_kbd_history(ev, age, 8);
+    int64_t now = esp_timer_get_time();
     for (int i = 0; i < n; i++) {
         char nb[8];
+        if (now - (int64_t)age[i] * 1000 <= secret_us) {
+            console_line("key (hidden: a password field had the keys) %u ms ago", (unsigned)age[i]);
+            continue;
+        }
         console_line("key %-9s code 0x%02x mod 0x%02x %u ms ago", key_name(&ev[i], nb, sizeof(nb)), ev[i].keycode,
                      ev[i].modifier, (unsigned)age[i]);
     }
