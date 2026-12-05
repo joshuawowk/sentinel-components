@@ -61,8 +61,7 @@ extern const char page_end[] asm("_binary_page_html_end");
 static SemaphoreHandle_t s_ctl;             /* start, stop, new certificate */
 static SemaphoreHandle_t s_mtx;             /* the lockout and the counters */
 static httpd_handle_t s_srv;
-static mi_lockout_t s_lockout;
-static mi_peers_t s_peers;                  /* gave the right password: not locked out */
+static mi_peers_t s_peers;                  /* gave the right password (mirror_core.h) */
 /* Set while the server stops: a frame request then answers 503 at once instead of waiting
  * for gfx_lock, which the stopping task may hold (httpd_ssl_stop waits for the handler). */
 static volatile bool s_stopping;
@@ -127,24 +126,21 @@ static void peer_addr(httpd_req_t *req, uint8_t out[16])
 }
 
 /* True when the request carries the app password; otherwise the reply has been sent. The
- * lockouts (the mirror's and the device-wide one in sapp_auth) refuse only peers that have
- * not given the right password yet, so wrong guesses from elsewhere cannot cut off a viewer. */
+ * lockout is sapp_auth's, per peer address (mi_login_result in mirror_core.h), so wrong guesses
+ * from another host cannot block a viewer, and a trusted peer does not get unlimited guesses. */
 static bool authorize(httpd_req_t *req)
 {
     uint8_t peer[16];
     peer_addr(req, peer);
-    int64_t now = esp_timer_get_time();
+    sapp_auth_src_t src;
+    sapp_auth_src_ip(&src, peer);
+    mi_login_t lg = {.known = src.kind == SAPP_AUTH_SRC_IP};
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    bool trusted = mi_peers_has(&s_peers, peer);
-    bool blocked = !trusted && mi_lockout_blocked(&s_lockout, now);
-    int retry = mi_lockout_retry_s(&s_lockout, now);
+    lg.trusted = lg.known && mi_peers_has(&s_peers, peer);
     xSemaphoreGive(s_mtx);
-    int dev = trusted ? 0 : sapp_auth_lockout_s();
-    if (dev > 0) {
-        blocked = true;
-        retry = dev > retry ? dev : retry;
-    }
-    if (blocked) {
+    int retry = sapp_auth_lockout_src_s(&src);
+    lg.blocked = retry > 0;
+    if (!mi_login_check(&lg)) {
         static char r[12];
         snprintf(r, sizeof(r), "%d", retry);
         httpd_resp_set_hdr(req, "Retry-After", r);
@@ -162,31 +158,35 @@ static bool authorize(httpd_req_t *req)
     bool good = e == ESP_OK && mi_basic_password(hdr, pass, sizeof(pass)) && sapp_auth_check(pass);
     memset(pass, 0, sizeof(pass));
     memset(hdr, 0, sizeof(hdr));
-    if (!good) {
-        xSemaphoreTake(s_mtx, portMAX_DELAY);
+    unsigned act = mi_login_result(&lg, good);
+    xSemaphoreTake(s_mtx, portMAX_DELAY);
+    if (act & MI_LOGIN_UNTRUST) {
         mi_peers_drop(&s_peers, peer);
-        bool now_blocked = mi_lockout_fail(&s_lockout, esp_timer_get_time());
+    }
+    if (act & MI_LOGIN_TRUST) {
+        mi_peers_add(&s_peers, peer, esp_timer_get_time());
+    }
+    if (!(act & MI_LOGIN_ALLOW)) {
         s_st.refused++;
-        xSemaphoreGive(s_mtx);
-        sapp_auth_fail("mirror");
-        if (now_blocked) {
-            ESP_LOGW(TAG, "five wrong passwords in a minute: logins blocked for a minute");
-        }
-        vTaskDelay(pdMS_TO_TICKS(MI_LOGIN_DELAY_MS));
+    }
+    xSemaphoreGive(s_mtx);
+    if (act & MI_LOGIN_CLEAR) {
+        sapp_auth_ok_src(&src);
+    }
+    if (act & MI_LOGIN_ALLOW) {
+        return true;
+    }
+    if (act & MI_LOGIN_STRIKE) {
+        sapp_auth_fail_src(&src, "mirror");
+    }
+    vTaskDelay(pdMS_TO_TICKS(MI_LOGIN_DELAY_MS));
+    if (act & MI_LOGIN_BLOCKED) {
+        fail(req, "429 Too Many Requests", "too many wrong passwords, try again in a minute");
+    } else {
         httpd_resp_set_hdr(req, "WWW-Authenticate", REALM);
         fail(req, "401 Unauthorized", "wrong password");
-        return false;
     }
-    xSemaphoreTake(s_mtx, portMAX_DELAY);
-    if (!trusted) {
-        mi_lockout_ok(&s_lockout);      /* only a new viewer clears the strikes, not each frame */
-    }
-    mi_peers_add(&s_peers, peer, esp_timer_get_time());
-    xSemaphoreGive(s_mtx);
-    if (!trusted) {
-        sapp_auth_ok();
-    }
-    return true;
+    return false;
 }
 
 /* ---- the page ---- */
@@ -444,7 +444,6 @@ static void ensure_sems(void)
     if (!s_ctl) {
         s_ctl = xSemaphoreCreateMutex();
         s_mtx = xSemaphoreCreateMutex();
-        mi_lockout_init(&s_lockout);
     }
 }
 

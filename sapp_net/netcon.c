@@ -163,7 +163,9 @@ static void server_task(void *arg)
     }
     ESP_LOGI(TAG, "console on TCP port %d", port);
     while (1) {
-        int fd = accept(ls, NULL, NULL);
+        struct sockaddr_storage pa;
+        socklen_t pal = sizeof(pa);
+        int fd = accept(ls, (struct sockaddr *)&pa, &pal);
         if (fd < 0) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
@@ -198,6 +200,15 @@ static void server_task(void *arg)
             continue;
         }
         c->tp.name = "net";
+        if (pa.ss_family == AF_INET) {      /* the lockout counts per address (sapp_auth) */
+            memcpy(c->tp.peer, &((struct sockaddr_in *)&pa)->sin_addr, 4);
+            c->tp.peer_known = true;
+#if LWIP_IPV6
+        } else if (pa.ss_family == AF_INET6) {
+            memcpy(c->tp.peer, &((struct sockaddr_in6 *)&pa)->sin6_addr, 16);
+            c->tp.peer_known = true;
+#endif
+        }
         c->tp.write = client_write;
         c->tp.ctx = c;
         c->tp.drop = client_drop;

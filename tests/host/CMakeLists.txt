@@ -52,8 +52,8 @@ target_include_directories(test_remote_feed PRIVATE ${REMOTE})
 target_link_libraries(test_remote_feed PRIVATE m)
 add_test(NAME test_remote_feed COMMAND test_remote_feed)
 set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
-add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c)
-target_include_directories(test_mirror_core PRIVATE ${MIRROR})
+add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/authlock.c)
+target_include_directories(test_mirror_core PRIVATE ${MIRROR} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include)
 add_test(NAME test_mirror_core COMMAND test_mirror_core)
 
 # sapp_wg: wg_core.c and the ciphers it uses; then wireguard.c's handshake against the vectors

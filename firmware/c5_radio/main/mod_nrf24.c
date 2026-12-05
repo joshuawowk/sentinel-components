@@ -249,8 +249,11 @@ static QueueHandle_t s_linkq;           /* ESB link uplink packets (SRP_NRF_LINK
 static uint8_t s_link_ev[SRP_NRF_LINK_EV_HDR + 12 * (2 + SRP_NRF_PAYLOAD_MAX)];
 
 /* True when a newer request is waiting: the running job ends. */
-/* A transmitting job (transmit, carrier, link) was checked under one region: it ends when the
- * region changes, so a job accepted under Licensed Laboratory never runs on under US/Canada. */
+/* A transmitting job (transmit, carrier, link, packets with auto-acknowledge: srp_nrf_job_gated)
+ * was checked under one region: it ends when the region changes, so a job accepted under
+ * Licensed Laboratory never runs on under US/Canada. The region changes only in h_set_region,
+ * which runs on the link task like every handler here, so a handler's check and its j.region
+ * see the same region. */
 static volatile bool s_job_gated;
 static volatile uint8_t s_job_region;
 
@@ -698,7 +701,7 @@ static void task(void *arg)
         xQueueReceive(s_jobs, &j, portMAX_DELAY);
         s_running = j.type;
         s_job_region = j.region;
-        s_job_gated = j.type == SRP_T_NRF_TX || j.type == SRP_T_NRF_CARRIER || j.type == SRP_T_NRF_LINK;
+        s_job_gated = srp_nrf_job_gated(j.type, &j.cfg);
         switch (j.type) {
         case SRP_T_NRF_SCAN:    job_scan(&j.u.scan); break;
         case SRP_T_NRF_PACKETS: job_packets(&j.cfg); break;

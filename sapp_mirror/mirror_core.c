@@ -214,48 +214,37 @@ bool mi_basic_password(const char *header, char *pass, size_t plen)
     return ok;
 }
 
-void mi_lockout_init(mi_lockout_t *l)
+bool mi_login_check(const mi_login_t *l)
 {
-    memset(l, 0, sizeof(*l));
+    return !l->blocked || (l->known && l->trusted);
 }
 
-bool mi_lockout_blocked(const mi_lockout_t *l, int64_t now_us)
+unsigned mi_login_result(const mi_login_t *l, bool good)
 {
-    return now_us < l->blocked_until_us;
+    if (good) {
+        unsigned r = MI_LOGIN_ALLOW;
+        if (l->known) {
+            r |= MI_LOGIN_TRUST;
+        }
+        if (!l->trusted) {
+            r |= MI_LOGIN_CLEAR;            /* a new viewer, not each frame of one */
+        }
+        return r;
+    }
+    if (l->blocked) {
+        return MI_LOGIN_UNTRUST | MI_LOGIN_BLOCKED;
+    }
+    return MI_LOGIN_STRIKE;
 }
 
-int mi_lockout_retry_s(const mi_lockout_t *l, int64_t now_us)
+static bool addr_zero(const uint8_t addr[16])
 {
-    if (now_us >= l->blocked_until_us) {
-        return 0;
+    for (int i = 0; i < 16; i++) {
+        if (addr[i]) {
+            return false;
+        }
     }
-    return (int)((l->blocked_until_us - now_us + 999999) / 1000000);
-}
-
-bool mi_lockout_fail(mi_lockout_t *l, int64_t now_us)
-{
-    if (now_us < 1) {
-        now_us = 1;                     /* 0 means "no entry" */
-    }
-    l->fail_us[l->next] = now_us;
-    l->next = (l->next + 1) % MI_LOCK_FAILS;
-    int recent = 0;
-    for (int i = 0; i < MI_LOCK_FAILS; i++) {
-        recent += l->fail_us[i] && now_us - l->fail_us[i] < MI_LOCK_WINDOW_US;
-    }
-    if (recent >= MI_LOCK_FAILS) {
-        l->blocked_until_us = now_us + MI_LOCK_BLOCK_US;
-        memset(l->fail_us, 0, sizeof(l->fail_us));
-        l->next = 0;
-        return true;
-    }
-    return false;
-}
-
-void mi_lockout_ok(mi_lockout_t *l)
-{
-    memset(l->fail_us, 0, sizeof(l->fail_us));
-    l->next = 0;
+    return true;
 }
 
 void mi_peers_clear(mi_peers_t *p)
@@ -275,11 +264,14 @@ static int peer_find(const mi_peers_t *p, const uint8_t addr[16])
 
 bool mi_peers_has(const mi_peers_t *p, const uint8_t addr[16])
 {
-    return peer_find(p, addr) >= 0;
+    return !addr_zero(addr) && peer_find(p, addr) >= 0;
 }
 
 void mi_peers_add(mi_peers_t *p, const uint8_t addr[16], int64_t now_us)
 {
+    if (addr_zero(addr)) {
+        return;                             /* unknown address: never trusted */
+    }
     if (now_us < 1) {
         now_us = 1;
     }

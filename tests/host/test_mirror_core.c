@@ -1,9 +1,11 @@
-/* sapp_mirror/mirror_core.c: input lines, Basic passwords, lockout, frame hash. */
+/* sapp_mirror/mirror_core.c: input lines, Basic passwords, login decision, frame hash; and
+ * sapp_core/authlock.c, the per-source lockout. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "mirror_core.h"
+#include "sapp_authlock.h"
 #include "t.h"
 
 static void test_parse(void)
@@ -131,34 +133,141 @@ static void test_basic(void)
     CHECK(!mi_basic_password(HDR("Basic ", big), p, sizeof(p)));                        /* longer than the decoder takes */
 }
 
+static sapp_auth_src_t ip_src(uint8_t last)
+{
+    sapp_auth_src_t s = {.kind = SAPP_AUTH_SRC_IP, .id = {192, 168, 1, last}};
+    return s;
+}
+
+/* sapp_core/authlock.c: the per-source lockout the console and the mirror share. */
 static void test_lockout(void)
 {
-    mi_lockout_t l;
-    mi_lockout_init(&l);
+    sapp_authlock_t l;
+    sapp_al_init(&l);
+    sapp_auth_src_t a = ip_src(10), b = ip_src(11);
+    sapp_auth_src_t usb = {.kind = SAPP_AUTH_SRC_TRANSPORT, .id = {1}};
     int64_t t = 1000000;
     for (int i = 0; i < 4; i++) {
-        CHECK(!mi_lockout_fail(&l, t + i * 1000000LL));
+        CHECK(!sapp_al_fail(&l, &a, t + i * 1000000LL));
     }
-    CHECK(!mi_lockout_blocked(&l, t + 4000000));
-    CHECK(mi_lockout_fail(&l, t + 4000000));
-    CHECK(mi_lockout_blocked(&l, t + 5000000));
-    CHECK(mi_lockout_retry_s(&l, t + 5000000) == 59);
-    CHECK(!mi_lockout_blocked(&l, t + 64000000));
-    CHECK(mi_lockout_retry_s(&l, t + 64000000) == 0);
+    CHECK(sapp_al_retry_s(&l, &a, t + 4000000) == 0);
+    CHECK(sapp_al_fail(&l, &a, t + 4000000));
+    CHECK(sapp_al_retry_s(&l, &a, t + 5000000) == 59);  /* the right password is refused too */
+    CHECK(sapp_al_retry_s(&l, &b, t + 5000000) == 0);   /* a block on one source refuses no other */
+    CHECK(sapp_al_retry_s(&l, &usb, t + 5000000) == 0);
+    CHECK(sapp_al_retry_s(&l, &a, t + 64000000) == 0);
+
+    /* the second review's finding: a USB host guessing every minute blocks only itself */
+    sapp_al_init(&l);
+    for (int m = 0; m < 10; m++) {
+        for (int i = 0; i < 5; i++) {
+            sapp_al_fail(&l, &usb, t + m * 61000000LL + i);
+        }
+        CHECK(sapp_al_retry_s(&l, &usb, t + m * 61000000LL + 10) > 0);
+        CHECK(sapp_al_retry_s(&l, &a, t + m * 61000000LL + 10) == 0);
+    }
 
     /* spread over more than a minute: no block */
-    mi_lockout_init(&l);
+    sapp_al_init(&l);
     for (int i = 0; i < 10; i++) {
-        CHECK(!mi_lockout_fail(&l, t + i * 20000000LL));
+        CHECK(!sapp_al_fail(&l, &a, t + i * 20000000LL));
     }
-    /* a right password forgets the wrong ones */
-    mi_lockout_init(&l);
+    /* a right password forgets that source's wrong ones only */
+    sapp_al_init(&l);
     for (int i = 0; i < 4; i++) {
-        mi_lockout_fail(&l, t + i);
+        sapp_al_fail(&l, &a, t + i);
+        sapp_al_fail(&l, &b, t + i);
     }
-    mi_lockout_ok(&l);
-    CHECK(!mi_lockout_fail(&l, t + 10));
-    CHECK(!mi_lockout_blocked(&l, t + 11));
+    sapp_al_ok(&l, &a);
+    CHECK(!sapp_al_fail(&l, &a, t + 10));
+    CHECK(sapp_al_fail(&l, &b, t + 10));
+
+    /* bounded table: a new source takes the oldest slot that is not blocked */
+    sapp_al_init(&l);
+    for (int i = 0; i < 5; i++) {
+        sapp_al_fail(&l, &a, t + i);                    /* a is blocked, and the oldest */
+    }
+    for (int k = 0; k < 3 * SAPP_AL_SOURCES; k++) {
+        sapp_auth_src_t x = ip_src((uint8_t)(100 + k));
+        sapp_al_fail(&l, &x, t + 100 + k);
+    }
+    CHECK(sapp_al_retry_s(&l, &a, t + 1000) > 0);       /* not evicted by others' guesses */
+    sapp_auth_src_t last = ip_src((uint8_t)(100 + 3 * SAPP_AL_SOURCES - 1));
+    CHECK(!sapp_al_fail(&l, &last, t + 2000));          /* still counted: 2 of 5 */
+}
+
+/* One mirror request, as authorize() in mirror.c does it. Returns the action bits, or 0 when
+ * refused unchecked. */
+static unsigned login(sapp_authlock_t *al, mi_peers_t *p, const uint8_t addr[16], bool good, int64_t now)
+{
+    sapp_auth_src_t src = {0};
+    mi_login_t lg = {0};
+    static const uint8_t zero[16];
+    if (memcmp(addr, zero, 16)) {
+        src.kind = SAPP_AUTH_SRC_IP;
+        memcpy(src.id, addr, 16);
+        lg.known = true;
+    }
+    lg.trusted = lg.known && mi_peers_has(p, addr);
+    lg.blocked = sapp_al_retry_s(al, &src, now) > 0;
+    if (!mi_login_check(&lg)) {
+        return 0;
+    }
+    unsigned act = mi_login_result(&lg, good);
+    if (act & MI_LOGIN_UNTRUST) {
+        mi_peers_drop(p, addr);
+    }
+    if (act & MI_LOGIN_TRUST) {
+        mi_peers_add(p, addr, now);
+    }
+    if (act & MI_LOGIN_CLEAR) {
+        sapp_al_ok(al, &src);
+    }
+    if (act & MI_LOGIN_STRIKE) {
+        sapp_al_fail(al, &src, now);
+    }
+    return act;
+}
+
+static void test_login(void)
+{
+    sapp_authlock_t al;
+    mi_peers_t p;
+    sapp_al_init(&al);
+    mi_peers_clear(&p);
+    uint8_t nat[16] = {192, 168, 1, 1}, other[16] = {192, 168, 1, 2}, zero[16] = {0};
+    int64_t t = 1000000;
+    /* a viewer behind a NAT signs in and polls frames */
+    CHECK(login(&al, &p, nat, true, t) & MI_LOGIN_ALLOW);
+    /* a second client behind the same address guesses between the viewer's frames: the frames do
+     * not clear its strikes, so the fifth guess blocks the address */
+    for (int i = 0; i < 5; i++) {
+        CHECK(login(&al, &p, nat, false, t + 1000 + i * 10) == MI_LOGIN_STRIKE);
+        CHECK(login(&al, &p, nat, true, t + 1005 + i * 10) & MI_LOGIN_ALLOW);
+    }
+    sapp_auth_src_t nsrc = {.kind = SAPP_AUTH_SRC_IP, .id = {192, 168, 1, 1}};
+    CHECK(sapp_al_retry_s(&al, &nsrc, t + 2000) > 0);
+    /* blocked: the viewer keeps watching; the guesser's first wrong password ends the trust */
+    CHECK(login(&al, &p, nat, true, t + 3000) & MI_LOGIN_ALLOW);
+    CHECK(login(&al, &p, nat, false, t + 3010) == (MI_LOGIN_UNTRUST | MI_LOGIN_BLOCKED));
+    /* and from then on the block refuses unchecked, the right password included */
+    for (int i = 0; i < 20; i++) {
+        CHECK(login(&al, &p, nat, i == 19, t + 4000 + i) == 0);
+    }
+    /* another host is not refused, and its new sign-in does not clear the NAT's block */
+    CHECK(login(&al, &p, other, true, t + 5000) & MI_LOGIN_ALLOW);
+    CHECK(sapp_al_retry_s(&al, &nsrc, t + 5001) > 0);
+    /* after the block, the right password is a new viewer again */
+    CHECK(login(&al, &p, nat, true, t + SAPP_AL_BLOCK_US + 10000) ==
+          (MI_LOGIN_ALLOW | MI_LOGIN_TRUST | MI_LOGIN_CLEAR));
+
+    /* an unknown address (getpeername failed): never trusted, never stored, still locked out */
+    CHECK(login(&al, &p, zero, true, t) == (MI_LOGIN_ALLOW | MI_LOGIN_CLEAR));
+    CHECK(!mi_peers_has(&p, zero));
+    for (int i = 0; i < 5; i++) {
+        login(&al, &p, zero, false, t + 100 + i);
+    }
+    CHECK(login(&al, &p, zero, true, t + 200) == 0);
 }
 
 static void test_peers(void)
@@ -173,6 +282,11 @@ static void test_peers(void)
     CHECK(!mi_peers_has(&p, b));
     mi_peers_drop(&p, a);                   /* a wrong password from a trusted peer */
     CHECK(!mi_peers_has(&p, a));
+    mi_peers_add(&p, z, 150);               /* an unknown address is never stored */
+    CHECK(!mi_peers_has(&p, z));
+    for (int i = 0; i < MI_PEERS; i++) {
+        CHECK(p.seen_us[i] == 0);
+    }
     /* Full: the oldest makes room. */
     for (int i = 0; i < MI_PEERS; i++) {
         uint8_t x[16] = {10, 0, 0, (uint8_t)i};
@@ -208,6 +322,7 @@ int main(void)
     test_body();
     test_basic();
     test_lockout();
+    test_login();
     test_peers();
     test_hash();
     return DONE();
