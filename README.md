@@ -27,6 +27,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `tab5_imu/` | The BMI270 motion sensor: acceleration, rotation, temperature (Bosch's Sensor API, BSD-3-Clause) |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
+| `idf_fixes/esp_driver_sdmmc/` | ESP-IDF's SD/SDIO host driver with a fix: a transfer ends only once its DMA has written the data (opt-in, [README](idf_fixes/esp_driver_sdmmc/README.md)) |
 
 `firmware/c5_radio/` is not a component: it is the C5 radio service itself, an ESP-IDF project
 for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
