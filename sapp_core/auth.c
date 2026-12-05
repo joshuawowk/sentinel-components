@@ -2,6 +2,7 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sapp_auth.h"
@@ -94,6 +95,65 @@ static void cmd_password(int argc, char **argv)
     console_ok("password %s", pw);
 }
 
+/*
+ * The device-wide lockout for new sign-ins with the app password: 5 wrong passwords within
+ * 60 s, from any way in (console "auth", the screen mirror, an app's own login through
+ * sapp_auth_fail), refuse new sign-ins for 60 s. Connections already signed in keep working.
+ */
+#define LOCK_FAILS 5
+#define LOCK_WINDOW_US (60 * 1000000LL)
+#define LOCK_BLOCK_US (60 * 1000000LL)
+
+static portMUX_TYPE s_lock_mux = portMUX_INITIALIZER_UNLOCKED;
+static int64_t s_fail_us[LOCK_FAILS];
+static int s_fail_next;
+static int64_t s_blocked_until_us;
+
+int sapp_auth_lockout_s(void)
+{
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_lock_mux);
+    int64_t until = s_blocked_until_us;
+    portEXIT_CRITICAL(&s_lock_mux);
+    return now >= until ? 0 : (int)((until - now + 999999) / 1000000);
+}
+
+bool sapp_auth_fail(const char *who)
+{
+    int64_t now = esp_timer_get_time();
+    if (now < 1) {
+        now = 1;
+    }
+    bool started = false;
+    portENTER_CRITICAL(&s_lock_mux);
+    s_fail_us[s_fail_next] = now;
+    s_fail_next = (s_fail_next + 1) % LOCK_FAILS;
+    int recent = 0;
+    for (int i = 0; i < LOCK_FAILS; i++) {
+        recent += s_fail_us[i] && now - s_fail_us[i] < LOCK_WINDOW_US;
+    }
+    if (recent >= LOCK_FAILS) {
+        s_blocked_until_us = now + LOCK_BLOCK_US;
+        memset(s_fail_us, 0, sizeof(s_fail_us));
+        s_fail_next = 0;
+        started = true;
+    }
+    portEXIT_CRITICAL(&s_lock_mux);
+    if (started) {
+        ESP_LOGW("auth", "five wrong app passwords in a minute (last: %s): new sign-ins blocked for a minute",
+                 who ? who : "?");
+    }
+    return started;
+}
+
+void sapp_auth_ok(void)
+{
+    portENTER_CRITICAL(&s_lock_mux);
+    memset(s_fail_us, 0, sizeof(s_fail_us));
+    s_fail_next = 0;
+    portEXIT_CRITICAL(&s_lock_mux);
+}
+
 static const sapp_auth_guard_t *s_guard;
 
 void sapp_auth_set_guard(const sapp_auth_guard_t *guard)
@@ -103,10 +163,13 @@ void sapp_auth_set_guard(const sapp_auth_guard_t *guard)
 
 /*
  * auth PASSWORD       unlock this console transport (a network connection, the TinyUSB CDC
- *                     port). Each wrong password costs a second; the third ends the
- *                     connection where the transport can (its drop hook). With an app's
- *                     lockout registered (sapp_auth_set_guard), guesses here count toward it
- *                     and it blocks "auth" too.
+ *                     port). A wrong password counts toward the device-wide lockout
+ *                     (sapp_auth_lockout_s); the third on one transport ends the connection
+ *                     where the transport can (its drop hook). With an app's lockout
+ *                     registered (sapp_auth_set_guard), guesses here count toward it too and
+ *                     it blocks "auth" as well. The reply is immediate: this runs on the one
+ *                     console task every transport shares, so the delay after a wrong
+ *                     password belongs to the transport's own task (netcon waits a second).
  */
 static void cmd_auth(int argc, char **argv)
 {
@@ -119,12 +182,14 @@ static void cmd_auth(int argc, char **argv)
         return;
     }
     const sapp_auth_guard_t *g = s_guard;
-    bool blocked = g && g->blocked && g->blocked();
+    bool blocked = sapp_auth_lockout_s() > 0 || (g && g->blocked && g->blocked());
     if (blocked || argc < 2 || !sapp_auth_check(argv[1])) {
-        if (!blocked && g && g->fail) {
-            g->fail("console");
+        if (!blocked) {
+            sapp_auth_fail("console");
+            if (g && g->fail) {
+                g->fail("console");
+            }
         }
-        vTaskDelay(pdMS_TO_TICKS(1000));
         console_err(blocked ? "too many wrong passwords: try again later" : "wrong password");
         if (tp->auth_fails < 255) {
             tp->auth_fails++;
@@ -134,6 +199,7 @@ static void cmd_auth(int argc, char **argv)
         }
         return;
     }
+    sapp_auth_ok();
     if (g && g->ok) {
         g->ok();
     }

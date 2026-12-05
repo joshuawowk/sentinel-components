@@ -74,6 +74,24 @@ bool mi_lockout_fail(mi_lockout_t *l, int64_t now_us);
 /* A right password: the wrong ones before it are forgotten (a running block stays). */
 void mi_lockout_ok(mi_lockout_t *l);
 
+/*
+ * Peers that gave the right password: the lockout does not refuse them, so a host that sends
+ * wrong passwords cannot cut off a viewer who is already watching. A peer leaves the table on
+ * its first wrong password, and the oldest one makes room for a new one. Addresses are 16
+ * bytes (an IPv4 address in the first 4, the rest zero). The caller serialises calls.
+ */
+#define MI_PEERS 4
+
+typedef struct {
+    uint8_t addr[MI_PEERS][16];
+    int64_t seen_us[MI_PEERS];          /* 0 = free slot */
+} mi_peers_t;
+
+void mi_peers_clear(mi_peers_t *p);
+bool mi_peers_has(const mi_peers_t *p, const uint8_t addr[16]);
+void mi_peers_add(mi_peers_t *p, const uint8_t addr[16], int64_t now_us);
+void mi_peers_drop(mi_peers_t *p, const uint8_t addr[16]);
+
 /* ---- frames ---- */
 
 /* FNV-1a over 32-bit words; never 0, so 0 can mean "no frame yet". */

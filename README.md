@@ -114,7 +114,9 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
   Keys typed while a request is out go together in the next one (the Tab5 serves one request at
   a time). Input needs the header `X-Requested-With: sentinel-mirror`, so another site's page cannot send
   it with the browser's stored password. Five wrong passwords in a minute block logins for a
-  minute.
+  minute, but not for a browser that already gave the right password, so wrong guesses from
+  another host cannot cut off a viewer. Wrong passwords also count toward the device-wide
+  lockout in `sapp_auth.h`, which the network console shares.
 - An app calls `mirror_init()` after `gfx_init()` and `net_start()`, adds `sapp_mirror` and
   `sapp_tls` to its components and the HTTPS lines of `test_apps/build_all/sdkconfig.defaults` to its settings.
 - A view that draws straight into the frame buffers (`gfx_pause()`) is mirrored too, but the

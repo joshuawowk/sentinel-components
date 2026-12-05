@@ -32,7 +32,9 @@ extern "C" {
 void mirror_init(void);
 
 /* Start or stop the mirror and remember it in the setting "mirror". Making the certificate the
- * first time takes about a second. */
+ * first time takes about a second. Safe from the UI task or with gfx_lock held (since v0.21.0
+ * a frame request waits at most 0.5 s for gfx_lock and answers 503 while the server stops);
+ * the same holds for mirror_new_cert() and mirror_reload_cert(). */
 esp_err_t mirror_set_on(bool on);
 bool mirror_is_on(void);
 

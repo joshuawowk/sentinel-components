@@ -22,6 +22,11 @@ typedef struct {
  * First call in app_main(). Gives USB-C back to the USB-Serial-JTAG console if a previous
  * run left the PHYs remapped, initialises NVS and the settings store, hooks the log into
  * the ring buffer and starts the console on USB-Serial-JTAG.
+ *
+ * It never erases NVS. When NVS cannot be opened (for example ESP_ERR_NVS_NO_FREE_PAGES or
+ * ESP_ERR_NVS_NEW_VERSION_FOUND) it logs an error and returns that error; the app keeps
+ * running with its own settings unavailable (reads fall back to the launcher's shared values,
+ * writes fail). The app should tell the user, for example on screen.
  */
 esp_err_t sapp_init(const sapp_info_t *info);
 const sapp_info_t *sapp_info(void);

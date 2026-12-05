@@ -706,7 +706,10 @@ static uint16_t hexcfg(const char *key, uint16_t def)
     if (!cfg_get_str(key, b, sizeof(b)) || !b[0]) {
         return def;
     }
-    return (uint16_t)strtoul(b, NULL, 0);
+    /* Always hex, "0x" optional: "0303" is 0x0303, not octal. */
+    char *end;
+    unsigned long v = strtoul(b, &end, 16);
+    return (*end || end == b || v > 0xFFFF) ? def : (uint16_t)v;
 }
 
 static esp_err_t do_enter_hid(void)
