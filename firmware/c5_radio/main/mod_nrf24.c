@@ -82,7 +82,11 @@ static const char *TAG = "nrf24";
 #define RPD_MIN_US 170                  /* RPD is valid after this long in RX */
 #define TX_WAIT_US 100000               /* longest wait for TX_DS or MAX_RT */
 #define YIELD_US 3000                   /* busy work between two vTaskDelay(1) */
-#define LINK_YIELD_US 20000             /* the ESB link's busy polling between two vTaskDelay(1) */
+/* The ESB link's busy polling between two vTaskDelay(1): five ticks, so a yield (which can last
+ * up to a tick: 10 ms at this image's CONFIG_FREERTOS_HZ of 100) costs at most a sixth of the time.
+ * The link task (priority 10) preempts this task (5) whenever a frame comes in either way. */
+#define LINK_YIELD_US (5 * portTICK_PERIOD_MS * 1000)
+#define TICK_US (portTICK_PERIOD_MS * 1000)
 #define LINK_BATCH_US 2000              /* acknowledgement payloads wait this long for company */
 #define LINK_STATS_US 100000            /* an event with the counters alone this often */
 
@@ -596,24 +600,30 @@ static void job_link(const srp_nrf_link_t *l, const srp_nrf_cfg_t *checked)
         if (fast) {
             queued = xQueueReceive(s_linkq, &p, 0) == pdTRUE;
         } else {
-            /* Wait for a queued packet or the poll time, whichever comes first. */
+            /* Wait for a queued packet or the poll time, whichever comes first. A wait of at least
+             * a tick and a millisecond blocks on the queue (a packet wakes it at once, and the idle
+             * task runs); a shorter one spins, because the tick is too coarse for it. */
             int64_t until = esp_timer_get_time() + (int64_t)l->idle_ms * 1000;
             while (!superseded()) {
+                int64_t left = until - esp_timer_get_time();
+                if (left >= TICK_US + 1000) {
+                    TickType_t ticks = (TickType_t)((left - 1000) / TICK_US);
+                    if (xQueueReceive(s_linkq, &p, ticks) == pdTRUE) {
+                        queued = true;
+                        break;
+                    }
+                    busy_t0 = esp_timer_get_time();
+                    continue;
+                }
                 if (xQueueReceive(s_linkq, &p, 0) == pdTRUE) {
                     queued = true;
                     break;
                 }
-                int64_t left = until - esp_timer_get_time();
                 if (left <= 0) {
                     break;
                 }
-                if (left >= 2000) {
-                    vTaskDelay(1);      /* also lets the idle task run */
-                } else {
-                    esp_rom_delay_us(left > 200 ? 200 : (uint32_t)left);
-                }
+                esp_rom_delay_us(left > 100 ? 100 : (uint32_t)left);
             }
-            busy_t0 = esp_timer_get_time();
             if (superseded()) {
                 break;
             }
