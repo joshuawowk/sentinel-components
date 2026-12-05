@@ -40,7 +40,7 @@ also owns sentinel-bootloader (the launcher) and reviews and releases other thre
 | PR | What | Waits on |
 |---|---|---|
 | #50 | `sapp_net`: raw frame hook and raw send for USB Ethernet | The USB Ethernet adapters (not bought yet); compile-checked only |
-| #55 | `sapp_net`: Wi-Fi radio per network (C6 or C5) with failover | Device results with the ESP32-C5 kit on the Tab5's USB-A port |
+| #55 | `sapp_net`: Wi-Fi radio per network (C6 or C5) with failover | **Device test failed 2026-12-05:** the probe app (`test_apps/c5_wifi`, ESP-IDF 6.1) panics about 2 s after every start, before any Wi-Fi step, so the sapp_net change is neither proven nor disproven. Do not merge until the probe boots and the test passes. The branch carries its own `RESUME.md` with the suspects and next steps: drop that file from the merge so it does not replace this one |
 | #58 | `sapp_radio`: link rate on USB-UART bridges | A device test on the CH343 bridge (the FPV receiver app is its first user; paused) |
 
 ### Next
