@@ -6,12 +6,21 @@
  *
  *   GET  /api/v1/info            {"api": 1, "app": <project name>, "name", "wait_s"}
  *   POST /api/v1/login, /logout, GET /api/v1/session    as the launcher's
- *   GET  /api/v1/status          {"app": {"project", "name", "version", "uptime_s", "time"},
+ *   GET  /api/v1/status          {"app": {"project", "name", "version", "uptime_s", "time",
+ *                                 "pages", "location", "alert_seq"},
  *                                 "wifi": {"ip"}, "remote": {"sessions"}}
  *   POST /api/v1/return          back to Sentinel (sapp_return_to_launcher)
  *   POST /api/v1/apps/start      {"name": <project or shown name>}: another app, through the
  *                                 launcher (sapp_handoff). Return and start answer 409 while
  *                                 either is already under way.
+ *   POST /api/v1/location        {"lat", "lon", "acc_m", "time", "alt_m"?, "speed_mps"?,
+ *                                 "course_deg"?}: the phone's position (time: Unix seconds of the
+ *                                 fix). 204; 400 out of range; 404 unless the app turned it on
+ *                                 (sapp_remote_location), which status shows as "location": true
+ *   GET  /api/v1/alerts?after=n  {"run", "seq", "alerts": [{"seq", "time", "title", "text"}]}:
+ *                                 the app's alerts newer than n (sapp_remote_notify), oldest
+ *                                 first. "run" is new each start of the app: when it changes,
+ *                                 start again from 0. status carries "alert_seq", the newest
  *   /app/...                     the app's own pages (sapp_remote_set_handler), signed in
  *
  * The launcher hands over its certificate, password record and session key while web control is
@@ -28,6 +37,7 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include "esp_err.h"
 #include "esp_http_server.h"
 
@@ -55,6 +65,26 @@ bool sapp_remote_active(void);
 typedef esp_err_t (*sapp_remote_handler_t)(httpd_req_t *req, const char *path);
 void sapp_remote_set_handler(sapp_remote_handler_t fn);
 void sapp_remote_headers(httpd_req_t *req);
+
+/*
+ * The phone's position, from the companion app (it sends one every 5 to 10 s while status says
+ * "location": true). Off until the app turns it on; turning it off drops the last fix. Any task.
+ */
+void sapp_remote_location(bool on);
+typedef struct {
+    double lat, lon;                /* degrees, WGS 84 */
+    float acc_m;                    /* horizontal accuracy, meters */
+    float alt_m, speed_mps, course_deg;     /* NAN when the phone did not send them */
+    uint32_t time;                  /* Unix seconds of the fix, by the phone's clock */
+    uint32_t age_ms;                /* since it arrived, by the Tab5's own uptime */
+} sapp_fix_t;
+/* The newest fix that arrived under 60 s ago; false when there is none (or location is off). */
+bool sapp_remote_location_get(sapp_fix_t *fix);
+
+/* An alert for the phone (GET /api/v1/alerts): title up to 48 bytes, text up to 200, cut at a
+ * character; control characters become spaces. The newest 16 are kept, from before the server
+ * starts too. Any task. */
+void sapp_remote_notify(const char *title, const char *text);
 
 #ifdef __cplusplus
 }

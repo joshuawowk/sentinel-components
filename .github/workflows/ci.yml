@@ -19,6 +19,45 @@ jobs:
       - name: Radio protocol tool self-test
         run: python3 tools/srp.py selftest
 
+  sign-app:
+    name: App signing (script and action)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Script self-test
+        run: python3 tools/sign-app/sign_app.py selftest
+      - name: A throwaway key and two made-up app images
+        id: key
+        run: |
+          openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/k.pem"
+          openssl pkey -in "$RUNNER_TEMP/k.pem" -pubout -out "$RUNNER_TEMP/k.pub.pem"
+          mkdir -p build
+          python3 -c "import sys; sys.path.insert(0, 'tools/sign-app'); import sign_app
+          for n in ('a', 'b'): open(f'build/{n}.bin', 'wb').write(sign_app.fake_image())"
+          { echo 'pem<<PEM_END'; cat "$RUNNER_TEMP/k.pem"; echo 'PEM_END'; } >> "$GITHUB_OUTPUT"
+      - name: The action without a key leaves the images unsigned
+        id: none
+        uses: ./tools/sign-app
+        with:
+          images: build/a.bin
+      - name: The action signs with the key
+        id: signed
+        uses: ./tools/sign-app
+        with:
+          images: build/*.bin
+          key: ${{ steps.key.outputs.pem }}
+          require: true
+      - name: Check the outputs and the signatures
+        env:
+          NONE: ${{ steps.none.outputs.signed }}
+          SIGNED: ${{ steps.signed.outputs.signed }}
+          KEY_ID: ${{ steps.signed.outputs.key-id }}
+        run: |
+          test "$NONE" = false
+          test "$SIGNED" = true
+          test "$KEY_ID" = "$(python3 tools/sign-app/sign_app.py keyid --public "$RUNNER_TEMP/k.pub.pem")"
+          python3 tools/sign-app/sign_app.py verify build/a.bin build/b.bin --public "$RUNNER_TEMP/k.pub.pem"
+
   build-all:
     name: Build every component (ESP-IDF v5.4.1, esp32p4)
     runs-on: ubuntu-latest

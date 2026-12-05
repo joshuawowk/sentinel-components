@@ -1,0 +1,60 @@
+name: Sign Sentinel app images
+description: >-
+  Appends the Sentinel signature trailer to ESP-IDF app images (each in place), so the Sentinel
+  launcher can show that an install is the published app. Without a key it leaves the images
+  unsigned and warns, unless `require` is true.
+inputs:
+  images:
+    description: The app images to sign (the build's <project>.bin, not a merged image), separated by spaces or new lines; globs work
+    required: true
+  key:
+    description: The app signing private key, PEM (pass a secret). Empty leaves the images unsigned
+    required: false
+    default: ""
+  require:
+    description: "true fails the step when the key is empty, instead of publishing unsigned images"
+    required: false
+    default: "false"
+outputs:
+  signed:
+    description: "\"true\" when every image was signed and checked"
+    value: ${{ steps.sign.outputs.signed }}
+  key-id:
+    description: The id of the key the images were signed with (16 hex digits)
+    value: ${{ steps.sign.outputs.key-id }}
+runs:
+  using: composite
+  steps:
+    - id: sign
+      shell: bash
+      env:
+        SN_KEY_PEM: ${{ inputs.key }}
+        SN_IMAGES: ${{ inputs.images }}
+        SN_REQUIRE: ${{ inputs.require }}
+      run: |
+        set -euo pipefail
+        images=($SN_IMAGES)
+        if [ "${#images[@]}" -eq 0 ]; then
+          echo "::error::no images given"
+          exit 1
+        fi
+        for f in "${images[@]}"; do
+          [ -f "$f" ] || { echo "::error::$f: no such file"; exit 1; }
+        done
+        if [ -z "$SN_KEY_PEM" ]; then
+          if [ "$SN_REQUIRE" = "true" ]; then
+            echo "::error::no app signing key given, and require is true"
+            exit 1
+          fi
+          echo "::warning::no app signing key is set: ${images[*]} published unsigned"
+          echo "signed=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        key="$(mktemp -d "${RUNNER_TEMP:-/tmp}/sentinel-sign.XXXXXX")/key.pem"
+        trap 'rm -rf "$(dirname "$key")"' EXIT
+        (umask 077; printf '%s\n' "$SN_KEY_PEM" > "$key")
+        tool="$GITHUB_ACTION_PATH/sign_app.py"
+        python3 "$tool" sign --key "$key" "${images[@]}"
+        python3 "$tool" verify --key "$key" "${images[@]}"
+        echo "signed=true" >> "$GITHUB_OUTPUT"
+        echo "key-id=$(python3 "$tool" keyid --key "$key")" >> "$GITHUB_OUTPUT"
