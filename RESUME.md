@@ -4,17 +4,57 @@ Where work in this repository stands, so a new session (or a person) can pick it
 history. Each section names the line of work, the date it describes and what comes next. Add a
 section for your own line of work rather than starting a second file.
 
+## State on 2026-12-06
+
+- **Latest release: v0.21.0**, published 2026-12-05 22:54 UTC (tag e0336b2, C5 images attached).
+  Notes: [docs/releases/v0.21.0.md](docs/releases/v0.21.0.md). It has two Wi-Fi radios in
+  `sapp_net` (#55), the network console off by default, `sapp_init()` no longer erasing NVS, the
+  USB-UART bridge link rate (#58), the BLE fixes (#73), per-source auth lockout (#75) and review
+  fixes.
+- **Merged since v0.21.0, for v0.22.0:** #76, the new `sapp_bitdec` component (POCSAG decoder and
+  a Manchester helper; host tests only), merged 2026-12-05 23:36 UTC as 60ccac7. No v0.22.0 notes
+  yet.
+- **ESP-IDF:** CI builds every component for the ESP32-P4 with v5.4.1 and v6.1, and the C5 radio
+  service with v6.1. The release job builds the C5 images with v6.1.
+- **Pins:** sentinel-bootloader (the launcher) is at v0.21.0 since its v0.1.19 (2026-12-05).
+  sentinel-timelapse is still at v0.20.0 and sentinel-openmanet at v0.18.0.
+- **Open PRs:** #50 (`sapp_net` raw frame hook and raw send for USB Ethernet). It stays open and
+  waits on parts (ClickUp CLKUP-3812, to do): the USB Ethernet adapters are not bought, and the
+  PR is compile-checked only.
+- **Next:** a follow-up PR with the open items below, then v0.22.0 (with #76); merge #50 after it
+  has a device result and green CI.
+
+### Follow-ups (open)
+
+- Mirror lockout is per address (`sapp_mirror/mirror_core.c`, `mi_login_result`). A client that
+  shares the viewer's address can cut the viewer off for up to 60 s with 6 wrong passwords.
+  Direction: give an authenticated viewer a session token that works through a block.
+- The network console drops the connection on the third wrong password before its `@err` reply
+  is sent. Send the reply first.
+- The mirror's 429 for a wrong password during a block has no `Retry-After`. The pre-check 429
+  has one.
+- An app's own guard (`sapp_auth_set_guard`) is not per source. Changing that changes the guard
+  signature in every app repository.
+- `gfx_init()` before `board_display_init()` starts the UI task, which asserts on a NULL
+  `s_frame_done` (`tab5_board/display.c:453`). The order is documented in `gfx.h`. A guard that
+  makes `gfx_init()` log and return would make the mistake fail cleanly. It changes API behavior,
+  so it waits.
+- Device checks not yet run: the TinyUSB CDC console under lockout, and C5 nRF24 region gating
+  (no E01 module fitted).
+- Review findings 9, 16, 19, 20 and 26 and the `con_port` docs from the 2026-12-04 review.
+- The launcher's C5 image should move to v0.21.0 or later. The older image gives the Wi-Fi Tools
+  presence calibration no CSI records.
+
 ## Repository state (core repos)
 
-State on 2026-12-05 15:45 UTC. Worked in the project thread "Roadmap: core Sentinel repos", which
+State on 2026-12-05 15:45 UTC (the v0.20.0 era; the block above is current). Worked in the project thread "Roadmap: core Sentinel repos", which
 also owns sentinel-bootloader (the launcher) and reviews and releases other threads' changes here.
 
 ### Where things are
 
-- **Latest release: v0.20.0** (tag on 8244038, published 2026-12-05 15:12 UTC). Its successor
-  v0.21.0 has notes in [docs/releases/v0.21.0.md](docs/releases/v0.21.0.md). On 2026-12-05 it is not
-  tagged; check with `gh release view v0.21.0`.
-- **Releases this project:** v0.1.0 (2026-12-02) to v0.20.0 (2026-12-05).
+- **Release v0.20.0** (tag on 8244038, published 2026-12-05 15:12 UTC), then v0.21.0 (2026-12-05
+  22:54 UTC, see the block above).
+- **Releases this project:** v0.1.0 (2026-12-02) to v0.21.0 (2026-12-05).
   Each release's notes are in [docs/releases/](docs/releases/).
 - **Apps pin a tag** of this repository (ESP-IDF component manager `git` + `version`, or a
   submodule in the launcher). Nothing changes for an app until it moves its pin.
@@ -40,16 +80,16 @@ also owns sentinel-bootloader (the launcher) and reviews and releases other thre
 
 | PR | What | Waits on |
 |---|---|---|
-| #50 | `sapp_net`: raw frame hook and raw send for USB Ethernet | The USB Ethernet adapters (not bought yet); compile-checked only |
+| #50 | `sapp_net`: raw frame hook and raw send for USB Ethernet | The USB Ethernet adapters (not bought yet; CLKUP-3812); compile-checked only |
 
 ### Next
 
-- Release v0.21.0 (notes in `docs/releases/v0.21.0.md`) with #73 once its owner has run the Tab5 device test.
-- Merge #50 when it has its device result and green CI. #55 and #58 are merged (2026-12-05).
+Done: v0.21.0 was released on 2026-12-05 with #73. #55, #58, #73 and #75 are merged. See the
+block at the top for what is next.
 
 ## Two Wi-Fi radios: C6/C5 choice and failover (#55)
 
-State on 2026-12-05. ClickUp CLKUP-3773 part 2, "5 GHz Wi-Fi for apps"; part 1 was #36. Branch
+State on 2026-12-05; merged as #55 and released in v0.21.0. ClickUp CLKUP-3773 part 2, "5 GHz Wi-Fi for apps"; part 1 was #36. Branch
 `claude/project-thread-g8qfsb`. This section replaces the branch's own RESUME.md, which the merge
 of main into the branch dropped.
 
@@ -104,7 +144,7 @@ provisioner); reviewed and merged by the core repos thread.
 
 - **In v0.20.0, off by default.** `firmware/c5_radio/sdkconfig.ble` turns on Bluetooth, NimBLE and
   ESP-BLE-MESH; CI builds that variant; the released C5 images do not include it.
-- **#73 (on main, after v0.20.0)**: `MESH_START` with FRESH no longer asserts (it starts the stack,
+- **#73 (in v0.21.0)**: `MESH_START` with FRESH no longer asserts (it starts the stack,
   erases through `esp_ble_mesh_deinit(erase_flash)` and starts again); a new network has its app
   key on the first start (`MESH_START` waits for `PROV_ENABLE_COMP`, up to 1.5 s); scan counters
   are per scan; two segmented-message slots each way (4,552 B less static RAM); the Tab5 waits up
@@ -112,7 +152,8 @@ provisioner); reviewed and merged by the core repos thread.
 - **Bench on an ESP32-C5 (ESP-IDF 6.1, after #73):** free heap at idle 158,184 B with the BLE build
   (about 198,600 B without it); 105,384 B in BLE mode; 88,748 B with the mesh running (lowest
   83,864 B). Three enter/leave cycles leave the heap unchanged. Scans drop nothing.
-- **Left:** a GATT connect test (the Tab5 device test, with a second ESP32-C5 as the peripheral);
+- **Left:** a GATT connect test (#73's device test passed except GATT: no peripheral was on the
+  bench; a `sapp_blehid` app as the peripheral is the lead);
   then a PR that turns the mode on by default. `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY` would give back
   about 20 KB of IRAM but is marked experimental and has not been tried.
 
