@@ -10,7 +10,7 @@ nRF24 modules were added; the 802.15.4 mode and the core were run on a XIAO ESP3
 Later on 2026-12-04 the FPV video mode (receive only) was added (in the shipped images since v0.22.0), and on 2026-12-05 the BLE mode.
 The BLE mode was run on the XIAO on 2026-12-05 (scan, enter and leave, mesh) and 2026-12-07 (GATT connect, read and disconnect, 3 of 3 cycles
 with a Tab5 as the peripheral, on the USB image); it is in the shipped images since v0.23.0, without the mesh provisioner
-(`sdkconfig.mesh` adds it) and with the Bluetooth controller's code in flash, so that the FPV mode still has its heap on the UART image.
+(`sdkconfig.mesh` adds it; since v0.25.0 a second image, `sentinel-radio-mesh`, ships it, and its hello sets `SRP_CAP_BLE_MESH`) and with the Bluetooth controller's code in flash, so that the FPV mode still has its heap on the UART image.
 
 ## Layout
 
@@ -22,7 +22,7 @@ with a Tab5 as the peripheral, on the USB image); it is in the shipped images si
 | `sdkconfig.defaults` | Target esp32c5, 8 MB flash; the log on the C5's USB port, so the UART carries only the protocol; the FPV mode (since v0.22.0) and Bluetooth with the BLE mode (since v0.23.0, the controller's code in flash), so every build includes both |
 | `partitions.csv` | NVS, PHY data and one 3 MB app, for all the radio modes together |
 | `sdkconfig.fpv` | The FPV video mode's one line, `CONFIG_C5R_MODE_FPV=y`. `sdkconfig.defaults` has it since v0.22.0, so every build includes the mode; the file stays for the old command. (`sdkconfig.ble` is gone: its options moved into `sdkconfig.defaults` in v0.23.0, and a build command that still names it must drop it) |
-| `sdkconfig.mesh` | The Bluetooth Mesh provisioner in the BLE mode (ESP-BLE-MESH options; `C5R_MODE_BLE_MESH` follows). Not in the shipped images since v0.23.0: it costs every mode about 14 KB of heap. Add it after `sdkconfig.defaults` (and before `sdkconfig.bench` for the USB build) for the IoT setup app's mesh features |
+| `sdkconfig.mesh` | The Bluetooth Mesh provisioner in the BLE mode (ESP-BLE-MESH options; `C5R_MODE_BLE_MESH` follows). Not in the stock images since v0.23.0: it costs every mode about 14 KB of heap. Since v0.25.0 each release also ships it as the second C5 image `sentinel-radio-mesh` (`c5-radio-mesh-uart.bin`, and `c5-radio-mesh-usb.bin` with `sdkconfig.bench`), which an app asks for with `CONFIG_SAPP_RADIO_IMAGE="sentinel-radio-mesh"`; hello then reports `SRP_CAP_BLE_MESH` (bit 7), set in `main/mode_ble.c` when `C5R_MODE_BLE_MESH` is on. To build it yourself, add it after `sdkconfig.defaults` (and before `sdkconfig.bench` for the USB build) for the IoT setup app's mesh features |
 | `sdkconfig.bench` | USB build: the protocol on the C5's USB port, the log on UART0. For a PC on the bench, or the Tab5's USB-A port (`RADIO_LINK_USB`) |
 | `main/modes.h`, `modes.c` | Where radio modes and SPI modules plug in; tested by `tests/host/test_c5_modes.c` |
 | `main/modes_table.c` | The modes and modules built in, one line each |

@@ -23,7 +23,8 @@ config C5R_MODE_BLE_MESH
         Adds the mesh requests (MESH_START and the rest) to the BLE mode: the C5 provisions and
         configures Bluetooth Mesh nodes with ESP-BLE-MESH and keeps the network in its NVS.
         Needs ESP-BLE-MESH with the provisioner and the Configuration, Health and Generic OnOff
-        clients, which sdkconfig.mesh switches on. Not in the shipped images: the mesh's static
+        clients, which sdkconfig.mesh switches on. Not in the stock images: the mesh's static
         buffers take about 14 KB of RAM from every mode, which the FPV mode cannot spare on the
-        UART image. Left out, the mesh requests answer SRP_ERR_UNSUPPORTED and the firmware is
-        smaller.
+        UART image. A release ships it as a second image (sentinel-radio-mesh, since v0.25.0), and
+        hello then reports SRP_CAP_BLE_MESH. Left out, the mesh requests answer
+        SRP_ERR_UNSUPPORTED and the firmware is smaller.

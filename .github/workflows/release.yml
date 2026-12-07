@@ -53,13 +53,18 @@ jobs:
   # manager downloads: each one merged (bootloader, partition table, app) to be written at
   # offset 0. c5-radio-uart.bin carries the link on UART0 (the wiring to the Tab5, or a board's
   # USB-UART bridge on the Tab5's USB-A port); c5-radio-usb.bin carries it on the C5's own USB
-  # port (sdkconfig.bench). c5-radio-SHA256SUMS.txt lists both (its own name: a release may have other checksum files).
+  # port (sdkconfig.bench). c5-radio-mesh-uart.bin and c5-radio-mesh-usb.bin are the same two with
+  # the Bluetooth Mesh provisioner built in (sdkconfig.mesh; the launcher's image sentinel-radio-mesh,
+  # which an app asks for with CONFIG_SAPP_RADIO_IMAGE). c5-radio-SHA256SUMS.txt lists them all (its
+  # own name: a release may have other checksum files).
+  # A tag whose source has no SRP_CAP_BLE_MESH (before v0.25.0) gets only the first two.
   c5-pick:
     name: Find a release without C5 images
     needs: publish
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.pick.outputs.tag }}
+      mesh: ${{ steps.pick.outputs.mesh }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,10 +85,24 @@ jobs:
           if ! git cat-file -e "$tag:firmware/c5_radio/CMakeLists.txt" 2>/dev/null; then
             echo "$tag has no C5 radio service"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if [ -z "${WANT:-}" ] && gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx 'c5-radio-uart.bin'; then
-            echo "$tag already has its C5 images"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+          # The mesh images need a tag whose firmware reports SRP_CAP_BLE_MESH in hello (v0.25.0 on).
+          mesh=false
+          if git cat-file -e "$tag:firmware/c5_radio/sdkconfig.mesh" 2>/dev/null &&
+             git show "$tag:sapp_radio/shared/srp_msg.h" | grep -q 'define SRP_CAP_BLE_MESH'; then
+            mesh=true
           fi
-          echo "C5 images for $tag"; echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -z "${WANT:-}" ]; then
+            have=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            need='c5-radio-uart.bin'
+            [ "$mesh" = true ] && need="$need c5-radio-mesh-uart.bin"
+            missing=
+            for a in $need; do echo "$have" | grep -qx "$a" || missing="$missing $a"; done
+            if [ -z "$missing" ]; then
+              echo "$tag already has its C5 images"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          echo "C5 images for $tag (mesh images: $mesh)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"; echo "mesh=$mesh" >> "$GITHUB_OUTPUT"
 
   c5-build:
     name: Build the C5 images (ESP-IDF v6.1, esp32c5)
@@ -95,9 +114,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.c5-pick.outputs.tag }}
-      - name: Build both links and merge each into one image
+      - name: Build both links, with and without the mesh, and merge each into one image
         shell: bash
         working-directory: firmware/c5_radio
+        env:
+          MESH: ${{ needs.c5-pick.outputs.mesh }}
         run: |
           set -euo pipefail
           . "$IDF_PATH/export.sh"
@@ -106,13 +127,29 @@ jobs:
           idf.py -B build-usb -D SDKCONFIG=build-usb/sdkconfig \
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
           idf.py -B build-usb merge-bin -o c5-radio-usb.bin
-          for d in build-uart build-usb; do
+          images=(build-uart/c5-radio-uart.bin build-usb/c5-radio-usb.bin)
+          dirs=(build-uart build-usb)
+          if [ "$MESH" = true ]; then
+            # The order is the one in sdkconfig.mesh's header: defaults, mesh, then bench.
+            idf.py -B build-mesh-uart -D SDKCONFIG=build-mesh-uart/sdkconfig \
+                -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.mesh" build
+            idf.py -B build-mesh-uart merge-bin -o c5-radio-mesh-uart.bin
+            idf.py -B build-mesh-usb -D SDKCONFIG=build-mesh-usb/sdkconfig \
+                -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.mesh;sdkconfig.bench" build
+            idf.py -B build-mesh-usb merge-bin -o c5-radio-mesh-usb.bin
+            for d in build-mesh-uart build-mesh-usb; do
+              grep -qx 'CONFIG_C5R_MODE_BLE_MESH=y' "$d/sdkconfig" || { echo "$d: CONFIG_C5R_MODE_BLE_MESH is not set"; exit 1; }
+            done
+            images+=(build-mesh-uart/c5-radio-mesh-uart.bin build-mesh-usb/c5-radio-mesh-usb.bin)
+            dirs+=(build-mesh-uart build-mesh-usb)
+          fi
+          for d in "${dirs[@]}"; do
             n=$(stat -c %s "$d/sentinel-c5-radio.bin")
             echo "$d: app $n bytes of $((0x300000)), free $((0x300000 - n))"
           done
           mkdir -p out
-          cp build-uart/c5-radio-uart.bin build-usb/c5-radio-usb.bin out/
-          (cd out && sha256sum c5-radio-uart.bin c5-radio-usb.bin > c5-radio-SHA256SUMS.txt && cat c5-radio-SHA256SUMS.txt)
+          cp "${images[@]}" out/
+          (cd out && sha256sum "${images[@]##*/}" > c5-radio-SHA256SUMS.txt && cat c5-radio-SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: c5-images
@@ -130,4 +167,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.c5-pick.outputs.tag }}
-        run: gh release upload "$TAG" out/c5-radio-uart.bin out/c5-radio-usb.bin out/c5-radio-SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          set -euo pipefail
+          # Every image the build made (the mesh pair only for a tag that has it) and the checksums.
+          gh release upload "$TAG" out/c5-radio-*.bin out/c5-radio-SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"

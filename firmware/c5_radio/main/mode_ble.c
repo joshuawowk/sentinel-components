@@ -2192,6 +2192,14 @@ static void init(svc_t *s)
 #endif
 }
 
-const c5r_mode_t c5r_mode_ble = {SRP_MODE_BLE, SRP_CAP_BLE, init, start, stop};
+/* hello reports the mesh bit only when the provisioner is built in (sdkconfig.mesh), so an app can
+ * tell a mesh image from a stock one without trying MESH_START. */
+#if CONFIG_C5R_MODE_BLE_MESH
+#define BLE_CAPS (SRP_CAP_BLE | SRP_CAP_BLE_MESH)
+#else
+#define BLE_CAPS SRP_CAP_BLE
+#endif
+
+const c5r_mode_t c5r_mode_ble = {SRP_MODE_BLE, BLE_CAPS, init, start, stop};
 
 #endif /* CONFIG_C5R_MODE_BLE */

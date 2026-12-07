@@ -1,6 +1,9 @@
 # The Bluetooth Mesh provisioner in the BLE mode (C5R_MODE_BLE_MESH, main/mode_ble.c). Not in the
-# shipped images since v0.23.0: its static buffers cost every mode about 14 KB of heap. Build an
-# image with it for the IoT setup app's mesh features:
+# stock images since v0.23.0: its static buffers cost every mode about 14 KB of heap. Since v0.25.0
+# a release ships it as a second image, named sentinel-radio-mesh in the launcher's C5 image list
+# (c5-radio-mesh-uart.bin and c5-radio-mesh-usb.bin), for the IoT setup app's mesh features: an app
+# asks for it with CONFIG_SAPP_RADIO_IMAGE="sentinel-radio-mesh". With it, hello reports
+# SRP_CAP_BLE_MESH. To build it yourself:
 #   idf.py -B build-mesh -D SDKCONFIG=build-mesh/sdkconfig -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.mesh" build
 # (add sdkconfig.bench after sdkconfig.mesh for the USB build). The mesh keeps its network in NVS
 # and writes it while the BLE mode runs, with the Bluetooth controller's code in flash

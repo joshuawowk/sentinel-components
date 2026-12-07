@@ -14,8 +14,9 @@ CONFIG_C5R_MODE_FPV=y
 # The BLE mode (GATT central, main/mode_ble.c) is in the shipped images since v0.23.0 (it was
 # sdkconfig.ble, off by default until the GATT connect test passed on 2026-12-07). C5R_MODE_BLE
 # follows these options, so it is not set here. The Bluetooth Mesh provisioner is not in the
-# shipped images: its static buffers cost every other mode about 14 KB of heap, which the FPV mode
-# cannot spare on the UART image. sdkconfig.mesh adds it (C5R_MODE_BLE_MESH follows).
+# stock images: its static buffers cost every other mode about 14 KB of heap, which the FPV mode
+# cannot spare on the UART image. sdkconfig.mesh adds it (C5R_MODE_BLE_MESH follows); a release
+# ships that build as the second image sentinel-radio-mesh.
 # Bluetooth with the NimBLE host as a central and observer; the mesh also advertises
 # (broadcaster), and NimBLE's GATT server needs the peripheral role compiled in.
 # BLE 4.2 features, as ESP-IDF's mesh examples set for the ESP32-C5 (the mesh uses legacy advertising).
@@ -40,5 +41,5 @@ CONFIG_BT_LE_SCAN_DUPL_TYPE_DATA_DEVICE=y
 # region, so this gives the heap of every mode about 22 KB back. The controller runs only in the
 # BLE mode. ESP-IDF marks the option experimental: BLE timing may suffer, and the controller's
 # interrupt waits while the flash is written (the mode keeps nothing in flash: no bonds, and the
-# mesh, which stores its network, is not in these images).
+# mesh, which stores its network, is only in the sentinel-radio-mesh images).
 CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY=y
