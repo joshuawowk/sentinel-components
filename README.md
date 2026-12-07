@@ -412,7 +412,8 @@ background with `GFX_C_ACCENT_FG` text, or text on `GFX_C_CARD` or `GFX_C_BG`. A
 `GFX_C_MUTED`. An app with a complete theme of its own sets `CONFIG_SAPP_GFX_THEME=n`; the helpers
 still work.
 
-Additions from the first three apps to adopt it (all additive; nothing existing changed):
+Additions from the first three apps to adopt it (additive; two visible changes to existing layouts: a matrix set shorter than 48 px grows to 48, and
+the header's actions row is now child 2, so take it from `gfx_topbar()`'s `actions` out-parameter, not child 1):
 
 - **Focus ring through a restyle.** `gfx_style_button()` and `gfx_style_card()` strip an object's styles
   with `lv_obj_remove_style_all()`, and `kbd.c` adds its ring style to a control only once, so a live

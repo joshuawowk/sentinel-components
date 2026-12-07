@@ -917,6 +917,7 @@ static void page_followup(void)
     lv_obj_set_style_pad_row(root, 4, 0);
     static const char *LONG_PATH = "/sdcard/Documents/Reports/2026/December/North Ridge field survey/raw/transects/final-v3/field-survey-north-ridge-all-stations.csv";
     static const char *LONG_TITLE = "Serial monitor on the second USB port";
+    static const char *LONG_TITLE_C = "Serial monitor on the second USB port, connected to the field unit's debug console";
 
     /* A: status in the slot (a path and a date with a status). */
     gfx_label(root, "status slot: path, then date and status", GFX_F_SM, GFX_C_MUTED);
@@ -943,7 +944,7 @@ static void page_followup(void)
     /* C: a long title and a long status: the title stops at what the actions leave. */
     gfx_label(root, "long title and long status", GFX_F_SM, GFX_C_MUTED);
     lv_obj_t *act_c = NULL;
-    lv_obj_t *bar_c = gfx_topbar(root, LONG_TITLE, &act_c);
+    lv_obj_t *bar_c = gfx_topbar(root, LONG_TITLE_C, &act_c);
     lv_obj_set_style_bg_color(bar_c, lv_color_hex(GFX_C_RAIL), 0);
     for (int i = 0; i < 4; i++) {
         gfx_button(act_c, i == 3 ? "Exit" : "Action", GFX_BTN_NORMAL, NULL, NULL);
@@ -1101,6 +1102,8 @@ static void page_followup(void)
     lv_obj_get_coords(act_c, &ac);
     lv_obj_get_coords(msg_c, &mc);
     CHECK(tc.x2 + 2 * GFX_GAP <= ac.x1);
+    CHECK(cut(title_c, LONG_TITLE_C));                           /* the cap binds: the title ends in "..." */
+    CHECK(ac.x2 == lv_obj_get_width(lv_screen_active()) - 16 - GFX_PAD - 1);   /* the actions did not move */
     CHECK(mc.x2 + GFX_GAP < ac.x1);
     CHECK(lv_obj_get_height(title_c) == lv_font_get_line_height(GFX_F_XL));
     /* the app can set a different font later and the line follows */
@@ -1142,9 +1145,7 @@ static void page_followup(void)
     CHECK(bm1->btn_cnt == 3 && lv_area_get_height(&bm1->button_areas[0]) == GFX_CHIP_H);
     CHECK(lv_obj_get_height(m2) == 120);                         /* tall enough: left alone */
     CHECK(lv_area_get_height(&bm2->button_areas[0]) == (120 - 8) / 2);
-    CHECK(lv_obj_get_height(m3) >= 0);                           /* content height: reported, see below */
-    printf("matrix with LV_SIZE_CONTENT height: %d px (items %d)\n", (int)lv_obj_get_height(m3),
-           (int)lv_area_get_height(&((lv_buttonmatrix_t *)m3)->button_areas[0]));
+    CHECK(lv_obj_get_height(m3) == GFX_CHIP_H);                  /* content height: the minimum */
     CHECK(lv_obj_get_style_min_height(m2, LV_PART_ITEMS) != GFX_CHIP_H);    /* LVGL reads none from the items */
     /* the keyboard is a matrix too and keeps its own sizing */
     lv_obj_t *kb = lv_keyboard_create(root);
