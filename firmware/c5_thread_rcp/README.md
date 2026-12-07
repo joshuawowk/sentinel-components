@@ -35,31 +35,30 @@ linker took in.
 
 ## The two variants
 
-Both are the UART RCP (`CONFIG_OPENTHREAD_RCP_UART`): Spinel on UART0, 460800 baud, 8N1, no flow
-control (the baud rate is fixed in `main/esp_ot_config.h`). UART0's default pins on the C5 are TX
-GPIO11 and RX GPIO12 (`soc/uart_pins.h`), so both variants use the same two pins. What differs is
-what else could write to UART0.
+The names are `c5fw`'s: it picks the asset by the USB vendor id of the C5 it is attached to,
+303A (the C5's own USB port) for `usb` and any other (a CH34x or CP210x bridge, say) for `uart`.
 
 | | `uart` | `usb` |
 |---|---|---|
 | Asset | `c5-thread-rcp-uart.bin` | `c5-thread-rcp-usb.bin` |
 | Build | `sdkconfig.defaults` | `sdkconfig.defaults` then `sdkconfig.usb` |
-| Spinel | UART0, TX GPIO11, RX GPIO12 (set by hand in the config) | UART0, the default pins (the same two) |
-| Console | the C5's USB-Serial-JTAG port | off (`CONFIG_ESP_CONSOLE_NONE`) |
+| Spinel | UART0 (`CONFIG_OPENTHREAD_RCP_UART`), TX GPIO11, RX GPIO12, 460800 baud 8N1, no flow control | the C5's USB-Serial-JTAG port (`CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG`) |
+| Console | the C5's USB-Serial-JTAG port, so UART0 carries only Spinel | the UART's default console, with every log level at none; the USB port carries only Spinel |
 | Log | application log off (`LOG_DEFAULT_LEVEL_NONE`); bootloader log at error level, on the console | application log off; bootloader log off |
-| For | the XIAO ESP32-C5 wired to the Tab5 (UART0 on the M-Bus UART2 pins, as for the radio service) | a C5 board whose UART0 goes through a CH34x or CP210x USB-UART bridge to the Tab5's USB-A port, like the Waveshare ESP32-C5 kit |
+| For | a C5 attached by a UART: the XIAO ESP32-C5 wired to the Tab5 (UART0 on the M-Bus UART2 pins, as for the radio service), and a board whose UART0 goes through a CH34x or CP210x USB-UART bridge to the Tab5's USB-A port, like the Waveshare ESP32-C5 kit | a C5 attached by its own USB port: a bench PC running `ot-daemon` or `pyspinel`, or a C5 on the Tab5's USB-A port for whatever host side comes later |
 
-**The names are not the radio service's.** `c5_radio`'s `uart` and `usb` images differ in the
-link (UART0, or the C5's own USB port), and a bridge board takes its `uart` image. Here both
-variants are Spinel on UART0, and `usb` is the one for a bridge board, because it is the one with
-nothing else on UART0. `c5fw` picks the asset by the attached C5's USB vendor id (303A, the
-C5's own port, is `usb`; any other, such as a bridge, is `uart`). The launcher entry for
-`thread-rcp` has to say which file each link takes, and this mapping is the open question for
-that pull request.
+UART0's default pins on the C5 are TX GPIO11 and RX GPIO12 (`soc/uart_pins.h`), which is where a
+bridge board's USB-UART chip is wired, so the `uart` image serves bridge boards as it is. The baud
+rate is fixed in `main/esp_ot_config.h`.
 
-A host cannot use the C5's own USB port for Spinel on the Tab5: the P4's OpenThread host has
-UART and SPI Spinel interfaces only (`components/openthread/src/port` in ESP-IDF 6.1). This
-directory therefore has no USB-Serial-JTAG RCP variant.
+In ESP-IDF 6.1 `CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG` depends on the console's secondary output
+being USB-Serial-JTAG and on no OpenThread console there, which is why `sdkconfig.usb` makes the
+UART the primary console. `build.sh` checks the resolved options, since a choice that cannot be
+met falls back to the UART RCP without an error.
+
+On the Tab5 the P4's OpenThread host has UART and SPI Spinel interfaces only
+(`components/openthread/src/port` in ESP-IDF 6.1), so a Tab5 cannot use the `usb` image until a
+host side for USB exists. That is the launcher's and the app's to decide, not this image's.
 
 ## Build
 
@@ -89,7 +88,7 @@ the `build.sh` step of the CI run):
 | Image | Merged image | App | Free in the 1 MB partition | HP SRAM used |
 |---|---|---|---|---|
 | `c5-thread-rcp-uart.bin` | 370,608 bytes | 305,072 bytes | 743,504 bytes | 90,162 bytes of 320,928 |
-| `c5-thread-rcp-usb.bin` | 368,384 bytes | 302,848 bytes | 745,728 bytes | 89,854 bytes of 320,928 |
+| `c5-thread-rcp-usb.bin` | 357,840 bytes | 292,304 bytes | 756,272 bytes | 87,042 bytes of 320,928 |
 
 The merged image is the second-stage bootloader at 0x2000, the partition table at 0x8000 and the
 app at 0x10000, with 0xFF between, written at offset 0. `partitions.csv` is the example's: NVS
@@ -115,17 +114,30 @@ host sends Spinel's reset command, and the RCP restarts and answers with a reset
 The OpenThread host driver is expected to send it when it starts (not checked in its source), and
 none of this has been tried against this image.
 
+## Tested
+
+On 2026-12-07, the `usb` image from a local build (sha256
+`94dd99fae247263f4ef7cddc7b1dd08b44c322c3b306e17f8d54d1b97f60bfa1`) was written to a XIAO ESP32-C5
+over its USB-Serial-JTAG port, after a backup of the whole flash. One Spinel `PROP_VALUE_GET`
+(HDLC-lite, from a PC) was answered for each of two properties, and the XIAO was then restored
+from the backup and the read-back hash matched:
+
+- `PROTOCOL_VERSION`: major 4, minor 3.
+- `NCP_VERSION`: `openthread-esp32/fff9895c-b678a4f; esp32c5;  2026-12-07 23:51:27 UTC`.
+- Before the request, 244 bytes were waiting on the USB port: the chip's ROM boot banner
+  (`ESP-ROM:esp32c5-eco2-...`), which the chip writes before any image code runs. A host sees
+  those bytes ahead of the first frame.
+
+No network was scanned, joined or formed. The `uart` image has not been run.
+
 ## Not tested yet
 
-Nothing here has run on a C5. It has been built, and its images checked for layout, and no more.
-
-- Boot, and a Spinel conversation with a host: protocol version and the RCP's capabilities, from
-  a PC (`ot-daemon`, `pyspinel`) and from the Tab5's P4.
+- The `uart` image: boot, and Spinel over UART0, from a PC and from the Tab5's P4.
+- The `usb` image on a Tab5's USB-A port, and with a real host (`ot-daemon`, `pyspinel`) rather than
+  one hand-made request.
 - The in-band reset, from a cold start and while the RCP is running.
 - 460800 baud through a CH34x and a CP210x bridge, and the XIAO's wiring to the Tab5.
-- What UART0 carries at reset on the `usb` variant: the chip's ROM boot banner is written before
-  any image code runs and is not the image's to switch off, so a host may see a few bytes ahead of
-  the first frame.
+- What UART0 carries at reset on the `usb` image (its ROM banner on UART0, if any).
 - That `c5fw` writes, restores and starts the image: only its checks were reproduced.
 - The release workflow's `thread-pick`, `thread-build` and `thread-attach` jobs, which run for a
   release and have not run yet. CI runs `build.sh`, which is what `thread-build` runs.

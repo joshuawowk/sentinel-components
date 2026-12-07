@@ -51,9 +51,9 @@ jobs:
 
   # The Thread radio co-processor (firmware/c5_thread_rcp) as two more C5 images for the launcher's
   # companion radio firmware manager, the same kind of merged image written at offset 0:
-  # c5-thread-rcp-uart.bin (Spinel on UART0 GPIO11 and GPIO12, console on the C5's USB-Serial-JTAG)
-  # and c5-thread-rcp-usb.bin (Spinel on UART0's default pins for a board whose UART0 goes through
-  # a USB-UART bridge, no console, no log). c5-thread-rcp-SHA256SUMS.txt lists them (its own file,
+  # c5-thread-rcp-uart.bin (Spinel on UART0, GPIO11 and GPIO12: the wiring to the Tab5, or a board's
+  # USB-UART bridge) and c5-thread-rcp-usb.bin (Spinel on the C5's own USB-Serial-JTAG port), the
+  # names c5fw picks by the C5's USB vendor id. c5-thread-rcp-SHA256SUMS.txt lists them (its own file,
   # so it does not replace c5-radio-SHA256SUMS.txt). A tag whose source has no
   # firmware/c5_thread_rcp (before the release that adds it) gets nothing. workflow_dispatch with
   # c5_tag attaches them to that release, as it does the C5 radio service images.

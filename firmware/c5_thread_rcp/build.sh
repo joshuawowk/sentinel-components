@@ -25,18 +25,20 @@ for d in build build-usb; do
     need $d 'CONFIG_IDF_TARGET="esp32c5"'
     need $d 'CONFIG_OPENTHREAD_ENABLED=y'
     need $d 'CONFIG_OPENTHREAD_RADIO=y'
-    need $d 'CONFIG_OPENTHREAD_RCP_UART=y'
     need $d '# CONFIG_OPENTHREAD_RCP_SPI is not set'
     need $d '# CONFIG_OPENTHREAD_RCP_SPINEL_CONSOLE is not set'
     need $d 'CONFIG_LOG_DEFAULT_LEVEL_NONE=y'
     need $d 'CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"'
 done
+need build 'CONFIG_OPENTHREAD_RCP_UART=y'
 need build 'CONFIG_OPENTHREAD_UART_PIN_MANUAL=y'
 need build 'CONFIG_OPENTHREAD_UART_TX_PIN=11'
 need build 'CONFIG_OPENTHREAD_UART_RX_PIN=12'
 need build 'CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y'
-need build-usb '# CONFIG_OPENTHREAD_UART_PIN_MANUAL is not set'
-need build-usb 'CONFIG_ESP_CONSOLE_NONE=y'
+need build-usb 'CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG=y'
+need build-usb '# CONFIG_OPENTHREAD_RCP_UART is not set'
+need build-usb 'CONFIG_ESP_CONSOLE_UART_DEFAULT=y'
+need build-usb 'CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y'
 need build-usb 'CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y'
 
 # The app against its partition.
