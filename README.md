@@ -234,7 +234,7 @@ with a Tab5.
   zfec's output in `tests/host/test_fpv_air.c`), follows one air unit, and sends JPEG frames on part
   by part, dropping whole frames when the link is busy so the Tab5 always gets the newest one. Also
   the air unit's own settings and statistics, and a passive channel search (2.4 GHz 1-11, 5 GHz
-  36-64, 100-144, 149-165). Off by default (`CONFIG_C5R_MODE_FPV`) until bench-tested. Not yet run
+  36-64, 100-144, 149-165). On in the shipped C5 images since v0.22.0 (`CONFIG_C5R_MODE_FPV=y` in `sdkconfig.defaults`). Not yet run
   on hardware.
 - **BLE mode** (`shared/srp_ble.h`, `include/sapp_radio_ble.h`, the C5's `mode_ble.c`): the
   C5's own radio as a Bluetooth LE central on NimBLE (`SRP_MODE_BLE`, `SRP_CAP_BLE`): scan with

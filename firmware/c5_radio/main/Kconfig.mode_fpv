@@ -9,8 +9,8 @@ config C5R_MODE_FPV
         broadcast mode). The C5 listens on one Wi-Fi channel in promiscuous mode, puts the air
         unit's packets back together with its erasure code and sends the video on as JPEG
         frames, dropping the frames the link cannot carry. Receive only: the C5 transmits
-        nothing in this mode. Off by default until it has been bench-tested; left out, the C5
-        answers these requests as not built in.
+        nothing in this mode. Off in this option's own default, on in sdkconfig.defaults (the shipped
+        images); left out, the C5 answers these requests as not built in.
 
 config C5R_FPV_RX_SLOTS
     int "Receive slots (frames from the air waiting to be read)"

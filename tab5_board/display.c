@@ -47,6 +47,7 @@ uint16_t *board_framebuffer(void) { return s_fbs[s_front]; }
 uint16_t *board_framebuffer_back(void) { return s_fbs[s_back]; }
 int board_framebuffer_back_index(void) { return s_back; }
 int board_display_dma_core(void) { return s_dma_core; }
+bool board_display_ready(void) { return s_panel && s_frame_done; }
 
 const char *board_panel_name(void)
 {

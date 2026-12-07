@@ -129,7 +129,7 @@ jobs:
     container: espressif/idf:v6.1
     steps:
       - uses: actions/checkout@v4
-      - name: Build the firmware, its bench variant, and the FPV and BLE modes (off by default)
+      - name: Build the firmware (the FPV mode is in sdkconfig.defaults), its bench variant, and the BLE mode (off by default)
         shell: bash
         working-directory: firmware/c5_radio
         run: |
@@ -137,7 +137,18 @@ jobs:
           idf.py build
           idf.py -B build-bench -D SDKCONFIG=build-bench/sdkconfig \
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
-          idf.py -B build-fpv -D SDKCONFIG=build-fpv/sdkconfig \
-              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.fpv" build
           idf.py -B build-ble -D SDKCONFIG=build-ble/sdkconfig \
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.ble" build
+      - name: App size against the 3 MB partition (the shipped images are the first two)
+        shell: bash
+        working-directory: firmware/c5_radio
+        run: |
+          part=$((0x300000))
+          for d in build build-bench build-ble; do
+            bin=$d/sentinel-c5-radio.bin
+            n=$(stat -c %s "$bin")
+            line=$(printf '%-12s app %8d bytes of %d, free %7d (%d.%d%% used)' "$d" "$n" "$part" "$((part-n))" "$((n*100/part))" "$((n*1000/part%10))")
+            echo "$line"; echo "$line" >> "$GITHUB_STEP_SUMMARY"
+            test "$n" -lt "$part"
+          done
+          grep -c '^CONFIG_C5R_MODE_FPV=y' build/sdkconfig build-bench/sdkconfig

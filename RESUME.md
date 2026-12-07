@@ -36,9 +36,8 @@ section for your own line of work rather than starting a second file.
 - An app's own guard (`sapp_auth_set_guard`) is not per source. Changing that changes the guard
   signature in every app repository.
 - `gfx_init()` before `board_display_init()` starts the UI task, which asserts on a NULL
-  `s_frame_done` (`tab5_board/display.c:453`). The order is documented in `gfx.h`. A guard that
-  makes `gfx_init()` log and return would make the mistake fail cleanly. It changes API behavior,
-  so it waits.
+  `s_frame_done` (`tab5_board/display.c:453`). Fixed in v0.22.0: `gfx_init()` logs and returns
+  `ESP_ERR_INVALID_STATE` when `board_display_ready()` is false.
 - Device checks not yet run: the TinyUSB CDC console under lockout, and C5 nRF24 region gating
   (no E01 module fitted).
 - Review findings 9, 16, 19, 20 and 26 and the `con_port` docs from the 2026-12-04 review.
@@ -169,7 +168,8 @@ State on 2026-12-05. Built for the Crazyflie ground station app.
 ## Learned (traps)
 
 - **New C5 radio modes ship off by default** through an sdkconfig overlay until they are
-  bench-tested (FPV and BLE do this), so the default C5 images stay small and proven.
+  bench-tested (BLE does this). FPV moved into `sdkconfig.defaults` in v0.22.0 (+14 KB of the 3 MB
+  app), so the shipped images carry it; `sdkconfig.fpv` stays as the same one line.
 - **The C5 radio service's FreeRTOS tick is 100 Hz:** a wait in milliseconds rounds to 10 ms steps.
 - **ESP-BLE-MESH on NimBLE:** `esp_ble_mesh_provisioner_direct_erase_settings()` before
   `esp_ble_mesh_init()` asserts (the stack's task does not exist yet). Net key 0 is made inside

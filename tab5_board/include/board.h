@@ -63,6 +63,8 @@ uint16_t board_battery_die_id(void);
 
 /* ---- display ---- */
 esp_err_t board_display_init(void);
+/* True once board_display_init() has succeeded (the panel and its frame signal exist). */
+bool board_display_ready(void);
 /*
  * The core the display's DMA interrupt is on: the core that ran board_display_init(), or -1
  * before it. ESP-IDF gives all DW-GDMA channels one interrupt and allocates a channel's only on

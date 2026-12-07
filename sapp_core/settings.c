@@ -181,7 +181,9 @@ esp_err_t cfg_erase(const char *key)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     esp_err_t e = nvs_erase_key(s_nvs, key);
-    if (e == ESP_OK) {
+    if (e == ESP_ERR_NVS_NOT_FOUND) {
+        e = ESP_OK;                     /* already gone: erasing twice, or a key never set, is no error */
+    } else if (e == ESP_OK) {
         e = nvs_commit(s_nvs);
     }
     xSemaphoreGive(s_lock);

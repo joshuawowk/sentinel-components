@@ -7,3 +7,6 @@ CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+# The FPV video mode (receive only) is in the shipped images since v0.22.0: +14 KB of the 3 MB.
+# Nothing else is needed for it (its Kconfig sizes have defaults); sdkconfig.fpv is the same line.
+CONFIG_C5R_MODE_FPV=y

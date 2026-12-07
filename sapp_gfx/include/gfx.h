@@ -17,8 +17,11 @@ void gfx_early_init(void);
 /*
  * Creates the LVGL display and starts the UI task. Call it after board_init(),
  * board_display_init() (which must have succeeded) and board_touch_init(), in that order: the
- * UI task's first refresh waits on the panel's frame signal, and without board_display_init()
- * it stops the app on a failed assert in xQueueSemaphoreTake.
+ * UI task's first refresh waits on the panel's frame signal. When the display is not up
+ * (board_display_ready() false: board_display_init() not called, or it failed) gfx_init() logs
+ * an error and returns ESP_ERR_INVALID_STATE without creating anything, so gfx_ready() stays
+ * false. Before v0.22.0 it started the UI task, which stopped the app on a failed assert in
+ * xQueueSemaphoreTake.
  */
 esp_err_t gfx_init(void);
 /* The display and the UI task are up. False before gfx_init() and when no panel was found. */
