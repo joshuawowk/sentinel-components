@@ -1,0 +1,13 @@
+# The usb image (c5-thread-rcp-usb.bin), added after sdkconfig.defaults:
+#   idf.py -B build-usb -D SDKCONFIG=build-usb/sdkconfig \
+#       -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.usb" build
+# For a C5 board whose UART0 goes through a USB-UART bridge (CH34x, CP210x) to the Tab5's USB-A
+# port, like the Waveshare ESP32-C5 kit. Spinel stays on UART0 at 460800 baud, on the pins UART0
+# has by default (the bridge's), and nothing else is written to UART0 once the image runs: no
+# console, no application log, and the second-stage bootloader's log off. (The chip's ROM boot
+# banner, which the chip writes to UART0 before any image code runs, is not the image's to switch off;
+# not checked on hardware.)
+CONFIG_OPENTHREAD_UART_PIN_MANUAL=n
+CONFIG_ESP_CONSOLE_NONE=y
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y

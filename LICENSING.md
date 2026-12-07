@@ -48,6 +48,7 @@ applies to them.
 | `sapp_scan/zxing-cpp/` | Apache-2.0 (its `LICENSE`); see its `PROVENANCE.md` | zxing-cpp |
 | `sapp_scan/zxing-cpp/` | Apache-2.0 (its `LICENSE`); the Sentinel changes are listed in its `PROVENANCE.md` | zxing-cpp |
 | `tab5_imu/bosch/` | BSD-3-Clause (its `LICENSE`), unchanged | Bosch Sensortec's BMI270 Sensor API |
+| `firmware/c5_thread_rcp/main/esp_ot_rcp.c`, `esp_ot_config.h`, `Kconfig.projbuild`, `partitions.csv` and `sdkconfig.defaults` (down to the line that says Sentinel) | CC0-1.0 (the SPDX headers of the first two; the Kconfig, table and defaults files have none) | Espressif's ESP-IDF v6.1 `examples/openthread/ot_rcp`, copied unchanged; see its `README.md` |
 | Third-party code built into the firmware: ESP-IDF and the components fetched from the ESP Component Registry (see `dependencies.lock` or each `idf_component.yml`) | Their own licenses: Apache-2.0, MIT, BSD, the ESPRESSIF MIT License and others | Espressif and others |
 
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every third-party part that can be built into an app

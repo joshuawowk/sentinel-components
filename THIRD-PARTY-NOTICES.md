@@ -44,6 +44,7 @@ precedence over the summary here.
 | Apache Mynewt NimBLE (Bluetooth LE host) | Apache-2.0, with NOTICE | The Apache Software Foundation |
 | BLE Mesh, BLE Audio, BLE ISO (from Zephyr) | Apache-2.0 | Intel Corporation |
 | OpenThread | BSD-3-Clause | The OpenThread Authors |
+| ESP32-C5 PHY and radio baseband libraries (binary, ESP-IDF `components/esp_phy/lib/esp32c5`) | Apache-2.0 (the `LICENSE` in `esp_phy/lib`) | Espressif Systems (Shanghai) Co., Ltd. |
 | UBSAN runtime | BSD-2-Clause | Linaro Limited, Jiří Zárevúcky |
 | SEGGER SystemView target library | BSD-1-Clause | SEGGER Microcontroller GmbH |
 | LVGL graphics library | MIT | LVGL Kft |
@@ -687,6 +688,31 @@ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
+
+OpenThread's own `NOTICE` file adds that OpenThread is not affiliated with or endorsed by the Thread
+Group, and that using the code does not assure compliance with a Thread specification or give any
+right under the Thread Group's policies; those are outside the license above.
+
+### Thread radio co-processor image
+
+The images `c5-thread-rcp-uart.bin` and `c5-thread-rcp-usb.bin` (`firmware/c5_thread_rcp/`) are
+Espressif's `ot_rcp` example, whose `esp_ot_rcp.c` and `esp_ot_config.h` are CC0-1.0, built on
+ESP-IDF 6.1. They link no component from the ESP Component Registry and no third-party code from this
+repository. State on 2026-12-07, from the linker map of both builds (re-derive: build with
+`firmware/c5_thread_rcp/build.sh` and read the "Archive member included" section of
+`build/esp_ot_rcp.map`): the parts that end up in an image, and where each is licensed above or here.
+
+| Part (ESP-IDF 6.1 component) | License | Notice |
+|---|---|---|
+| OpenThread core, Spinel, HDLC and NCP code, and Espressif's OpenThread port (`openthread`) | BSD-3-Clause; the port is Apache-2.0 | OpenThread, above; ESP-IDF |
+| TF-PSA-Crypto, the cryptography of Mbed TLS 4 (`mbedtls`) | Apache-2.0 OR GPL-2.0-or-later: taken here under Apache-2.0 | Mbed TLS, above |
+| FreeRTOS kernel (`freertos`) | MIT | FreeRTOS kernel, above |
+| Picolibc C library (`esp_libc`) | BSD-style | Newlib and Picolibc, above |
+| PHY and radio baseband libraries, binary (`libphy.a`, `libbtbb.a` in `esp_phy`) | Apache-2.0 | `components/esp_phy/lib/LICENSE` |
+| Bootloader, NVS, drivers, HAL, the 802.15.4 driver (`ieee802154`), system, SPI flash, heap, log, VFS, event loop and the rest of the ESP-IDF runtime | Apache-2.0 | ESP-IDF, above |
+
+The compiler's runtime libraries (`libgcc`, `libstdc++`, linked because OpenThread is C++) are not
+covered in this file, for this image or any other.
 
 ### UBSAN runtime
 

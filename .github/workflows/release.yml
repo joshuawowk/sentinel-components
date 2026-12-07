@@ -49,6 +49,93 @@ jobs:
             echo "$tag: released"
           done
 
+  # The Thread radio co-processor (firmware/c5_thread_rcp) as two more C5 images for the launcher's
+  # companion radio firmware manager, the same kind of merged image written at offset 0:
+  # c5-thread-rcp-uart.bin (Spinel on UART0 GPIO11 and GPIO12, console on the C5's USB-Serial-JTAG)
+  # and c5-thread-rcp-usb.bin (Spinel on UART0's default pins for a board whose UART0 goes through
+  # a USB-UART bridge, no console, no log). c5-thread-rcp-SHA256SUMS.txt lists them (its own file,
+  # so it does not replace c5-radio-SHA256SUMS.txt). A tag whose source has no
+  # firmware/c5_thread_rcp (before the release that adds it) gets nothing. workflow_dispatch with
+  # c5_tag attaches them to that release, as it does the C5 radio service images.
+  thread-pick:
+    name: Find a release without Thread RCP images
+    needs: publish
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT: ${{ github.event.inputs.c5_tag }}
+        run: |
+          set -euo pipefail
+          tag="${WANT:-}"
+          if [ -z "$tag" ]; then
+            tag=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          fi
+          if [ -z "$tag" ]; then
+            echo "no release"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! git cat-file -e "$tag:firmware/c5_thread_rcp/CMakeLists.txt" 2>/dev/null; then
+            echo "$tag has no Thread RCP firmware"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ -z "${WANT:-}" ]; then
+            have=$(gh release view "$tag" --json assets --jq '.assets[].name')
+            missing=
+            for a in c5-thread-rcp-uart.bin c5-thread-rcp-usb.bin c5-thread-rcp-SHA256SUMS.txt; do
+              echo "$have" | grep -qx "$a" || missing="$missing $a"
+            done
+            if [ -z "$missing" ]; then
+              echo "$tag already has its Thread RCP images"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          echo "Thread RCP images for $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  thread-build:
+    name: Build the Thread RCP images (ESP-IDF v6.1, esp32c5)
+    needs: thread-pick
+    if: needs.thread-pick.outputs.tag != ''
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.thread-pick.outputs.tag }}
+      - name: Build both, check them, and write the checksums (the script CI runs)
+        shell: bash
+        working-directory: firmware/c5_thread_rcp
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          bash build.sh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thread-rcp-images
+          path: firmware/c5_thread_rcp/out/
+          if-no-files-found: error
+
+  thread-attach:
+    name: Attach the Thread RCP images
+    needs: [thread-pick, thread-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: thread-rcp-images
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.thread-pick.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ls -l out
+          gh release upload "$TAG" out/c5-thread-rcp-uart.bin out/c5-thread-rcp-usb.bin out/c5-thread-rcp-SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+
   # The C5 radio service (firmware/c5_radio) as images the launcher's companion radio firmware
   # manager downloads: each one merged (bootloader, partition table, app) to be written at
   # offset 0. c5-radio-uart.bin carries the link on UART0 (the wiring to the Tab5, or a board's
