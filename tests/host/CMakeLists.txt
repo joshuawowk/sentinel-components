@@ -224,6 +224,10 @@ target_compile_definitions(lvgl_host PUBLIC LV_CONF_PATH="${CMAKE_CURRENT_LIST_D
 target_compile_options(lvgl_host PRIVATE -w -fno-sanitize=undefined)
 
 add_executable(test_theme test_theme.c ${GFX}/theme.c)
-target_include_directories(test_theme PRIVATE ${GFX}/include)
+# The web pages' tokens too: sapp_core/include/sn_web_style.h and the two pages of this repo.
+target_include_directories(test_theme PRIVATE ${GFX}/include ${CORE}/include)
+target_compile_definitions(test_theme PRIVATE
+    WEB_REMOTE_CSS="${CMAKE_CURRENT_LIST_DIR}/../../sapp_remote/page/app.css"
+    WEB_MIRROR_HTML="${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror/page.html")
 target_link_libraries(test_theme PRIVATE lvgl_host m)
 add_test(NAME test_theme COMMAND test_theme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

@@ -413,6 +413,11 @@ background with `GFX_C_ACCENT_FG` text, or text on `GFX_C_CARD` or `GFX_C_BG`. A
 still work. `tests/host/test_theme.c` renders every styled widget in every state to a PNG (set
 `THEME_GALLERY_DIR` to keep it) and checks the contrast pairs.
 
+Pages the Tab5 serves to a browser take the same look: `SN_WEB_CSS` in
+`sapp_core/include/sn_web_style.h` (tokens as CSS variables, buttons, fields, cards, tables) is what
+`sapp_remote/page/app.css` and `sapp_mirror/page.html` carry, and the test checks that their tokens
+equal the `GFX_C_*` values. How a page uses it, and the class list: [sapp_core/web/README.md](sapp_core/web/README.md).
+
 ## Video window
 
 `sapp_gfx`'s video window shows pictures (camera feeds, decoded video) without LVGL drawing them:

@@ -11,13 +11,18 @@
  *   - pixels of the rendered gallery: button states, the keyboard focus ring (as kbd.c styles it)
  *     around buttons in a dialog and in the header, not clipped;
  *   - gfx_app_color() gives the launcher's colour for a name (its ui_color_for, re-derived below);
+ *   - the web pages: SN_WEB_CSS (sapp_core/include/sn_web_style.h), sapp_remote/page/app.css and the
+ *     style of sapp_mirror/page.html hold the same --name:#hex tokens as the GFX_C_* macros and no
+ *     other colour, carry SN_WEB_CSS unchanged, and SN_WEB_CSS is under 4 KB;
  *   - gfx_theme_apply() twice leaks nothing (LeakSanitizer) and the screens and layers are right.
  */
+#include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "t.h"
 #include "gfx_theme.h"
+#include "sn_web_style.h"
 
 #define W 1280
 #define H 720
@@ -919,6 +924,128 @@ static void check_app_color(void)
 
 /* ------------------------------------------------------------------ main */
 
+/* ------------------------------------------------------------------ the web pages' tokens */
+
+static const struct { const char *name; uint32_t gfx; } web_tokens[] = {
+    {"bg", GFX_C_BG}, {"rail", GFX_C_RAIL}, {"card", GFX_C_CARD}, {"card-hi", GFX_C_CARD_HI},
+    {"line", GFX_C_LINE}, {"edge", GFX_C_EDGE}, {"text", GFX_C_TEXT}, {"muted", GFX_C_MUTED},
+    {"accent", GFX_C_ACCENT}, {"accent-pr", GFX_C_ACCENT_PR}, {"accent-fg", GFX_C_ACCENT_FG},
+    {"ok", GFX_C_OK}, {"bad", GFX_C_BAD}, {"warn", GFX_C_WARN}, {"info", GFX_C_INFO},
+};
+#define NWEB (sizeof web_tokens / sizeof web_tokens[0])
+
+/* Read every "--name:#RRGGBB" of `css`: how many there are, the value of each in `got` (one slot a
+ * token of the table, -1 while not seen, -2 when seen twice), and the number of hex colours in all. */
+static void web_parse(const char *css, long got[NWEB], int *pairs, int *hashes)
+{
+    *pairs = 0;
+    *hashes = 0;
+    for (size_t i = 0; i < NWEB; i++) {
+        got[i] = -1;
+    }
+    for (const char *p = css; *p; p++) {
+        if (*p == '#') {                /* a colour: # and 3 to 8 hex digits (an id like #pages is not) */
+            const char *h = p + 1;
+            while (isxdigit((unsigned char)*h)) {
+                h++;
+            }
+            if (h - p - 1 >= 3 && h - p - 1 <= 8 && !isalnum((unsigned char)*h)) {
+                (*hashes)++;
+            }
+        }
+        if (p[0] != '-' || p[1] != '-') {
+            continue;
+        }
+        const char *n = p + 2, *e = n;
+        while ((*e >= 'a' && *e <= 'z') || *e == '-') {
+            e++;
+        }
+        if (e == n || e[0] != ':' || e[1] != '#') {
+            continue;
+        }
+        char hex[8] = {0};
+        memcpy(hex, e + 2, 6);
+        char *end;
+        long v = strtol(hex, &end, 16);
+        if (*end) {
+            continue;
+        }
+        (*pairs)++;
+        for (size_t i = 0; i < NWEB; i++) {
+            if (strlen(web_tokens[i].name) == (size_t)(e - n) && !strncmp(web_tokens[i].name, n, (size_t)(e - n))) {
+                got[i] = got[i] == -1 ? v : -2;     /* -2: twice */
+            }
+        }
+    }
+}
+
+static void web_check_tokens(const char *what, const char *css)
+{
+    long got[NWEB];
+    int pairs, hashes;
+    web_parse(css, got, &pairs, &hashes);
+    for (size_t i = 0; i < NWEB; i++) {
+        if (got[i] != (long)web_tokens[i].gfx) {
+            printf("%s: --%s is %ld, GFX is %u\n", what, web_tokens[i].name, got[i], (unsigned)web_tokens[i].gfx);
+        }
+        CHECK(got[i] == (long)web_tokens[i].gfx);
+    }
+    CHECK(pairs == (int)NWEB);          /* no token the table does not know */
+    CHECK(hashes == (int)NWEB);         /* and no colour written outside the tokens */
+}
+
+static char *slurp(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        printf("cannot open %s\n", path);
+        return NULL;
+    }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *b = malloc((size_t)n + 1);
+    if (b && fread(b, 1, (size_t)n, f) != (size_t)n) {
+        free(b);
+        b = NULL;
+    }
+    if (b) {
+        b[n] = 0;
+    }
+    fclose(f);
+    return b;
+}
+
+static void check_web(void)
+{
+    CHECK(sizeof(SN_WEB_CSS) < 4096);
+    CHECK(strstr(SN_WEB_CSS, ":root{color-scheme:dark;") != NULL);
+    CHECK(strchr(SN_WEB_CSS, '"') == NULL && strchr(SN_WEB_CSS, '\\') == NULL);    /* pasteable into a C string */
+    web_check_tokens("SN_WEB_CSS", SN_WEB_CSS);
+
+    char *app = slurp(WEB_REMOTE_CSS);
+    CHECK(app != NULL);
+    if (app) {
+        web_check_tokens("sapp_remote/page/app.css", app);
+        CHECK(strstr(app, SN_WEB_CSS) != NULL);         /* the shared rules, unchanged */
+        free(app);
+    }
+
+    char *page = slurp(WEB_MIRROR_HTML);
+    CHECK(page != NULL);
+    if (page) {
+        char *a = strstr(page, "<style>");
+        char *b = strstr(page, "</style>");
+        CHECK(a != NULL && b != NULL && a < b);
+        if (a && b && a < b) {
+            *b = 0;
+            web_check_tokens("sapp_mirror/page.html", a + 7);
+            CHECK(strstr(a + 7, SN_WEB_CSS) != NULL);
+        }
+        free(page);
+    }
+}
+
 int main(void)
 {
     crc_init();
@@ -956,6 +1083,7 @@ int main(void)
 
     check_contrast();
     check_app_color();
+    check_web();
 
     page_buttons();
     page_inputs();
