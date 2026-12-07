@@ -20,6 +20,16 @@ void sapp_random_hex(char *out, size_t nbytes)
     out[2 * nbytes] = 0;
 }
 
+/*
+ * The password made this boot. When NVS cannot be written (an app runs on without its settings
+ * since v0.21.0) the saved value stays missing, and a new password on every call would never
+ * match the one on the screen. The lock is held only to copy or make the string, never over the
+ * NVS write: callers are the console, HTTP and VNC tasks.
+ */
+static portMUX_TYPE s_pw_mux = portMUX_INITIALIZER_UNLOCKED;
+static char s_gen[11];
+static bool s_gen_set;
+
 void sapp_auth_password(char *out, size_t len)
 {
     if (cfg_get_str(KEY, out, len) && out[0]) {
@@ -27,13 +37,28 @@ void sapp_auth_password(char *out, size_t len)
     }
     /* No look-alike characters: it is read off the screen and typed. */
     static const char A[] = "abcdefghjkmnpqrstuvwxyz23456789";
-    char pw[11];
-    for (int i = 0; i < 10; i++) {
-        pw[i] = A[esp_random() % (sizeof(A) - 1)];
+    bool made = false;
+    char pw[sizeof(s_gen)];
+    portENTER_CRITICAL(&s_pw_mux);
+    if (!s_gen_set) {
+        for (int i = 0; i < 10; i++) {
+            s_gen[i] = A[esp_random() % (sizeof(A) - 1)];
+        }
+        s_gen[10] = 0;
+        s_gen_set = true;
+        made = true;
     }
-    pw[10] = 0;
-    cfg_set_str(KEY, pw);
-    ESP_LOGI("auth", "made a new app password (shown on the screen)");
+    memcpy(pw, s_gen, sizeof(pw));
+    portEXIT_CRITICAL(&s_pw_mux);
+    if (made) {
+        /* Only the call that made it saves it; the others return the same string. */
+        if (cfg_set_str(KEY, pw) == ESP_OK) {
+            ESP_LOGI("auth", "made a new app password (shown on the screen)");
+        } else {
+            ESP_LOGW("auth", "made a new app password (shown on the screen), but it could not be saved: "
+                     "it will not survive a restart");
+        }
+    }
     snprintf(out, len, "%s", pw);
 }
 
