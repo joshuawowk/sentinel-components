@@ -7,8 +7,10 @@ README's "C5 radio service" section describes the protocol and the link.
 State on 2026-12-03, version 0.1.0: the service core answers hello, ping, status, link rate,
 restart, region and mode. Later (2026-12-03 and 2026-12-04) the 802.15.4, Wi-Fi and ESP-NOW modes and the CC1101 and
 nRF24 modules were added; the 802.15.4 mode and the core were run on a XIAO ESP32-C5, the ESP-NOW mode not yet.
-Later on 2026-12-04 the FPV video mode (receive only) was added (in the shipped images since v0.22.0), and on 2026-12-05 the BLE mode
-(not yet run on hardware).
+Later on 2026-12-04 the FPV video mode (receive only) was added (in the shipped images since v0.22.0), and on 2026-12-05 the BLE mode.
+The BLE mode was run on the XIAO on 2026-12-05 (scan, enter and leave, mesh) and 2026-12-07 (GATT connect, read and disconnect, 3 of 3 cycles
+with a Tab5 as the peripheral, on the USB image); it is in the shipped images since v0.23.0, without the mesh provisioner
+(`sdkconfig.mesh` adds it) and with the Bluetooth controller's code in flash, so that the FPV mode still has its heap on the UART image.
 
 ## Layout
 
@@ -17,15 +19,16 @@ Later on 2026-12-04 the FPV video mode (receive only) was added (in the shipped 
 | `main/svc.c`, `svc.h` | The service core: parses requests, answers them, sends events, reverts link rates. Plain C, tested on the PC by `tests/host/test_radio_link.c` |
 | `main/main.c` | The link (UART, or USB-Serial-JTAG on the bench) and the chip: MAC, heap, restart |
 | `main/Kconfig.projbuild` | Menu "C5 radio service": the link, UART pins, fastest rate |
-| `sdkconfig.defaults` | Target esp32c5, 8 MB flash; the log on the C5's USB port, so the UART carries only the protocol |
+| `sdkconfig.defaults` | Target esp32c5, 8 MB flash; the log on the C5's USB port, so the UART carries only the protocol; the FPV mode (since v0.22.0) and Bluetooth with the BLE mode (since v0.23.0, the controller's code in flash), so every build includes both |
 | `partitions.csv` | NVS, PHY data and one 3 MB app, for all the radio modes together |
-| `sdkconfig.fpv` | The FPV video mode's one line, `CONFIG_C5R_MODE_FPV=y`. `sdkconfig.defaults` has it since v0.22.0, so every build includes the mode; the file stays for the old command |
+| `sdkconfig.fpv` | The FPV video mode's one line, `CONFIG_C5R_MODE_FPV=y`. `sdkconfig.defaults` has it since v0.22.0, so every build includes the mode; the file stays for the old command. (`sdkconfig.ble` is gone: its options moved into `sdkconfig.defaults` in v0.23.0, and a build command that still names it must drop it) |
+| `sdkconfig.mesh` | The Bluetooth Mesh provisioner in the BLE mode (ESP-BLE-MESH options; `C5R_MODE_BLE_MESH` follows). Not in the shipped images since v0.23.0: it costs every mode about 14 KB of heap. Add it after `sdkconfig.defaults` (and before `sdkconfig.bench` for the USB build) for the IoT setup app's mesh features |
 | `sdkconfig.bench` | USB build: the protocol on the C5's USB port, the log on UART0. For a PC on the bench, or the Tab5's USB-A port (`RADIO_LINK_USB`) |
 | `main/modes.h`, `modes.c` | Where radio modes and SPI modules plug in; tested by `tests/host/test_c5_modes.c` |
 | `main/modes_table.c` | The modes and modules built in, one line each |
 | `main/mode_espnow.c`, `Kconfig.mode_espnow` | ESP-NOW mode: a plain pipe for raw ESP-NOW frames on one channel (send, receive with an optional prefix filter, counters); types 0x40-0x43. The C5 holds no keys: the peers encrypt their own payloads. Codec: `sapp_radio/shared/srp_espnow.[ch]`; Tab5 calls: `sapp_radio/radio_espnow.c`; test: `tests/host/test_srp_espnow.c` |
 | `main/mode_fpv.c`, `Kconfig.mode_fpv` | FPV video mode, receive only: listens on one channel for an ESP32 camera FPV air unit (hx-esp32-cam-fpv raw broadcast, packet version 5), restores lost packets with the erasure code, and sends the newest whole JPEG frame the link can carry on to the Tab5; also a passive channel search. Types 0x80-0x84. On in every build since v0.22.0 (`CONFIG_C5R_MODE_FPV=y` in `sdkconfig.defaults`, +14 KB of the 3 MB app); `Kconfig.mode_fpv` itself still defaults to off. Codecs: `sapp_radio/shared/fpv_air.[ch]`, `srp_fpv.[ch]`; Tab5 calls: `sapp_radio/radio_fpv.c`; tests: `tests/host/test_fpv_air.c`, `test_srp_fpv.c` |
-| `main/mode_ble.c`, `Kconfig.mode_ble` | BLE mode: a Bluetooth LE central on NimBLE (scan, one connection, discovery, read, write, notifications) and a Bluetooth Mesh provisioner (ESP-BLE-MESH: provision, configure, OnOff and Health messages; the network kept in NVS); types 0x30-0x3F. Codec: `sapp_radio/shared/srp_ble.[ch]`; Tab5 calls: `sapp_radio/radio_ble.c`; test: `tests/host/test_srp_ble.c`. Off by default until bench-tested: `sdkconfig.ble` switches Bluetooth on (`C5R_MODE_BLE` follows it); `C5R_MODE_BLE_MESH` leaves the mesh out |
+| `main/mode_ble.c`, `Kconfig.mode_ble` | BLE mode: a Bluetooth LE central on NimBLE (scan, one connection, discovery, read, write, notifications) and a Bluetooth Mesh provisioner (ESP-BLE-MESH: provision, configure, OnOff and Health messages; the network kept in NVS); types 0x30-0x3F. Codec: `sapp_radio/shared/srp_ble.[ch]`; Tab5 calls: `sapp_radio/radio_ble.c`; test: `tests/host/test_srp_ble.c`. On in every build since v0.23.0: Bluetooth and the NimBLE options are in `sdkconfig.defaults` (`C5R_MODE_BLE` follows them); the mesh only with `sdkconfig.mesh` (`C5R_MODE_BLE_MESH` follows it). The mode starts the Bluetooth controller and the NimBLE host only when the Tab5 asks for it and stops both when it ends, but its code and static RAM stay in the image: with the controller's code in flash the other modes have about 3.5 KB less heap than in v0.22.0 (sizes and heap per mode in the v0.23.0 release notes) |
 | `main/spibus.c`, `Kconfig.mod_spibus` | The modules' shared SPI bus (SPI2: SCK 6, MOSI 7, MISO 2) |
 | `main/mod_cc1101.c`, `Kconfig.mod_cc1101` | CC1101 module (E07-433M20S): CS 3, GDO0 4, optional TX_EN/RX_EN; types 0x50-0x57 |
 | `main/mod_nrf24.c`, `Kconfig.mod_nrf24` | nRF24 module (E01-2G4M27SX): CSN 3, CE 4, IRQ not wired; types 0x58-0x5F (0x5F: ESB link with acknowledgement payloads, for a Crazyflie and other ESB devices). Skips its probe when the CC1101 answered on the same CS |
