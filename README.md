@@ -171,7 +171,9 @@ radio service on the C5 before it starts the app. Each release carries the servi
 `c5-radio-uart.bin` (link on UART0: the wiring to the Tab5, or a C5 board's USB-UART bridge on
 USB-A) and `c5-radio-usb.bin` (link on the C5's own USB port), merged images written at offset 0,
 with `c5-radio-SHA256SUMS.txt` (`.github/workflows/release.yml`; `workflow_dispatch` with `c5_tag` adds
-them to an earlier release). State on 2026-12-04: host-tested, and the
+them to an earlier release). CI builds the same two images on every pull request and uploads
+them as the workflow artifact `c5-radio` (the same three file names, kept 14 days), so a bench can
+take them without building. State on 2026-12-04: host-tested, and the
 802.15.4 and Wi-Fi modes bench-tested on a XIAO ESP32-C5 from a PC over its USB port; not yet run
 with a Tab5.
 
