@@ -180,8 +180,8 @@ static void test_scan(void)
     CHECK(!srp_zb_scan_req_get(b, 7, &q));      /* channel 27 */
 
     /* the stack's scan duration for a dwell: (2^n + 1) * 15.36 ms */
-    CHECK(srp_zb_scan_exp(1) == 0 && srp_zb_scan_exp(30) == 0 && srp_zb_scan_exp(31) == 1 && srp_zb_scan_exp(77) == 2 &&
-          srp_zb_scan_exp(78) == 3 && srp_zb_scan_exp(250) == 4 && srp_zb_scan_exp(0) == 4 && srp_zb_scan_exp(261) == 4 &&
+    CHECK(srp_zb_scan_exp(1) == 0 && srp_zb_scan_exp(30) == 0 && srp_zb_scan_exp(31) == 1 && srp_zb_scan_exp(76) == 2 &&
+          srp_zb_scan_exp(77) == 3 && srp_zb_scan_exp(250) == 4 && srp_zb_scan_exp(0) == 4 && srp_zb_scan_exp(261) == 4 &&
           srp_zb_scan_exp(262) == 5 && srp_zb_scan_exp(1000) == 7);
 
     /* a beacon event with two records */
