@@ -11,6 +11,7 @@
 #include "board.h"
 #include "sapp_console.h"
 #include "gfx.h"
+#include "gfx_theme.h"
 #include "gfx_kbd.h"
 #include "gfx_priv.h"
 #include "vid_geom.h"
@@ -903,6 +904,11 @@ esp_err_t gfx_init(void)
     lv_display_add_event_cb(s_disp, perf_event_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(s_disp, perf_event_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_set_rotation(s_disp, (lv_display_rotation_t)s_rot);
+#if CONFIG_SAPP_GFX_THEME
+    /* Before the UI task draws and before any app builds a screen: lv_display_create() made the
+     * default screen with LVGL's light theme, and gfx_theme_apply() restyles it. */
+    gfx_theme_apply(s_disp);
+#endif
 
     s_indev = lv_indev_create();
     lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);

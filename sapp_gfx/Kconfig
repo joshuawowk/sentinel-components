@@ -1,0 +1,15 @@
+menu "sapp_gfx"
+
+    config SAPP_GFX_THEME
+        bool "Apply the Sentinel theme in gfx_init()"
+        default y
+        help
+            gfx_init() calls gfx_theme_apply(): LVGL's default theme in dark mode with an amber
+            accent, plus the Sentinel styles (dark panels, amber for primary and checked controls,
+            flat buttons without a shadow), so every app looks like the launcher. Without a theme
+            of its own, an app gets LVGL's light default, which draws a grey shadow around every
+            button.
+            Turn it off only for an app that sets a complete theme of its own. The gfx_theme.h
+            helpers (gfx_button, gfx_card, gfx_dialog, ...) work either way.
+
+endmenu

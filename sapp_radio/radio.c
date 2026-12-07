@@ -10,6 +10,7 @@
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "gfx.h"
+#include "gfx_theme.h"
 #include "lvgl.h"
 #include "radio_priv.h"
 #include "radio_txlog.h"
@@ -304,9 +305,9 @@ static void banner_tick(lv_timer_t *t)
 #if LV_FONT_MONTSERRAT_16
         lv_obj_set_style_text_font(s_banner, &lv_font_montserrat_16, 0);
 #endif
-        lv_obj_set_style_text_color(s_banner, lv_color_white(), 0);
-        lv_obj_set_style_bg_color(s_banner, lv_color_hex(0xB3261E), 0);
-        lv_obj_set_style_bg_opa(s_banner, LV_OPA_90, 0);
+        lv_obj_set_style_text_color(s_banner, lv_color_hex(GFX_C_ACCENT_FG), 0);
+        lv_obj_set_style_bg_color(s_banner, lv_color_hex(GFX_C_BAD), 0);
+        lv_obj_set_style_bg_opa(s_banner, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(s_banner, 6, 0);
         lv_obj_set_style_pad_hor(s_banner, 10, 0);
         lv_obj_set_style_pad_ver(s_banner, 5, 0);

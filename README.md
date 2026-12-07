@@ -400,6 +400,19 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   and two files of `sapp_espflash` (`flash_port.c`, the loader port, and `resetseq.c`) with only
   esp-serial-flasher's ESP32-C5 stub, to stay small; the field probes are meant to share it. `CONFIG_SAPP_USBSERIAL_FTDI=n` leaves the FTDI driver out (1.4 KB).
 
+## Theme
+
+`gfx_init()` applies the Sentinel theme, so an app looks like the launcher: dark, amber accent, flat
+buttons with no shadow. Before, an app got LVGL's light default theme, which draws a grey shadow
+around every button and leaves text areas, dropdowns, switches and the keyboard white or light grey.
+`gfx_theme.h` has the colour tokens (`GFX_C_BG`, `GFX_C_CARD`, `GFX_C_ACCENT`, and so on), the fonts
+(`GFX_F_SM` to `GFX_F_XL`), the metrics, and helpers for the parts every app builds: `gfx_label`,
+`gfx_button` (five kinds), `gfx_card`, `gfx_topbar`, `gfx_dialog` and `gfx_app_color`. Red is a
+background with `GFX_C_ACCENT_FG` text, or text on `GFX_C_CARD` or `GFX_C_BG`. An "off" status icon is
+`GFX_C_MUTED`. An app with a complete theme of its own sets `CONFIG_SAPP_GFX_THEME=n`; the helpers
+still work. `tests/host/test_theme.c` renders every styled widget in every state to a PNG (set
+`THEME_GALLERY_DIR` to keep it) and checks the contrast pairs.
+
 ## Video window
 
 `sapp_gfx`'s video window shows pictures (camera feeds, decoded video) without LVGL drawing them:

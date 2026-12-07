@@ -19,6 +19,7 @@
 #include "sapp_console.h"
 #include "gfx.h"
 #include "gfx_kbd.h"
+#include "gfx_theme.h"
 #include "kbd_nav.h"
 
 #define MAX_CANDS     256     /* more than the longest list (200 SD entries) plus the page's own controls */
@@ -1009,57 +1010,18 @@ static void on_prompt_yes(lv_event_t *e)
     prompt_close();
 }
 
-static lv_obj_t *prompt_button(lv_obj_t *parent, const char *text, bool accent, lv_event_cb_t cb)
-{
-    lv_obj_t *b = lv_button_create(parent);
-    lv_obj_set_style_pad_hor(b, 28, 0);
-    lv_obj_set_style_pad_ver(b, 14, 0);
-    lv_obj_set_style_radius(b, 10, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);
-    lv_obj_set_style_bg_color(b, lv_color_hex(accent ? 0x3B82F6 : 0x2A3340), 0);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *l = lv_label_create(b);
-    lv_label_set_text(l, text);
-    lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0);
-    return b;
-}
-
 /* The keyboard attaches along one long edge; offer once each time it is attached to turn the
  * screen to face it. No and Esc decline. */
 static void prompt_open(void)
 {
-    s_prompt = lv_obj_create(lv_layer_top());
-    lv_obj_remove_style_all(s_prompt);
-    lv_obj_set_size(s_prompt, GFX_W, GFX_H);
-    lv_obj_set_style_bg_color(s_prompt, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(s_prompt, LV_OPA_60, 0);
-    lv_obj_add_flag(s_prompt, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *card = lv_obj_create(s_prompt);
-    lv_obj_set_size(card, 640, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_color(card, lv_color_hex(0x161B22), 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(0x30363D), 0);
-    lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_radius(card, 20, 0);
-    lv_obj_set_style_pad_all(card, 32, 0);
-    lv_obj_set_style_pad_row(card, 20, 0);
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_center(card);
-    lv_obj_t *h = lv_label_create(card);
-    lv_label_set_text(h, "Keyboard connected");
-    lv_obj_set_style_text_color(h, lv_color_hex(0xE6EDF3), 0);
-    lv_obj_t *t = lv_label_create(card);
-    lv_label_set_text(t, "Turn the screen around so it faces the keyboard?");
-    lv_obj_set_style_text_color(t, lv_color_hex(0x8B949E), 0);
+    lv_obj_t *card = gfx_dialog("Keyboard connected", 640);
+    s_prompt = lv_obj_get_parent(card);         /* the shade */
+    lv_obj_t *t = gfx_label(card, "Turn the screen around so it faces the keyboard?", GFX_F_MD, GFX_C_MUTED);
     lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(t, lv_pct(100));
-    lv_obj_t *bar = lv_obj_create(card);
-    lv_obj_remove_style_all(bar);
-    lv_obj_set_size(bar, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
-    lv_obj_set_style_pad_column(bar, 16, 0);
-    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    gfx_kbd_mark_escape(prompt_button(bar, "No", false, on_prompt_no));
-    prompt_button(bar, "Turn around", true, on_prompt_yes);
+    lv_obj_t *bar = gfx_dialog_buttons(card);
+    gfx_kbd_mark_escape(gfx_button(bar, "No", GFX_BTN_NORMAL, on_prompt_no, NULL));
+    gfx_button(bar, "Turn around", GFX_BTN_PRIMARY, on_prompt_yes, NULL);
 }
 
 /* ------------------------------------------------------------ tick */
@@ -1324,13 +1286,13 @@ void gfx_kbd_init(lv_display_t *disp)
     if (s_group) {
         return;
     }
-    /* Drawn inside the control's edge: outside it, rows and button bars that are
-     * exactly as tall as their children clip it. Light, so it shows on accent
-     * buttons too. */
+    /* Drawn 2 px outside the control's edge, on the dark background, where the ring shows on every
+     * button (inside it, it was 1.73:1 on amber). The cost: a container exactly as tall as its
+     * children (a row or button bar) clips the part of the ring that falls outside it. */
     lv_style_init(&s_focus_style);
     lv_style_set_outline_width(&s_focus_style, 3);
-    lv_style_set_outline_pad(&s_focus_style, -3);
-    lv_style_set_outline_color(&s_focus_style, lv_color_hex(0xE6EDF3));
+    lv_style_set_outline_pad(&s_focus_style, 2);
+    lv_style_set_outline_color(&s_focus_style, lv_color_hex(GFX_C_TEXT));
     lv_style_set_outline_opa(&s_focus_style, LV_OPA_COVER);
 
     s_injected = xQueueCreate(48, sizeof(uint32_t));
