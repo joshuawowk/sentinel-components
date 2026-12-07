@@ -129,7 +129,7 @@ jobs:
     container: espressif/idf:v6.1
     steps:
       - uses: actions/checkout@v4
-      - name: Build the firmware (the FPV mode is in sdkconfig.defaults), its bench variant, and the BLE mode (off by default)
+      - name: Build the firmware (the FPV and BLE modes are in sdkconfig.defaults) and its bench variant
         shell: bash
         working-directory: firmware/c5_radio
         run: |
@@ -137,21 +137,26 @@ jobs:
           idf.py build
           idf.py -B build-bench -D SDKCONFIG=build-bench/sdkconfig \
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
-          idf.py -B build-ble -D SDKCONFIG=build-ble/sdkconfig \
-              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.ble" build
-      - name: App size against the 3 MB partition (the shipped images are the first two)
+      - name: App size against the 3 MB partition (the shipped images)
         shell: bash
         working-directory: firmware/c5_radio
         run: |
           part=$((0x300000))
-          for d in build build-bench build-ble; do
+          for d in build build-bench; do
             bin=$d/sentinel-c5-radio.bin
             n=$(stat -c %s "$bin")
             line=$(printf '%-12s app %8d bytes of %d, free %7d (%d.%d%% used)' "$d" "$n" "$part" "$((part-n))" "$((n*100/part))" "$((n*1000/part%10))")
             echo "$line"; echo "$line" >> "$GITHUB_STEP_SUMMARY"
             test "$n" -lt "$part"
           done
-          grep -c '^CONFIG_C5R_MODE_FPV=y' sdkconfig build-bench/sdkconfig
+          # A mode's option only follows its dependencies, so a broken chain would ship an image
+          # without the mode and a green build: each shipped image must have all three.
+          for d in build build-bench; do
+            cfg=$([ "$d" = build ] && echo sdkconfig || echo "$d/sdkconfig")
+            for opt in C5R_MODE_FPV C5R_MODE_BLE C5R_MODE_BLE_MESH; do
+              grep -qx "CONFIG_$opt=y" "$cfg" || { echo "$d: CONFIG_$opt is not set"; exit 1; }
+            done
+          done
       - name: Merge the two shipped images, named as in a release
         shell: bash
         working-directory: firmware/c5_radio

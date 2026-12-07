@@ -246,8 +246,12 @@ with a Tab5.
   provisioner instead (ESP-BLE-MESH): unprovisioned devices as events, provisioning over PB-ADV
   or PB-GATT, Configuration Client messages (composition, app key, bindings, publish and
   subscribe, reset), Generic OnOff and Health messages, and the node table; the network is kept
-  in the C5's NVS. +9 dBm, capped there in US/Canada. Off by default (`sdkconfig.ble` adds
-  Bluetooth to the C5 build) until bench-tested. Not yet run on hardware.
+  in the C5's NVS. +9 dBm, capped there in US/Canada. In the shipped C5 images since v0.23.0 (the Bluetooth options
+  are in `sdkconfig.defaults`). Run on a XIAO ESP32-C5 over its USB port: scan, enter and leave and
+  the mesh stack on 2026-12-05, and on 2026-12-07 `ble connect` to a Tab5 acting as a BLE HID
+  peripheral (3 of 3 cycles of connect with MTU 247, two reads and disconnect; service discovery
+  listed five services, then the peripheral's own disconnect cut it short). Not yet run from a
+  Tab5 app or on the UART image; no provisioned mesh node is on record.
 - **CC1101 module** (`shared/srp_cc1101.h`, `include/sapp_radio_cc1101.h`, the C5's
   `mod_cc1101.c`): an Ebyte E07-433M20S on the C5's SPI bus, probed at boot (`SRP_CAP_CC1101`).
   Sweeps (RSSI against frequency), packet receive and transmit with the app's settings (2-FSK,
