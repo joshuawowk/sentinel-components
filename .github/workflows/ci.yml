@@ -129,7 +129,7 @@ jobs:
     container: espressif/idf:v6.1
     steps:
       - uses: actions/checkout@v4
-      - name: Build the firmware (the FPV and BLE modes are in sdkconfig.defaults), its bench variant, and the mesh variant (not shipped)
+      - name: Build the firmware (the FPV and BLE modes are in sdkconfig.defaults), its bench variant, and the mesh variant with its bench variant (the sentinel-radio-mesh images)
         shell: bash
         working-directory: firmware/c5_radio
         run: |
@@ -139,12 +139,14 @@ jobs:
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
           idf.py -B build-mesh -D SDKCONFIG=build-mesh/sdkconfig \
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.mesh" build
-      - name: App size against the 3 MB partition (the shipped images)
+          idf.py -B build-mesh-bench -D SDKCONFIG=build-mesh-bench/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.mesh;sdkconfig.bench" build
+      - name: App size against the 3 MB partition (the four shipped images)
         shell: bash
         working-directory: firmware/c5_radio
         run: |
           part=$((0x300000))
-          for d in build build-bench; do
+          for d in build build-bench build-mesh build-mesh-bench; do
             bin=$d/sentinel-c5-radio.bin
             n=$(stat -c %s "$bin")
             line=$(printf '%-12s app %8d bytes of %d, free %7d (%d.%d%% used)' "$d" "$n" "$part" "$((part-n))" "$((n*100/part))" "$((n*1000/part%10))")
@@ -153,17 +155,21 @@ jobs:
           done
           # A mode's option only follows its dependencies, so a broken chain would ship an image
           # without the mode and a green build: each shipped image must have FPV and BLE, and the
-          # mesh variant the mesh too. The Bluetooth controller's code must be in flash in all
-          # three (it gives every mode about 22 KB of heap back; the FPV mode needs it).
-          for d in build build-bench build-mesh; do
+          # mesh images the mesh too (the stock ones must not: hello's SRP_CAP_BLE_MESH follows
+          # it). The Bluetooth controller's code must be in flash in all four (it gives every
+          # mode about 22 KB of heap back; the FPV mode needs it).
+          for d in build build-bench build-mesh build-mesh-bench; do
             cfg=$([ "$d" = build ] && echo sdkconfig || echo "$d/sdkconfig")
             opts="C5R_MODE_FPV C5R_MODE_BLE BT_CTRL_RUN_IN_FLASH_ONLY"
-            [ "$d" = build-mesh ] && opts="$opts C5R_MODE_BLE_MESH"
+            case "$d" in
+              build-mesh*) opts="$opts C5R_MODE_BLE_MESH" ;;
+              *) grep -q '^CONFIG_C5R_MODE_BLE_MESH=y' "$cfg" && { echo "$d: CONFIG_C5R_MODE_BLE_MESH is set in a stock image"; exit 1; } ;;
+            esac
             for opt in $opts; do
               grep -qx "CONFIG_$opt=y" "$cfg" || { echo "$d: CONFIG_$opt is not set"; exit 1; }
             done
           done
-      - name: Merge the two shipped images, named as in a release
+      - name: Merge the four shipped images, named as in a release
         shell: bash
         working-directory: firmware/c5_radio
         run: |
@@ -171,9 +177,12 @@ jobs:
           . "$IDF_PATH/export.sh"
           idf.py merge-bin -o c5-radio-uart.bin
           idf.py -B build-bench merge-bin -o c5-radio-usb.bin
+          idf.py -B build-mesh merge-bin -o c5-radio-mesh-uart.bin
+          idf.py -B build-mesh-bench merge-bin -o c5-radio-mesh-usb.bin
           mkdir -p out
-          cp build/c5-radio-uart.bin build-bench/c5-radio-usb.bin out/
-          (cd out && sha256sum c5-radio-uart.bin c5-radio-usb.bin > c5-radio-SHA256SUMS.txt && cat c5-radio-SHA256SUMS.txt)
+          cp build/c5-radio-uart.bin build-bench/c5-radio-usb.bin build-mesh/c5-radio-mesh-uart.bin \
+             build-mesh-bench/c5-radio-mesh-usb.bin out/
+          (cd out && sha256sum c5-radio-uart.bin c5-radio-usb.bin c5-radio-mesh-uart.bin c5-radio-mesh-usb.bin > c5-radio-SHA256SUMS.txt && cat c5-radio-SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: c5-radio

@@ -260,6 +260,7 @@ typedef enum {
 #define SRP_CAP_ESPNOW  (1u << 4)
 #define SRP_CAP_PPP     (1u << 5)
 #define SRP_CAP_FPV     (1u << 6)
+#define SRP_CAP_BLE_MESH (1u << 7)  /* BLE mode with the mesh provisioner (sdkconfig.mesh) */
 #define SRP_CAP_CC1101  (1u << 8)   /* fitted and answering */
 #define SRP_CAP_NRF24   (1u << 9)
 #define SRP_CAP_SX1262  (1u << 10)

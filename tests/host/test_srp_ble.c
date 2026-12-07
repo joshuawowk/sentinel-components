@@ -26,6 +26,11 @@ static void test_sizes(void)
     CHECK(SRP_BLE_INFO_LEN == 27 && SRP_MESH_START_LEN == 3 && SRP_MESH_STARTED_LEN == 8);
     CHECK(SRP_MESH_UNPROV_LEN == 27 && SRP_MESH_PROV_LEN == 28 && SRP_MESH_PROV_EV_LEN == 20);
     CHECK(SRP_MESH_NODE_LEN == 24 && SRP_MESH_KEYS_LEN == 38);
+    /* the hello capability bits of the BLE mode: the mesh bit is its own, next to the FPV bit */
+    CHECK(SRP_CAP_BLE == (1u << 3) && SRP_CAP_BLE_MESH == (1u << 7));
+    CHECK((SRP_CAP_BLE_MESH & (SRP_CAP_802154 | SRP_CAP_OT_RCP | SRP_CAP_WIFI | SRP_CAP_BLE | SRP_CAP_ESPNOW |
+                               SRP_CAP_PPP | SRP_CAP_FPV | SRP_CAP_CC1101 | SRP_CAP_NRF24 | SRP_CAP_SX1262 |
+                               SRP_CAP_LR2021)) == 0);
     CHECK(SRP_T_BLE_SCAN == 0x30 && SRP_T_BLE_INFO == 0x37 && SRP_T_MESH_START == 0x38 && SRP_T_MESH_ADMIN == 0x3F);
     /* the biggest payloads fit in one frame */
     CHECK(SRP_BLE_READ_EV_HDR + SRP_BLE_ATTR_MAX <= SRP_MAX_PAYLOAD);
