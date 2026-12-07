@@ -30,7 +30,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent)}
 ::placeholder{color:var(--muted);opacity:1}
 input[type=checkbox],input[type=radio],input[type=range],progress{accent-color:var(--accent)}
 input[type=checkbox],input[type=radio]{width:20px;height:20px;min-height:0;padding:0}
-input[type=range]{min-height:0;padding:0;border:0;background:none}
+input[type=range]{height:44px;margin:0;padding:0;border:0;background:none}
 .card{padding:20px 24px;border:1px solid var(--line);border-radius:16px;background:var(--card)}
 table{width:100%;border-collapse:collapse}
 th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left}
@@ -60,8 +60,10 @@ dd{margin:0;overflow-wrap:anywhere}
 .bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:4px 0 12px}
 .bar input{flex:1}
 li .b{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;align-items:end}
-.grid label{display:flex;flex-direction:column;gap:8px;color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;align-items:start}
+.grid label{display:grid;grid-template-rows:24px 44px;gap:8px;color:var(--muted);line-height:24px}
+.grid input,.grid select{height:44px}
+.grid>button{align-self:end}
 pre{max-height:420px;white-space:pre-wrap;overflow-wrap:anywhere}
 ul{list-style:none;margin:0;padding:0}
 li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:12px 4px;border-bottom:1px solid var(--line)}

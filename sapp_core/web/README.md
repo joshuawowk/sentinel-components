@@ -64,6 +64,7 @@ text on `--bg` or `--card` (`.bad`); never text on `--card-hi` (4.22:1) or `--li
 | `:focus-visible` | 3px `--text` outline, offset 2 |
 | `input`, `select`, `textarea` | `--card`, 2px `--edge` border, radius 12, min-height 44; focus border `--accent`; placeholder `--muted` |
 | checkbox, radio, range, `progress` | `accent-color: var(--accent)` |
+| `input[type=range]` | the same 44px-high box as a field (no border, no margin, no background), so its track is centred on the control line of a form grid |
 | `.card` | `--card`, 1px `--line`, radius 16, padding 20px 24px |
 | `table`, `th`, `td`, `.num` | full width, `th` muted and left-aligned, rows divided by `--line`; `.num` on a cell aligns numbers right |
 | `.tag`, `.tag.on` | pill with a `--line` border and `--muted` text; `.on` is `--accent` |

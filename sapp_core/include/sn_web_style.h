@@ -43,7 +43,7 @@
     "::placeholder{color:var(--muted);opacity:1}\n" \
     "input[type=checkbox],input[type=radio],input[type=range],progress{accent-color:var(--accent)}\n" \
     "input[type=checkbox],input[type=radio]{width:20px;height:20px;min-height:0;padding:0}\n" \
-    "input[type=range]{min-height:0;padding:0;border:0;background:none}\n" \
+    "input[type=range]{height:44px;margin:0;padding:0;border:0;background:none}\n" \
     ".card{padding:20px 24px;border:1px solid var(--line);border-radius:16px;background:var(--card)}\n" \
     "table{width:100%;border-collapse:collapse}\n" \
     "th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left}\n" \
