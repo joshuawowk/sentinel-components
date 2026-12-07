@@ -176,6 +176,10 @@ and, since v0.25.0, the same two with the Bluetooth Mesh provisioner built in
 them to an earlier release, the mesh pair only if that tag's source has `SRP_CAP_BLE_MESH`). CI builds the same
 four images on every pull request and uploads them as the workflow artifact `c5-radio` (the same
 five file names, kept 14 days), so a bench can take them without building.
+State on 2026-12-04: host-tested, and the
+802.15.4 and Wi-Fi modes bench-tested on a XIAO ESP32-C5 from a PC over its USB port; not yet run
+with a Tab5.
+
 - **Two C5 images.** `sentinel-radio` is the stock service, the default for an app that builds
   `sapp_radio`. `sentinel-radio-mesh` is the same service with the mesh provisioner
   (`firmware/c5_radio/sdkconfig.mesh`), which costs every mode about 14 KB of the C5's heap; it comes
@@ -184,11 +188,6 @@ five file names, kept 14 days), so a bench can take them without building.
   starts the app. An app can tell which one it is talking to from the hello: `radio_info()` fills
   `srp_hello_t.caps`, and `SRP_CAP_BLE_MESH` (bit 7, "BLE mode with the mesh provisioner") is set only by the
   mesh image, so a mesh feature can hide itself on the stock one.
-
-State on 2026-12-04: host-tested, and the
-802.15.4 and Wi-Fi modes bench-tested on a XIAO ESP32-C5 from a PC over its USB port; not yet run
-with a Tab5.
-
 - **Protocol** (`sapp_radio/shared/srp.h`, `srp_msg.h`): binary frames with a sync word, a header
   with its own CRC-8, up to 2048 bytes of payload and a CRC-32. Each request gets one reply with
   the same sequence number; the C5 also sends events (its hello when it starts, and later captured
@@ -264,7 +263,7 @@ with a Tab5.
   `sentinel-radio-mesh` (`c5-radio-mesh-uart.bin` and `c5-radio-mesh-usb.bin`, built with
   `sdkconfig.mesh`), which an app asks for with `CONFIG_SAPP_RADIO_IMAGE="sentinel-radio-mesh"` and
   whose hello sets `SRP_CAP_BLE_MESH`; on the stock image the bit is clear and the mesh requests answer
-  `SRP_ERR_UNSUPPORTED`. The mesh image has not been run on a device as of 2026-12-07. Run on a XIAO ESP32-C5 over its USB port: scan, enter and leave and
+  `SRP_ERR_UNSUPPORTED`. As of 2026-12-07 the mesh network's write to the C5's NVS while the BLE mode runs, with the Bluetooth controller's code in flash, has not been run on a device. Run on a XIAO ESP32-C5 over its USB port: scan, enter and leave and
   the mesh stack on 2026-12-05, and on 2026-12-07 `ble connect` to a Tab5 acting as a BLE HID
   peripheral (3 of 3 cycles of connect with MTU 247, two reads and disconnect; service discovery
   listed five services, then the peripheral's own disconnect cut it short). On 2026-12-07 the

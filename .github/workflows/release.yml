@@ -87,8 +87,9 @@ jobs:
           fi
           # The mesh images need a tag whose firmware reports SRP_CAP_BLE_MESH in hello (v0.25.0 on).
           mesh=false
+          # (git grep, not a pipe into grep -q: under pipefail a SIGPIPE would read as "no mesh")
           if git cat-file -e "$tag:firmware/c5_radio/sdkconfig.mesh" 2>/dev/null &&
-             git show "$tag:sapp_radio/shared/srp_msg.h" | grep -q 'define SRP_CAP_BLE_MESH'; then
+             git grep -q 'define SRP_CAP_BLE_MESH' "$tag" -- sapp_radio/shared/srp_msg.h; then
             mesh=true
           fi
           if [ -z "${WANT:-}" ]; then
