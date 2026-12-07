@@ -1359,6 +1359,7 @@ static void check_chip_row(void)
     lv_obj_t *plain_chip = lv_obj_create(row);              /* any child shares the row */
     lv_obj_update_layout(scr);
     CHECK(lv_obj_get_style_flex_grow(own, LV_PART_MAIN) == 1);
+    CHECK(lv_obj_get_style_flex_grow(lv_obj_get_child(c[0], 0), LV_PART_MAIN) == 0);    /* a chip's own label: not a child of the row */
     CHECK(lv_obj_get_style_flex_grow(plain_chip, LV_PART_MAIN) == 1);
     CHECK(lv_obj_get_width(row) == lv_obj_get_width(col));
     CHECK(lv_obj_get_style_pad_column(row, LV_PART_MAIN) == 8);

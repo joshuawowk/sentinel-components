@@ -940,7 +940,8 @@ lv_obj_t *gfx_body(lv_obj_t *screen)
 static void chip_child_cb(lv_event_t *e)
 {
     lv_obj_t *c = lv_event_get_param(e);
-    if (c) {
+    /* The event bubbles up from a child's own children (the label in a chip): only a child of the row grows. */
+    if (c && lv_obj_get_parent(c) == lv_event_get_current_target_obj(e)) {
         lv_obj_set_flex_grow(c, 1);
     }
 }
