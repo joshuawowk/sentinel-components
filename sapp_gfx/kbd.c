@@ -1160,7 +1160,10 @@ static const char *first_words(lv_obj_t *o, int depth)
  * kbd scan           addresses answering on the keyboard's I2C bus
  * kbd regs           its registers (mode, queue length; 0x30 reads FF FF when empty)
  * kbd key <code> [m] inject a key press (HID usage id, modifier bits)
- * kbd type "<text>"  inject the keys that type <text> */
+ * kbd type "<text>"  inject the keys that type <text>
+ * key and type count as a remote keyboard (gfx_kbd_remote_key): for a minute after each, the
+ * keyboard counts as attached, so focus outlines show and on-screen keyboards stay hidden,
+ * as with the mirror. Without that a unit with no A164 has no focus group to move through. */
 static void cmd_kbd(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "scan")) {
@@ -1191,7 +1194,7 @@ static void cmd_kbd(int argc, char **argv)
         /* kbd key <hid code> [modifier]: as if pressed and released (test automation) */
         board_kbd_event_t ev = {.modifier = argc > 3 ? (uint8_t)strtol(argv[3], NULL, 0) : 0,
                                 .keycode = (uint8_t)strtol(argv[2], NULL, 0)};
-        board_kbd_inject(&ev);
+        gfx_kbd_remote_key(ev.keycode, ev.modifier);
         console_ok("kbd key 0x%02x", ev.keycode);
         return;
     }
@@ -1203,7 +1206,7 @@ static void cmd_kbd(int argc, char **argv)
                 bool shift = ascii(code, true) == *p && ascii(code, false) != *p;
                 if (ascii(code, false) == *p || shift) {
                     board_kbd_event_t ev = {.modifier = shift ? 0x02 : 0, .keycode = code};
-                    board_kbd_inject(&ev);
+                    gfx_kbd_remote_key(ev.keycode, ev.modifier);
                     n++;
                     break;
                 }

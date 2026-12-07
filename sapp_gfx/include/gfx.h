@@ -208,7 +208,8 @@ void gfx_kbd_focus(lv_obj_t *obj);
  */
 typedef bool (*gfx_kbd_raw_fn_t)(lv_obj_t *obj, uint8_t usage, uint8_t modifier, void *arg);
 void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg);
-/* The A164 is attached, or a remote keyboard (gfx_kbd_remote_key) was used in the last minute. */
+/* The A164 is attached, or a remote keyboard was used in the last minute: gfx_kbd_remote_key,
+ * the mirror's keys, or the console's `kbd key` and `kbd type`. */
 bool gfx_kbd_present(void);
 /*
  * A key from a keyboard elsewhere (a browser showing the screen, say): pressed and released as
