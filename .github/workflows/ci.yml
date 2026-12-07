@@ -151,4 +151,4 @@ jobs:
             echo "$line"; echo "$line" >> "$GITHUB_STEP_SUMMARY"
             test "$n" -lt "$part"
           done
-          grep -c '^CONFIG_C5R_MODE_FPV=y' build/sdkconfig build-bench/sdkconfig
+          grep -c '^CONFIG_C5R_MODE_FPV=y' sdkconfig build-bench/sdkconfig
