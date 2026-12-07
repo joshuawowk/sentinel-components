@@ -62,7 +62,8 @@ also owns sentinel-bootloader (the launcher) and reviews and releases other thre
   Third-party code is listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - **CI** (GitHub-hosted runners, this repository is public): host tests with ASan and UBSan;
   every component built for the ESP32-P4 with ESP-IDF 6.1 and 5.4.1; the C5 radio service built
-  for the ESP32-C5 with ESP-IDF 6.1, as the two shipped images (UART and USB link, with the FPV and BLE modes); checks of the
+  for the ESP32-C5 with ESP-IDF 6.1, as the two shipped images (UART and USB link, with the FPV and BLE modes) and the
+  mesh variant (`sdkconfig.mesh`, not shipped); checks of the
   `tools/sign-app` and `tools/app-notices` actions that app releases use.
 
 ### How a release is cut
@@ -147,7 +148,17 @@ provisioner); reviewed and merged by the core repos thread.
   2026-12-07, notes in `docs/releases/v0.23.0.md`).** The options moved into
   `firmware/c5_radio/sdkconfig.defaults` and `sdkconfig.ble` is deleted (a build command that names
   it must drop it). CI builds the two shipped images and checks that `C5R_MODE_FPV`, `C5R_MODE_BLE`
-  and `C5R_MODE_BLE_MESH` are `y` in both. Sizes before and after are in the release notes.
+  and `BT_CTRL_RUN_IN_FLASH_ONLY` are `y` in both. Sizes and heap per mode are in the release notes.
+- **The mesh provisioner is not in the shipped images, and the controller's code is in flash
+  (2026-12-07).** The first version of the PR (4117f5d) also shipped the mesh, and its UART image
+  could not start the FPV mode on the Waveshare kit: `esp_wifi_init` ran out of memory every time
+  (lowest free heap 12,876 B; v0.22.0 had 38,600 B free in FPV mode on the same kit). From a fresh
+  start the XIAO's USB image failed the same way. The Bluetooth controller and the NimBLE host
+  already start with the BLE mode and stop with it, so nothing could be freed at run time: the cost
+  was static RAM (+39,996 B). `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY` gives back 22,102 B and leaving the
+  mesh out (`sdkconfig.mesh` adds it, CI builds that variant) 14,346 B. The shipped images now have
+  about 3.6 KB less heap in every mode than v0.22.0. The FPV send queue (`C5R_FPV_TXBUF_KB`, 40 KB)
+  was not lowered: it bounds the largest frame the FPV mode can pass.
 - **#73 (in v0.21.0)**: `MESH_START` with FRESH no longer asserts (it starts the stack,
   erases through `esp_ble_mesh_deinit(erase_flash)` and starts again); a new network has its app
   key on the first start (`MESH_START` waits for `PROV_ENABLE_COMP`, up to 1.5 s); scan counters
@@ -163,10 +174,9 @@ provisioner); reviewed and merged by the core repos thread.
   Service discovery listed GAP, GATT, Battery, Device Information and HID; in the run that
   captured it, characteristic discovery ended with status 0xff because the peripheral drops an
   unpaired link after about a second (reason 0x13, expected for HID). That is what turned the mode on by default.
-- **Left:** run the shipped UART image from a Tab5 app; provision a real mesh node; check the other
-  modes' free heap on the new image (the mode costs them static RAM, see the notes).
-  `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY` would give back about 20 KB of IRAM but is marked
-  experimental and has not been tried (not needed: IRAM fits).
+- **Left:** a BLE scan and connect from a Tab5 app over the UART image; provision a real mesh node
+  (with `sdkconfig.mesh`, which now also has the controller's code in flash: the mesh writes NVS
+  while the controller runs, not tested).
 
 ## C5 radio service: nRF24 ESB link (#68, #70)
 
@@ -185,6 +195,18 @@ State on 2026-12-05. Built for the Crazyflie ground station app.
   the same one line, `sdkconfig.ble` is gone. A mode's `C5R_MODE_*` option only follows its
   dependencies: CI greps the generated `sdkconfig` for each, so a broken chain cannot ship an
   image without the mode.
+- **Static RAM in the C5 image comes out of the FPV mode's headroom.** On the C5, IRAM and DRAM
+  are one region, so code placed in IRAM costs heap too. The FPV mode takes about 140 KB (slots,
+  block storage, a 40 KB send queue, then the Wi-Fi driver); the UART image had 38.6 KB left in
+  v0.22.0 on the kit, and the XIAO's USB image about 9 KB more. Measure a new option's cost with
+  `idf.py size` (HP SRAM) and the FPV mode's `stat` after a restart.
+- **The FPV send queue steps down quietly** (40 KB, then 4 KB less at a time down to 8 KB) when
+  the heap has no block that size, so a good free-heap figure in FPV mode can hide a smaller queue:
+  read `queue_kb` too. The Wi-Fi driver is started after the queue, so the queue can also take
+  what the driver needs ("Wi-Fi driver init failed: ESP_ERR_NO_MEM").
+- **A failed FPV start keeps about 20 KB until the C5 restarts** (XIAO, 2026-12-07, image 4117f5d):
+  idle heap went from 156,836 to 135,112 B. About 8.7 KB is the network interface layer and event
+  loop, which every Wi-Fi mode makes once; the rest was not traced. Restart the C5 before measuring.
 - **The C5 radio service's FreeRTOS tick is 100 Hz:** a wait in milliseconds rounds to 10 ms steps.
 - **ESP-BLE-MESH on NimBLE:** `esp_ble_mesh_provisioner_direct_erase_settings()` before
   `esp_ble_mesh_init()` asserts (the stack's task does not exist yet). Net key 0 is made inside

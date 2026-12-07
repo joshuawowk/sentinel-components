@@ -246,8 +246,10 @@ with a Tab5.
   provisioner instead (ESP-BLE-MESH): unprovisioned devices as events, provisioning over PB-ADV
   or PB-GATT, Configuration Client messages (composition, app key, bindings, publish and
   subscribe, reset), Generic OnOff and Health messages, and the node table; the network is kept
-  in the C5's NVS. +9 dBm, capped there in US/Canada. In the shipped C5 images since v0.23.0 (the Bluetooth options
-  are in `sdkconfig.defaults`). Run on a XIAO ESP32-C5 over its USB port: scan, enter and leave and
+  in the C5's NVS. +9 dBm, capped there in US/Canada. The central is in the shipped C5 images since
+  v0.23.0 (the Bluetooth options are in `sdkconfig.defaults`); the mesh provisioner is not, because
+  its static buffers cost every mode about 14 KB of heap: build the C5 image with
+  `sdkconfig.mesh` for it (without it the mesh requests answer `SRP_ERR_UNSUPPORTED`). Run on a XIAO ESP32-C5 over its USB port: scan, enter and leave and
   the mesh stack on 2026-12-05, and on 2026-12-07 `ble connect` to a Tab5 acting as a BLE HID
   peripheral (3 of 3 cycles of connect with MTU 247, two reads and disconnect; service discovery
   listed five services, then the peripheral's own disconnect cut it short). Not yet run from a
