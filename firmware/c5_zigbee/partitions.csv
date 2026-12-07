@@ -1,0 +1,10 @@
+# The C5 Zigbee image on a XIAO ESP32-C5 (8 MB flash) or any larger C5. The head matches firmware/c5_radio's
+# (nvs, phy_init, the app at 0x10000), so the launcher's image checks read it the same way; the stack's
+# storage follows the app. An image the launcher writes covers only the bootloader, the table and the app:
+# the storage holds whatever the C5 had there before, which the mode erases when it cannot read it.
+# Name,       Type, SubType, Offset,   Size
+nvs,          data, nvs,     0x9000,   0x6000
+phy_init,     data, phy,     0xf000,   0x1000
+factory,      app,  factory, 0x10000,  0x180000
+zb_storage,   data, nvs,     0x190000, 0x40000
+zb_fct,       data, fat,     0x1D0000, 0x1000

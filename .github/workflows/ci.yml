@@ -189,3 +189,63 @@ jobs:
           path: firmware/c5_radio/out/
           retention-days: 14
           if-no-files-found: error
+
+  # The C5 Zigbee image (firmware/c5_zigbee): its own job, as it has its own component fetch and partition table.
+  c5-zigbee:
+    name: C5 Zigbee image (ESP-IDF v6.1, esp32c5)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the UART image and its USB bench variant
+        shell: bash
+        working-directory: firmware/c5_zigbee
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -B build-uart build
+          idf.py -B build-usb -D SDKCONFIG=build-usb/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
+      - name: Options took, app size against the 1.5 MB partition, static RAM
+        shell: bash
+        working-directory: firmware/c5_zigbee
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          part=$((0x180000))
+          for d in build-uart build-usb; do
+            for opt in C5R_MODE_ZIGBEE ZB_ENABLED ZB_ZCZR ZB_RADIO_NATIVE; do
+              grep -qx "CONFIG_$opt=y" "$d/sdkconfig" || { echo "$d: CONFIG_$opt is not set"; exit 1; }
+            done
+            bin=$d/sentinel-c5-zigbee.bin
+            n=$(stat -c %s "$bin")
+            line=$(printf '%-10s app %8d bytes of %d, free %7d (%d.%d%% used)' "$d" "$n" "$part" "$((part-n))" "$((n*100/part))" "$((n*1000/part%10))")
+            echo "$line"; echo "$line" >> "$GITHUB_STEP_SUMMARY"
+            test "$n" -lt "$part"
+            # The map's figure: static RAM in use. The heap at run time is what is left of the
+            # chip's SRAM after it, and is read from ZB_STATS on a device (tools/srp.py zb stats).
+            idf.py -B "$d" size | tee "$d/size.txt" | grep -E "Total|DRAM|IRAM|Flash Code|Flash Data" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          done
+          grep -qx 'CONFIG_C5R_LINK_USJ=y' build-usb/sdkconfig
+          grep -qx 'CONFIG_C5R_LINK_UART=y' build-uart/sdkconfig
+          grep -q 'espressif/esp-zigbee-lib' dependencies.lock
+          grep -A1 'espressif/esp-zigbee-lib:' dependencies.lock | grep -q '2.1.0' || grep -q 'version: 2.1.0' dependencies.lock
+      - name: Merge both images, named as in a release, and check their layout (what c5fw reads)
+        shell: bash
+        working-directory: firmware/c5_zigbee
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          idf.py -B build-uart merge-bin -o c5-zigbee-uart.bin
+          idf.py -B build-usb merge-bin -o c5-zigbee-usb.bin
+          mkdir -p out
+          cp build-uart/c5-zigbee-uart.bin build-usb/c5-zigbee-usb.bin out/
+          python3 ../../tools/check_c5_image.py out/c5-zigbee-uart.bin out/c5-zigbee-usb.bin
+          # a bare app image must fail the check
+          if python3 ../../tools/check_c5_image.py build-uart/sentinel-c5-zigbee.bin; then echo "the checker passed a bare app"; exit 1; fi
+          (cd out && sha256sum c5-zigbee-uart.bin c5-zigbee-usb.bin > c5-zigbee-SHA256SUMS.txt && cat c5-zigbee-SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c5-zigbee
+          path: firmware/c5_zigbee/out/
+          retention-days: 14
+          if-no-files-found: error

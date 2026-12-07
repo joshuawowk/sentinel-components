@@ -109,6 +109,7 @@ const char *srp_mode_str(uint8_t mode)
     case SRP_MODE_BLE:    return "ble";
     case SRP_MODE_ESPNOW: return "esp-now";
     case SRP_MODE_FPV:    return "fpv";
+    case SRP_MODE_ZIGBEE: return "zigbee";
     default:              return "?";
     }
 }
