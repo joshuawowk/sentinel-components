@@ -10,3 +10,35 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
 # The FPV video mode (receive only) is in the shipped images since v0.22.0: +14 KB of the 3 MB.
 # Nothing else is needed for it (its Kconfig sizes have defaults); sdkconfig.fpv is the same line.
 CONFIG_C5R_MODE_FPV=y
+
+# The BLE mode (GATT central, main/mode_ble.c) is in the shipped images since v0.23.0 (it was
+# sdkconfig.ble, off by default until the GATT connect test passed on 2026-12-07). C5R_MODE_BLE
+# follows these options, so it is not set here. The Bluetooth Mesh provisioner is not in the
+# shipped images: its static buffers cost every other mode about 14 KB of heap, which the FPV mode
+# cannot spare on the UART image. sdkconfig.mesh adds it (C5R_MODE_BLE_MESH follows).
+# Bluetooth with the NimBLE host as a central and observer; the mesh also advertises
+# (broadcaster), and NimBLE's GATT server needs the peripheral role compiled in.
+# BLE 4.2 features, as ESP-IDF's mesh examples set for the ESP32-C5 (the mesh uses legacy advertising).
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=y
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=y
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+CONFIG_BT_NIMBLE_GATT_CLIENT=y
+# One connection: the GATT side holds one at a time, and the mesh provisioner's PB-GATT link
+# (BLE_MESH_PBG_SAME_TIME 1, no proxy client) runs only while the GATT side is stopped.
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=247
+CONFIG_BT_NIMBLE_NVS_PERSIST=n
+CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=5120
+CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y
+CONFIG_BT_BLE_50_FEATURES_SUPPORTED=n
+CONFIG_BT_LE_50_FEATURE_SUPPORT=n
+CONFIG_BT_LE_SCAN_DUPL_TYPE_DATA_DEVICE=y
+# The Bluetooth controller's code runs from flash, not IRAM: on the C5, IRAM and DRAM are one
+# region, so this gives the heap of every mode about 22 KB back. The controller runs only in the
+# BLE mode. ESP-IDF marks the option experimental: BLE timing may suffer, and the controller's
+# interrupt waits while the flash is written (the mode keeps nothing in flash: no bonds, and the
+# mesh, which stores its network, is not in these images).
+CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY=y
