@@ -876,6 +876,10 @@ static void cmd_perf(int argc, char **argv)
 
 esp_err_t gfx_init(void)
 {
+    if (!board_display_ready()) {
+        ESP_LOGE(TAG, "gfx_init() before board_display_init() (or it failed): not starting the UI");
+        return ESP_ERR_INVALID_STATE;
+    }
     gfx_early_init();
     lv_init();
     lv_tick_set_cb(tick_cb);

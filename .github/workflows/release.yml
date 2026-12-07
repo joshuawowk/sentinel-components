@@ -106,6 +106,10 @@ jobs:
           idf.py -B build-usb -D SDKCONFIG=build-usb/sdkconfig \
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
           idf.py -B build-usb merge-bin -o c5-radio-usb.bin
+          for d in build-uart build-usb; do
+            n=$(stat -c %s "$d/sentinel-c5-radio.bin")
+            echo "$d: app $n bytes of $((0x300000)), free $((0x300000 - n))"
+          done
           mkdir -p out
           cp build-uart/c5-radio-uart.bin build-usb/c5-radio-usb.bin out/
           (cd out && sha256sum c5-radio-uart.bin c5-radio-usb.bin > c5-radio-SHA256SUMS.txt && cat c5-radio-SHA256SUMS.txt)

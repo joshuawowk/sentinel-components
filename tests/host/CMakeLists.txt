@@ -194,3 +194,9 @@ set(CORE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core)
 add_executable(test_sdcfg test_sdcfg.c ${CORE}/sdcfg.c)
 target_include_directories(test_sdcfg PRIVATE ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_sdcfg COMMAND test_sdcfg)
+
+# sapp_core's settings store (settings.c) against a fake of the nvs calls: cfg_erase() of an
+# absent key is ESP_OK. The cfg/stub headers come first, so their esp_err.h wins.
+add_executable(test_cfg_erase test_cfg_erase.c ${CORE}/settings.c ${SHARED}/sn_shared.c)
+target_include_directories(test_cfg_erase PRIVATE ${CMAKE_CURRENT_LIST_DIR}/cfg/stub ${CORE}/include ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_cfg_erase COMMAND test_cfg_erase)

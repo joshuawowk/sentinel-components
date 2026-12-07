@@ -965,14 +965,13 @@ static void prefs_raw(const char *ssid, char pw[16], char lw[16])
 }
 
 /* Fails when the app's settings are unavailable (sapp_init() no longer erases an NVS it cannot
- * open, so the app can run without them). Erasing a setting that is not there is no failure. */
+ * open, so the app can run without them). Erasing a setting that is not there is no failure (cfg_erase() says ESP_OK). */
 static esp_err_t prefs_write(const char *ssid, const char *pw, const char *lw)
 {
     char key[12], v[40];
     pref_key(ssid, key);
     if (!strcmp(pw, "auto") && !strcmp(lw, "-")) {
-        esp_err_t e = cfg_erase(key);
-        return e == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : e;
+        return cfg_erase(key);          /* a key that is not there is not an error */
     }
     snprintf(v, sizeof(v), "%s %s", pw, lw);
     return cfg_set_str(key, v);

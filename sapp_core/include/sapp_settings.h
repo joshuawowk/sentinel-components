@@ -26,6 +26,8 @@ bool cfg_get_str(const char *key, char *out, size_t len);
 int32_t cfg_get_int(const char *key, int32_t def);
 esp_err_t cfg_set_str(const char *key, const char *val);
 esp_err_t cfg_set_int(const char *key, int32_t val);
+/* Removes the app's own value of key. ESP_OK also when the key was not stored (it is idempotent);
+ * any other error (settings unavailable, a bad key, a flash error) is returned. */
 esp_err_t cfg_erase(const char *key);
 bool cfg_is_secret(const char *key);
 
