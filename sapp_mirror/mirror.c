@@ -32,6 +32,7 @@
 #include "lvgl.h"
 #include "board.h"
 #include "gfx.h"
+#include "gfx_theme.h"
 #include "sapp.h"
 #include "sapp_auth.h"
 #include "sapp_console.h"
@@ -423,9 +424,9 @@ static void badge_tick(lv_timer_t *t)
 #if LV_FONT_MONTSERRAT_16
         lv_obj_set_style_text_font(s_badge, &lv_font_montserrat_16, 0);
 #endif
-        lv_obj_set_style_text_color(s_badge, lv_color_white(), 0);
-        lv_obj_set_style_bg_color(s_badge, lv_color_hex(0xB3261E), 0);
-        lv_obj_set_style_bg_opa(s_badge, LV_OPA_90, 0);
+        lv_obj_set_style_text_color(s_badge, lv_color_hex(GFX_C_ACCENT_FG), 0);
+        lv_obj_set_style_bg_color(s_badge, lv_color_hex(GFX_C_BAD), 0);
+        lv_obj_set_style_bg_opa(s_badge, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(s_badge, 6, 0);
         lv_obj_set_style_pad_hor(s_badge, 10, 0);
         lv_obj_set_style_pad_ver(s_badge, 5, 0);

@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "gfx_theme.h"
 #include "sapp_wg.h"
 
 typedef struct {
@@ -163,6 +164,7 @@ lv_obj_t *wg_panel_create(lv_obj_t *parent)
     lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(box, 6, 0);
+    lv_obj_set_style_text_color(box, lv_color_hex(GFX_C_TEXT), 0);
     lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *hd = lv_obj_create(box);
@@ -186,12 +188,10 @@ lv_obj_t *wg_panel_create(lv_obj_t *parent)
     lv_label_set_text(p->key, "");
     lv_obj_set_width(p->key, LV_PCT(100));
     lv_label_set_long_mode(p->key, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_opa(p->key, LV_OPA_70, 0);
-#if LV_FONT_MONTSERRAT_14
-    lv_obj_set_style_text_font(p->key, &lv_font_montserrat_14, 0);
-#endif
+    lv_obj_set_style_text_font(p->key, GFX_F_SM, 0);
 
     p->import = lv_button_create(box);
+    gfx_style_button(p->import, GFX_BTN_NORMAL);
     lv_obj_t *bl = lv_label_create(p->import);
     lv_label_set_text(bl, "Import wg0.conf from the SD card");
     lv_obj_center(bl);

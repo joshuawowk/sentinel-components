@@ -407,6 +407,81 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   and two files of `sapp_espflash` (`flash_port.c`, the loader port, and `resetseq.c`) with only
   esp-serial-flasher's ESP32-C5 stub, to stay small; the field probes are meant to share it. `CONFIG_SAPP_USBSERIAL_FTDI=n` leaves the FTDI driver out (1.4 KB).
 
+## Theme
+
+`gfx_init()` applies the Sentinel theme, so an app looks like the launcher: dark, amber accent, flat
+buttons with no shadow. Before, an app got LVGL's light default theme, which draws a grey shadow
+around every button and leaves text areas, dropdowns, switches and the keyboard white or light grey.
+`gfx_theme.h` has the colour tokens (`GFX_C_BG`, `GFX_C_CARD`, `GFX_C_ACCENT`, and so on), the fonts
+(`GFX_F_SM` to `GFX_F_XL`), the metrics, and helpers for the parts every app builds: `gfx_label`,
+`gfx_button` (five kinds), `gfx_card`, `gfx_topbar`, `gfx_dialog` and `gfx_app_color`. Red is a
+background with `GFX_C_ACCENT_FG` text, or text on `GFX_C_CARD` or `GFX_C_BG`. An "off" status icon is
+`GFX_C_MUTED`. An app with a complete theme of its own sets `CONFIG_SAPP_GFX_THEME=n`; the helpers
+still work.
+
+Additions from the first three apps to adopt it (additive; two visible changes to existing layouts: a matrix set shorter than 48 px grows to 48, and
+the header's actions row is now child 2, so take it from `gfx_topbar()`'s `actions` out-parameter, not child 1):
+
+- **Focus ring through a restyle.** `gfx_style_button()` and `gfx_style_card()` strip an object's styles
+  with `lv_obj_remove_style_all()`, and `kbd.c` adds its ring style to a control only once, so a live
+  button restyled (Run turning into a DANGER Stop) lost its ring. They now keep the ring style the
+  object has and put it back. `gfx_style_field()` removes nothing and was never affected. An app that
+  calls `lv_obj_remove_style_all()` itself still loses the ring on that object.
+- **Header status slot.** `lv_obj_t *gfx_topbar_status(lv_obj_t *bar)` returns a slot between the title
+  (child 0) and the actions row: a transparent, clipped, non-scrolling column, vertically centred and
+  left-aligned, for a path, a date and status, or a message. Labels added to it are one line each and
+  end in "..." when too long, so the actions are never pushed off. The slot stays hidden, and the title
+  grows as before, until the app first calls `gfx_topbar_status()`; the title then takes its text's
+  width at most (up to what the actions leave) and the slot the rest.
+- **`void gfx_focus_room(lv_obj_t *obj)`**: lets a container draw its children's focus ring (2 to 5 px
+  outside them) without clipping. `gfx_topbar()` and `gfx_dialog_buttons()` use it; call it on your own
+  rows and button bars that are exactly as tall as their buttons. Not for a container that scrolls.
+- **Button matrix items** are at least `GFX_CHIP_H` (48 px) high: the theme sets `min_height` on the
+  matrix, because LVGL sizes items as the matrix's height divided by its rows. That is exact for one
+  row; for r rows the app still sets a height of at least `r * 48 + (r - 1) * 8`. The on-screen keyboard
+  keeps its own sizing.
+
+Screen frame, rows of choices and status lines (from the review of the first three apps; apply to every
+app; one visible change to existing layouts: `GFX_TOP_H` is 72, not 68, and the header's buttons start
+16 px from the top instead of being centred in 68):
+
+```
+y   0..72    header: gfx_topbar(). Buttons 56 high start at y = 16 (GFX_MARGIN); title and status centred on them
+y  72..88    gap (GFX_MARGIN)
+y  88..704   content: gfx_body(). x = 24..1256 (GFX_PAD from each side)
+y 704..720   bottom margin: 16 (GFX_MARGIN), the same as the top
+```
+
+- `lv_obj_t *gfx_body(lv_obj_t *screen)`: a transparent, non-scrolling container, no padding or
+  border, at (24, 88), `screen` width less 48 by `screen` height less 104 (on 1280x720: 24,88 to
+  1256,704). The size is read from `screen`, so a rotated screen gets its own. Build every screen as
+  `gfx_topbar(screen, ...)` then `gfx_body(screen)`; put columns in the body (flex row, `GFX_GAP`
+  between) and let every column's last card or list row end on its bottom line: cards stretch with
+  `lv_obj_set_flex_grow`. For two columns give one a fixed width and let the other grow: LVGL's
+  flex grow with unequal ratios can leave the last pixel of the row empty. `gfx_dialog` is unaffected
+  (it sits on `lv_layer_top()` and uses neither the header nor the body).
+- `lv_obj_t *gfx_chip_row(lv_obj_t *parent)`: a full-width, transparent flex row, gap 8, as high as
+  its content. Every child made in it gets flex grow 1, so the chips share the width equally (within
+  one pixel; the row is filled to both edges). Add chips with `gfx_button(row, text, GFX_BTN_CHIP, cb,
+  user)`; do not set a width on them. `gfx_style_button()` on a chip already in the row keeps the grow.
+- `lv_obj_t *gfx_status_line(lv_obj_t *parent)` and `void gfx_status_set(lv_obj_t *line,
+  gfx_status_kind_t kind, const char *text)`: the "Ping finished." or "24 items" line, the last line of
+  the column it belongs to: a full-width label, right-aligned, `GFX_F_SM`, one line ending in "..."
+  when too long. Kinds `GFX_ST_MUTED`, `GFX_ST_OK`, `GFX_ST_WARN`, `GFX_ST_INFO`, `GFX_ST_BAD` set
+  the text colour to `GFX_C_MUTED`, `_OK`, `_WARN`, `_INFO`, `_BAD`. Red text only on `GFX_C_BG` or
+  `GFX_C_CARD`.
+- **Text room.** Every `gfx_button` kind has at least 18 px of padding each side of its text (26 for a
+  button, 18 for a chip: `GFX_BTN_PAD_X`, `GFX_CHIP_PAD_X`). An app must not set a width narrower than
+  the text plus that padding.
+
+ `tests/host/test_theme.c` renders every styled widget in every state to a PNG (set
+`THEME_GALLERY_DIR` to keep it) and checks the contrast pairs.
+
+Pages the Tab5 serves to a browser take the same look: `SN_WEB_CSS` in
+`sapp_core/include/sn_web_style.h` (tokens as CSS variables, buttons, fields, cards, tables) is what
+`sapp_remote/page/app.css` and `sapp_mirror/page.html` carry, and the test checks that their tokens
+equal the `GFX_C_*` values. How a page uses it, and the class list: [sapp_core/web/README.md](sapp_core/web/README.md).
+
 ## Video window
 
 `sapp_gfx`'s video window shows pictures (camera feeds, decoded video) without LVGL drawing them:

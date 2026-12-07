@@ -206,3 +206,28 @@ add_test(NAME test_cfg_erase COMMAND test_cfg_erase)
 add_executable(test_auth test_auth.c ${CORE}/auth.c ${CORE}/authlock.c)
 target_include_directories(test_auth PRIVATE ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_auth COMMAND test_auth)
+
+# sapp_gfx's Sentinel theme (theme.c) on LVGL 9.4.0 built for the PC: renders a gallery of every
+# styled widget in every state to a PNG (build folder, and THEME_GALLERY_DIR when set) and checks the
+# contrast pairs, shadows, checked colours and focus. LVGL is fetched, not added as a subproject
+# (SOURCE_SUBDIR points at nothing), and compiled here without warnings: they are LVGL's, not ours.
+# theme.c and the test keep -Wall -Wextra -Werror.
+include(FetchContent)
+FetchContent_Declare(lvgl GIT_REPOSITORY https://github.com/lvgl/lvgl.git GIT_TAG v9.4.0 GIT_SHALLOW TRUE
+                     SOURCE_SUBDIR no-cmake-project-here)
+FetchContent_MakeAvailable(lvgl)
+file(GLOB_RECURSE LVGL_SRC CONFIGURE_DEPENDS ${lvgl_SOURCE_DIR}/src/*.c)
+add_library(lvgl_host STATIC ${LVGL_SRC})
+target_include_directories(lvgl_host PUBLIC ${lvgl_SOURCE_DIR} ${lvgl_SOURCE_DIR}/src)
+target_compile_definitions(lvgl_host PUBLIC LV_CONF_PATH="${CMAKE_CURRENT_LIST_DIR}/theme/lv_conf.h")
+# UBSan stays on for theme.c and the test; LVGL itself shifts negative values (lv_roller.c) and the like.
+target_compile_options(lvgl_host PRIVATE -w -fno-sanitize=undefined)
+
+add_executable(test_theme test_theme.c ${GFX}/theme.c)
+# The web pages' tokens too: sapp_core/include/sn_web_style.h and the two pages of this repo.
+target_include_directories(test_theme PRIVATE ${GFX}/include ${CORE}/include)
+target_compile_definitions(test_theme PRIVATE
+    WEB_REMOTE_CSS="${CMAKE_CURRENT_LIST_DIR}/../../sapp_remote/page/app.css"
+    WEB_MIRROR_HTML="${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror/page.html")
+target_link_libraries(test_theme PRIVATE lvgl_host m)
+add_test(NAME test_theme COMMAND test_theme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

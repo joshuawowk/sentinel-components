@@ -19,6 +19,7 @@
 #include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "gfx.h"
+#include "gfx_theme.h"
 #include "json_flat.h"
 #include "remote_feed.h"
 #include "sapp.h"
@@ -724,11 +725,34 @@ static void on_badge(lv_event_t *e)
     audit(NULL, "every session ended on the Tab5 (for this app's run)");
 }
 
+/* Top centre, 8 px from the top; below the radio banner (sapp_radio, on the system layer) when it shows. */
+static void badge_place(void)
+{
+    int32_t y = 8;
+    lv_obj_t *sys = lv_layer_sys();
+    for (uint32_t i = 0; i < lv_obj_get_child_count(sys); i++) {
+        lv_obj_t *c = lv_obj_get_child(sys, i);
+        if (lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) {
+            continue;
+        }
+        lv_obj_update_layout(c);
+        int32_t top = lv_obj_get_y(c);
+        int32_t below = top + lv_obj_get_height(c) + 8;
+        if (top < 48 && below > y) {
+            y = below;
+        }
+    }
+    lv_obj_align(s_badge, LV_ALIGN_TOP_MID, 0, y);
+}
+
 /* LVGL task: show the badge while a session is active. */
 static void badge_tick(lv_timer_t *t)
 {
     (void)t;
     bool on = sapp_remote_active();
+    if (on) {
+        badge_place();
+    }
     if (on == lv_obj_has_flag(s_badge, LV_OBJ_FLAG_HIDDEN)) {
         on ? lv_obj_remove_flag(s_badge, LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(s_badge, LV_OBJ_FLAG_HIDDEN);
         if (on) {
@@ -749,12 +773,11 @@ static void badge_make(void *arg)
     lv_obj_set_style_text_color(s_badge, lv_color_hex(0x1A1204), 0);
     lv_obj_set_style_bg_color(s_badge, lv_color_hex(0xF5A524), 0);
     lv_obj_set_style_bg_opa(s_badge, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_hor(s_badge, 12, 0);
-    lv_obj_set_style_pad_ver(s_badge, 6, 0);
-    lv_obj_set_style_radius(s_badge, 10, 0);
-    lv_obj_align(s_badge, LV_ALIGN_TOP_RIGHT, -8, 8);
+    lv_obj_set_style_pad_hor(s_badge, 10, 0);
+    lv_obj_set_style_pad_ver(s_badge, 5, 0);
+    lv_obj_set_style_radius(s_badge, 6, 0);
+    lv_obj_align(s_badge, LV_ALIGN_TOP_MID, 0, 8);
     lv_obj_add_flag(s_badge, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(s_badge, 16);
     lv_obj_add_event_cb(s_badge, on_badge, LV_EVENT_CLICKED, NULL);
     lv_timer_create(badge_tick, 500, NULL);
     gfx_unlock();

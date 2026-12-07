@@ -217,7 +217,7 @@ function renderApps() {
     t.append(el('div', 'v', v.filter(Boolean).join(' · ')));
     if (a.summary) t.append(el('div', 'v', a.summary));
     const bs = el('div', 'b');
-    const b = el('button', a.on_flash ? '' : 'ghost', 'Start');
+    const b = el('button', a.on_flash ? 'primary' : 'ghost', 'Start');
     b.addEventListener('click', () => start(a, b));
     bs.append(b);
     li.append(t, bs);
