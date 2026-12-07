@@ -152,3 +152,20 @@ jobs:
             test "$n" -lt "$part"
           done
           grep -c '^CONFIG_C5R_MODE_FPV=y' sdkconfig build-bench/sdkconfig
+      - name: Merge the two shipped images, named as in a release
+        shell: bash
+        working-directory: firmware/c5_radio
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          idf.py merge-bin -o c5-radio-uart.bin
+          idf.py -B build-bench merge-bin -o c5-radio-usb.bin
+          mkdir -p out
+          cp build/c5-radio-uart.bin build-bench/c5-radio-usb.bin out/
+          (cd out && sha256sum c5-radio-uart.bin c5-radio-usb.bin > c5-radio-SHA256SUMS.txt && cat c5-radio-SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c5-radio
+          path: firmware/c5_radio/out/
+          retention-days: 14
+          if-no-files-found: error
