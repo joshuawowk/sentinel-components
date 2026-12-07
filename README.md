@@ -410,7 +410,29 @@ around every button and leaves text areas, dropdowns, switches and the keyboard 
 `gfx_button` (five kinds), `gfx_card`, `gfx_topbar`, `gfx_dialog` and `gfx_app_color`. Red is a
 background with `GFX_C_ACCENT_FG` text, or text on `GFX_C_CARD` or `GFX_C_BG`. An "off" status icon is
 `GFX_C_MUTED`. An app with a complete theme of its own sets `CONFIG_SAPP_GFX_THEME=n`; the helpers
-still work. `tests/host/test_theme.c` renders every styled widget in every state to a PNG (set
+still work.
+
+Additions from the first three apps to adopt it (all additive; nothing existing changed):
+
+- **Focus ring through a restyle.** `gfx_style_button()` and `gfx_style_card()` strip an object's styles
+  with `lv_obj_remove_style_all()`, and `kbd.c` adds its ring style to a control only once, so a live
+  button restyled (Run turning into a DANGER Stop) lost its ring. They now keep the ring style the
+  object has and put it back. `gfx_style_field()` removes nothing and was never affected. An app that
+  calls `lv_obj_remove_style_all()` itself still loses the ring on that object.
+- **Header status slot.** `lv_obj_t *gfx_topbar_status(lv_obj_t *bar)` returns a slot between the title
+  (child 0) and the actions row: a transparent, clipped, non-scrolling column, vertically centred and
+  left-aligned, for a path, a date and status, or a message. Labels added to it are one line each and
+  end in "..." when too long, so the actions are never pushed off. The slot stays hidden, and the title
+  grows as before, until the app first calls `gfx_topbar_status()`; the title then takes its text's
+  width at most (up to what the actions leave) and the slot the rest.
+- **`void gfx_focus_room(lv_obj_t *obj)`**: lets a container draw its children's focus ring (2 to 5 px
+  outside them) without clipping. `gfx_topbar()` and `gfx_dialog_buttons()` use it; call it on your own
+  rows and button bars that are exactly as tall as their buttons. Not for a container that scrolls.
+- **Button matrix items** are at least `GFX_CHIP_H` (48 px) high: the theme sets `min_height` on the
+  matrix, because LVGL sizes items as the matrix's height divided by its rows. That is exact for one
+  row; for r rows the app still sets a height of at least `r * 48 + (r - 1) * 8`. The on-screen keyboard
+  keeps its own sizing.
+ `tests/host/test_theme.c` renders every styled widget in every state to a PNG (set
 `THEME_GALLERY_DIR` to keep it) and checks the contrast pairs.
 
 Pages the Tab5 serves to a browser take the same look: `SN_WEB_CSS` in

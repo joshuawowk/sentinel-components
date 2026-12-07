@@ -78,6 +78,10 @@ extern "C" {
  * gfx_init() calls it before the first draw; an app only calls it itself with
  * CONFIG_SAPP_GFX_THEME off. Calling it again for the same display does nothing.
  * Focus: the Tab5 Keyboard's ring (kbd.c) is the only one; the theme takes LVGL's own off.
+ * A button matrix (lv_buttonmatrix, not the keyboard) has min_height GFX_CHIP_H: LVGL sizes its
+ * items as the matrix's height divided by its rows and has no item minimum, so a one-row matrix's
+ * items are never shorter than 48. For r rows, the app sets the height (at least
+ * r * GFX_CHIP_H + (r - 1) * 8, the theme's row gap). The keyboard keeps its own sizing.
  */
 void gfx_theme_apply(lv_display_t *disp);
 
@@ -101,23 +105,60 @@ lv_obj_t *gfx_button(lv_obj_t *parent, const char *text, gfx_btn_kind_t kind, lv
 /* Give a button the app already made one of the kinds. It removes the button's other styles, so
  * call it right after lv_button_create(); a style the app sets after it wins, as usual. The colours
  * come from the button's styles, so the label (text left unset) follows the button's state: a
- * CHECKED chip turns amber and its text turns ACCENT_FG. */
+ * CHECKED chip turns amber and its text turns ACCENT_FG. It may be called again on a live button
+ * (Run turning into a DANGER Stop): the keyboard focus ring (the shared style kbd.c puts on a
+ * control at LV_STATE_FOCUSED) is kept through the restyle. Styles the app set locally are lost
+ * as before. */
 void gfx_style_button(lv_obj_t *btn, gfx_btn_kind_t kind);
 
-/* A card: CARD, radius 16, padding 24, border 1 LINE; it does not scroll. */
+/* A card: CARD, radius 16, padding 24, border 1 LINE; it does not scroll. gfx_style_card, like
+ * gfx_style_button, keeps the keyboard focus ring of an object that has one. */
 lv_obj_t *gfx_card(lv_obj_t *parent);
 void gfx_style_card(lv_obj_t *obj);
 
-/* A text area as the theme styles one (for an app that removed the styles from it). */
+/* A text area as the theme styles one (for an app that removed the styles from it). It adds styles
+ * and removes none, so the focus ring is untouched; calling it twice on one field adds them twice. */
 void gfx_style_field(lv_obj_t *textarea);
 
 /*
  * The standard header: full width, height 68, padding 24 at the sides, BG; the title (F_XL) on
  * the left and, right-aligned, a transparent row for the app's header buttons (gap 16), which
  * is stored in *actions when `actions` is not NULL. The app adds its own buttons to that row,
- * Exit last (right-most). Returns the header.
+ * Exit last (right-most). Returns the header. Its children are, in order: the title (child 0),
+ * the status slot (child 1, see gfx_topbar_status), the actions row (child 2). The header and the
+ * row have gfx_focus_room() done, so a focus ring on a button is not clipped.
  */
 lv_obj_t *gfx_topbar(lv_obj_t *parent, const char *title, lv_obj_t **actions);
+
+/*
+ * The header's status slot, between the title and the actions: for a path, a date and a status, a
+ * message. A transparent column, vertically centred, left-aligned, with 16 px of padding at each side (so
+ * its text is 16 px from the title and from the actions), taking all the room the title and the
+ * actions leave; it clips and does not scroll. Add labels to it
+ * (gfx_label(slot, ...)): each label added becomes one line that ends in "..." where the text does
+ * not fit (long mode DOT, width 100 %, height one line of its font), so long text never pushes the
+ * actions off. Other children are the app's to size.
+ *
+ * The slot exists from gfx_topbar() but stays hidden, and the title grows to fill the bar as it
+ * always did, until this function is first called: an app that never calls it gets the same
+ * layout as before. The first call shows the slot; the title then takes its text's width, at most
+ * what the actions leave (ending in "..." beyond that), and the slot the rest. A slot with no
+ * children takes the space and draws nothing. Returns NULL when `bar` is not a gfx_topbar().
+ * The slot clips, so a focusable control inside it needs gfx_focus_room(slot) (and the same height
+ * as its row) for its ring.
+ */
+lv_obj_t *gfx_topbar_status(lv_obj_t *bar);
+
+/*
+ * Room for the keyboard focus ring: the ring (kbd.c) is drawn 2 to 5 px outside a control, and a
+ * container exactly as tall (or wide) as its children clips it. This lets `obj` draw its children
+ * up to 8 px beyond its edge (LV_OBJ_FLAG_OVERFLOW_VISIBLE and an extended draw size). For a row of
+ * buttons, a button bar, a header: gfx_topbar() and gfx_dialog_buttons() already do it for theirs.
+ * Safe to call more than once. A parent that also fits its child exactly clips the ring there; call
+ * it on that parent too. Not for a container that scrolls: it would draw scrolled-out children
+ * beyond its edge.
+ */
+void gfx_focus_room(lv_obj_t *obj);
 
 /*
  * A dialog: a card `width` pixels wide, centered on lv_layer_top() over a 60 % black shade that

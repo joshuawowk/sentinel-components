@@ -224,6 +224,10 @@ static void init_styles(void)
     lv_style_set_pad_all(&S.bm, 0);
     lv_style_set_pad_row(&S.bm, 8);
     lv_style_set_pad_column(&S.bm, 8);
+    /* LVGL sizes a matrix's items as its height divided by its rows and has no item minimum, so the
+     * minimum goes on the matrix: a one-row matrix's items are never shorter than GFX_CHIP_H. The
+     * keyboard has its own branch (kb) and keeps its own sizing. */
+    lv_style_set_min_height(&S.bm, GFX_CHIP_H);
 
     /* switch */
     lv_style_init(&S.sw);
@@ -658,6 +662,39 @@ lv_obj_t *gfx_label(lv_obj_t *parent, const char *text, const lv_font_t *font, u
     return l;
 }
 
+/* kbd.c gives each control it can focus a shared style at exactly LV_STATE_FOCUSED (the ring: an
+ * outline). lv_obj_remove_style_all() takes it off, and kbd.c adds it once per control, so a control
+ * restyled while it lives would lose its ring for good. The restyling helpers below save the styles
+ * of that kind (not local ones) before stripping and put them back after. No other style of the theme
+ * or LVGL's default theme sits at that selector with an outline (the default theme's is at
+ * LV_STATE_FOCUS_KEY, which gfx_theme_apply takes off). */
+#define KEEP_MAX 4
+typedef struct {
+    const lv_style_t *s[KEEP_MAX];
+    int n;
+} kept_t;
+
+static kept_t focus_keep(const lv_obj_t *o)
+{
+    kept_t k = {.n = 0};
+    for (uint32_t i = 0; i < o->style_cnt && k.n < KEEP_MAX; i++) {
+        const lv_obj_style_t *st = &o->styles[i];
+        lv_style_value_t v;
+        if (st->style && !st->is_local && !st->is_trans && st->selector == LV_STATE_FOCUSED &&
+            lv_style_get_prop(st->style, LV_STYLE_OUTLINE_WIDTH, &v) == LV_STYLE_RES_FOUND) {
+            k.s[k.n++] = st->style;
+        }
+    }
+    return k;
+}
+
+static void focus_restore(lv_obj_t *o, const kept_t *k)
+{
+    for (int i = 0; i < k->n; i++) {
+        lv_obj_add_style(o, k->s[i], LV_STATE_FOCUSED);
+    }
+}
+
 void gfx_style_button(lv_obj_t *btn, gfx_btn_kind_t kind)
 {
     init_styles();
@@ -670,9 +707,11 @@ void gfx_style_button(lv_obj_t *btn, gfx_btn_kind_t kind)
     case GFX_BTN_NORMAL:
     default:              break;
     }
+    kept_t ring = focus_keep(btn);
     lv_obj_remove_style_all(btn);
     lv_obj_add_style(btn, kind == GFX_BTN_CHIP ? &S.shape_chip : &S.shape_btn, 0);
     set_add(btn, set, 0);
+    focus_restore(btn, &ring);
     lv_obj_t *l = lv_obj_get_child(btn, 0);
     if (l && lv_obj_check_type(l, &lv_label_class)) {
         lv_obj_center(l);
@@ -695,8 +734,10 @@ lv_obj_t *gfx_button(lv_obj_t *parent, const char *text, gfx_btn_kind_t kind, lv
 void gfx_style_card(lv_obj_t *obj)
 {
     init_styles();
+    kept_t ring = focus_keep(obj);
     lv_obj_remove_style_all(obj);
     lv_obj_add_style(obj, &S.card, 0);
+    focus_restore(obj, &ring);
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
 }
 
@@ -727,16 +768,73 @@ static lv_obj_t *plain(lv_obj_t *parent)
 
 /* The keyboard focus ring (kbd.c) is drawn 2..5 px outside a control. A row exactly as tall as its
  * buttons would clip it: this lets the row draw its children that far beyond its edge. */
-static void ring_room_cb(lv_event_t *e)
+static void focus_room_cb(lv_event_t *e)
 {
     lv_event_set_ext_draw_size(e, 8);
 }
 
-static void ring_room(lv_obj_t *row)
+void gfx_focus_room(lv_obj_t *obj)
 {
-    lv_obj_add_flag(row, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
-    lv_obj_add_event_cb(row, ring_room_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, NULL);
-    lv_obj_refresh_ext_draw_size(row);
+    if (obj == NULL) {
+        return;
+    }
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    uint32_t n = lv_obj_get_event_count(obj);
+    for (uint32_t i = 0; i < n; i++) {
+        if (lv_event_dsc_get_cb(lv_obj_get_event_dsc(obj, i)) == focus_room_cb) {
+            lv_obj_refresh_ext_draw_size(obj);
+            return;                 /* already done: one callback is enough */
+        }
+    }
+    lv_obj_add_event_cb(obj, focus_room_cb, LV_EVENT_REFR_EXT_DRAW_SIZE, NULL);
+    lv_obj_refresh_ext_draw_size(obj);
+}
+
+/* A label in the status slot: one line, "..." where the text does not fit. A label dots only with a
+ * bounded width and a height of one line of its own font. gfx_label() sets the font after it creates
+ * the label, so the height follows the font (LV_EVENT_STYLE_CHANGED). */
+static void status_label_fit(lv_obj_t *l)
+{
+    int32_t h = lv_font_get_line_height(lv_obj_get_style_text_font(l, LV_PART_MAIN));
+    if (lv_obj_get_style_height(l, LV_PART_MAIN) != h) {
+        lv_obj_set_height(l, h);
+    }
+}
+
+static void status_label_style_cb(lv_event_t *e)
+{
+    status_label_fit(lv_event_get_target_obj(e));
+}
+
+/* LV_EVENT_CHILD_CREATED on the slot: the parameter is the new child. */
+static void status_child_cb(lv_event_t *e)
+{
+    lv_obj_t *c = lv_event_get_param(e);
+    if (c == NULL || !lv_obj_check_type(c, &lv_label_class)) {
+        return;
+    }
+    lv_label_set_long_mode(c, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(c, lv_pct(100));
+    lv_obj_add_event_cb(c, status_label_style_cb, LV_EVENT_STYLE_CHANGED, NULL);
+    status_label_fit(c);
+}
+
+/* With the status slot in use the title takes its text's width and no more, and the slot takes what
+ * is left; the title may not push the actions off, so it stops at the room the actions leave, less
+ * the slot's two paddings. LVGL's flex layout has no shrink for a fixed-size item, hence this cap.
+ * LV_EVENT_LAYOUT_CHANGED on the bar, user data: the title; the bar's children are title, slot, actions. */
+static void bar_fit_title(lv_event_t *e)
+{
+    lv_obj_t *bar = lv_event_get_target_obj(e);
+    lv_obj_t *title = lv_event_get_user_data(e);
+    lv_obj_t *actions = lv_obj_get_child(bar, 2);
+    int32_t cap = lv_obj_get_content_width(bar) - (actions ? lv_obj_get_width(actions) : 0) - 2 * GFX_GAP;
+    if (cap < 0) {
+        cap = 0;
+    }
+    if (lv_obj_get_style_max_width(title, LV_PART_MAIN) != cap) {
+        lv_obj_set_style_max_width(title, cap, LV_PART_MAIN);
+    }
 }
 
 lv_obj_t *gfx_topbar(lv_obj_t *parent, const char *title, lv_obj_t **actions)
@@ -754,17 +852,50 @@ lv_obj_t *gfx_topbar(lv_obj_t *parent, const char *title, lv_obj_t **actions)
     lv_obj_set_height(t, lv_font_get_line_height(GFX_F_XL));
     lv_obj_set_flex_grow(t, 1);
 
+    /* The status slot: hidden (the flex layout skips it) until gfx_topbar_status() is called, so a
+     * header whose app never asks lays out exactly as before. */
+    lv_obj_t *slot = plain(bar);
+    lv_obj_set_height(slot, lv_pct(100));
+    lv_obj_set_flex_grow(slot, 1);
+    lv_obj_set_style_pad_hor(slot, GFX_GAP, 0);         /* the gap after the title and before the actions */
+    lv_obj_set_flex_flow(slot, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(slot, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_add_event_cb(slot, status_child_cb, LV_EVENT_CHILD_CREATED, NULL);
+    lv_obj_add_flag(slot, LV_OBJ_FLAG_HIDDEN);
+
     lv_obj_t *row = plain(bar);
     lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, GFX_GAP, 0);
-    ring_room(bar);
-    ring_room(row);
+    gfx_focus_room(bar);
+    gfx_focus_room(row);
     if (actions) {
         *actions = row;
     }
     return bar;
+}
+
+lv_obj_t *gfx_topbar_status(lv_obj_t *bar)
+{
+    if (bar == NULL || lv_obj_get_child_count(bar) < 3) {
+        return NULL;                                    /* not a gfx_topbar() */
+    }
+    lv_obj_t *title = lv_obj_get_child(bar, 0), *slot = lv_obj_get_child(bar, 1);
+    bool ours = false;
+    for (uint32_t i = 0, n = lv_obj_get_event_count(slot); i < n; i++) {
+        ours |= lv_event_dsc_get_cb(lv_obj_get_event_dsc(slot, i)) == status_child_cb;
+    }
+    if (!ours) {
+        return NULL;
+    }
+    if (lv_obj_has_flag(slot, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_set_flex_grow(title, 0);
+        lv_obj_set_width(title, LV_SIZE_CONTENT);
+        lv_obj_add_event_cb(bar, bar_fit_title, LV_EVENT_LAYOUT_CHANGED, title);
+        lv_obj_remove_flag(slot, LV_OBJ_FLAG_HIDDEN);
+    }
+    return slot;
 }
 
 lv_obj_t *gfx_dialog(const char *title, int width)
@@ -795,7 +926,7 @@ lv_obj_t *gfx_dialog_buttons(lv_obj_t *card)
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(bar, GFX_GAP, 0);
     lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    ring_room(bar);
+    gfx_focus_room(bar);
     return bar;
 }
 

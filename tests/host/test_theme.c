@@ -10,6 +10,11 @@
  *   - a CHECKED button is amber with ACCENT_FG text, a focused text area has an amber border;
  *   - pixels of the rendered gallery: button states, the keyboard focus ring (as kbd.c styles it)
  *     around buttons in a dialog and in the header, not clipped;
+ *   - the keyboard ring survives gfx_style_button/gfx_style_card on a live control (and does not without
+ *     them: the same restyle done with lv_obj_remove_style_all loses it);
+ *   - the header's status slot: child order, hidden and unchanged until asked for, long text ends in
+ *     "...", the actions stay where they were, the title is capped; gfx_focus_room() twice adds one callback;
+ *   - button matrix items are at least GFX_CHIP_H high, the keyboard keeps its own sizing;
  *   - gfx_app_color() gives the launcher's colour for a name (its ui_color_for, re-derived below);
  *   - the web pages: SN_WEB_CSS (sapp_core/include/sn_web_style.h), sapp_remote/page/app.css and the
  *     style of sapp_mirror/page.html hold the same --name:#hex tokens as the GFX_C_* macros and no
@@ -21,12 +26,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include "t.h"
+#include "lvgl_private.h"       /* a matrix's item areas */
 #include "gfx_theme.h"
 #include "sn_web_style.h"
 
 #define W 1280
 #define H 720
-#define NPAGES 6
+#define NPAGES 7
 
 /* ------------------------------------------------------------------ the display */
 
@@ -897,6 +903,263 @@ static void page_misc(void)
     page_done();
 }
 
+/* ------------------------------------------------------------------ follow-up: ring, status slot, matrix */
+
+/* The label's text now: LVGL overwrites the end with "..." in DOT mode, so a cut text differs. */
+static bool cut(lv_obj_t *label, const char *full)
+{
+    return strcmp(lv_label_get_text(label), full) != 0 && strstr(lv_label_get_text(label), "...") != NULL;
+}
+
+static void page_followup(void)
+{
+    lv_obj_t *root = page("Header status slot, restyled focus ring, button matrix");
+    lv_obj_set_style_pad_row(root, 4, 0);
+    static const char *LONG_PATH = "/sdcard/Documents/Reports/2026/December/North Ridge field survey/raw/transects/final-v3/field-survey-north-ridge-all-stations.csv";
+    static const char *LONG_TITLE = "Serial monitor on the second USB port";
+
+    /* A: status in the slot (a path and a date with a status). */
+    gfx_label(root, "status slot: path, then date and status", GFX_F_SM, GFX_C_MUTED);
+    lv_obj_t *act_a = NULL;
+    lv_obj_t *bar_a = gfx_topbar(root, "Files", &act_a);
+    lv_obj_set_style_bg_color(bar_a, lv_color_hex(GFX_C_RAIL), 0);
+    lv_obj_t *refresh = gfx_button(act_a, "Refresh", GFX_BTN_NORMAL, NULL, NULL);
+    lv_obj_t *exit_a = gfx_button(act_a, "Exit", GFX_BTN_NORMAL, NULL, NULL);
+    lv_obj_t *slot_a = gfx_topbar_status(bar_a);
+    CHECK(slot_a != NULL && gfx_topbar_status(bar_a) == slot_a);        /* asking again is the same slot */
+    lv_obj_t *path_a = gfx_label(slot_a, "/sdcard/Documents/Reports", GFX_F_MD, GFX_C_TEXT);
+    lv_obj_t *info_a = gfx_label(slot_a, "2026-12-07 14:05  Synced", GFX_F_SM, GFX_C_MUTED);
+
+    /* B: the same, with a path far too long for the room. */
+    gfx_label(root, "long status: ends in ..., the actions stay put", GFX_F_SM, GFX_C_MUTED);
+    lv_obj_t *act_b = NULL;
+    lv_obj_t *bar_b = gfx_topbar(root, "Files", &act_b);
+    lv_obj_set_style_bg_color(bar_b, lv_color_hex(GFX_C_RAIL), 0);
+    gfx_button(act_b, "Refresh", GFX_BTN_NORMAL, NULL, NULL);
+    lv_obj_t *exit_b = gfx_button(act_b, "Exit", GFX_BTN_NORMAL, NULL, NULL);
+    lv_obj_t *slot_b = gfx_topbar_status(bar_b);
+    lv_obj_t *path_b = gfx_label(slot_b, LONG_PATH, GFX_F_MD, GFX_C_TEXT);
+
+    /* C: a long title and a long status: the title stops at what the actions leave. */
+    gfx_label(root, "long title and long status", GFX_F_SM, GFX_C_MUTED);
+    lv_obj_t *act_c = NULL;
+    lv_obj_t *bar_c = gfx_topbar(root, LONG_TITLE, &act_c);
+    lv_obj_set_style_bg_color(bar_c, lv_color_hex(GFX_C_RAIL), 0);
+    for (int i = 0; i < 4; i++) {
+        gfx_button(act_c, i == 3 ? "Exit" : "Action", GFX_BTN_NORMAL, NULL, NULL);
+    }
+    lv_obj_t *slot_c = gfx_topbar_status(bar_c);
+    lv_obj_t *msg_c = gfx_label(slot_c, "Port busy: another program has /dev/ttyACM0 open", GFX_F_MD, GFX_C_WARN);
+
+    /* D: no status asked for: the title grows to the actions as it did before the slot existed. */
+    gfx_label(root, "no status asked for: unchanged", GFX_F_SM, GFX_C_MUTED);
+    lv_obj_t *act_d = NULL;
+    lv_obj_t *bar_d = gfx_topbar(root, LONG_TITLE, &act_d);
+    lv_obj_set_style_bg_color(bar_d, lv_color_hex(GFX_C_RAIL), 0);
+    for (int i = 0; i < 4; i++) {
+        gfx_button(act_d, i == 3 ? "Exit" : "Action", GFX_BTN_NORMAL, NULL, NULL);
+    }
+
+    /* Matrices, and a live button restyled with its ring. */
+    lv_obj_t *r = row(root);
+    lv_obj_t *c = cell(r, "matrix, height set to 30");
+    static const char *map1[] = {"All", "Open", "Closed", ""};
+    lv_obj_t *m1 = lv_buttonmatrix_create(c);
+    lv_buttonmatrix_set_map(m1, map1);
+    lv_obj_set_size(m1, 250, 30);
+    lv_buttonmatrix_set_button_ctrl_all(m1, LV_BUTTONMATRIX_CTRL_CHECKABLE);
+    lv_buttonmatrix_set_button_ctrl(m1, 0, LV_BUTTONMATRIX_CTRL_CHECKED);
+
+    c = cell(r, "matrix, height 120, 2 rows");
+    static const char *map2[] = {"1", "2", "3", "\n", "4", "5", "6", ""};
+    lv_obj_t *m2 = lv_buttonmatrix_create(c);
+    lv_buttonmatrix_set_map(m2, map2);
+    lv_obj_set_size(m2, 200, 120);
+
+    c = cell(r, "matrix, content height");
+    lv_obj_t *m3 = lv_buttonmatrix_create(c);
+    lv_buttonmatrix_set_map(m3, map1);
+    lv_obj_set_size(m3, 250, LV_SIZE_CONTENT);
+
+    c = cell(r, "Run -> Stop, still ringed");
+    lv_obj_t *run = gfx_button(c, "Run", GFX_BTN_PRIMARY, NULL, NULL);
+    lv_obj_add_style(run, &s_ring, LV_STATE_FOCUSED);       /* what kbd.c does, once */
+    lv_obj_add_state(run, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
+    lv_obj_t *run_label = lv_obj_get_child(run, 0);
+    lv_label_set_text(run_label, "Stop");
+    gfx_style_button(run, GFX_BTN_DANGER);                  /* the restyle that used to lose the ring */
+
+    c = cell(r, "card restyled, ringed");
+    lv_obj_t *card = lv_obj_create(c);
+    lv_obj_add_style(card, &s_ring, LV_STATE_FOCUSED);
+    gfx_style_card(card);
+    lv_obj_set_size(card, 120, 60);                         /* after: the restyle drops a local size */
+    lv_obj_add_state(card, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
+    pump();
+
+    /* ---- the focus ring through gfx_style_button / gfx_style_card / gfx_style_field */
+    CHECK(bg_now(run) == GFX_C_BAD);
+    CHECK(lv_obj_get_style_outline_width(run, LV_PART_MAIN) == 3);
+    CHECK(lv_obj_get_style_outline_pad(run, LV_PART_MAIN) == 2);
+    CHECK(c_of(lv_obj_get_style_outline_color(run, LV_PART_MAIN)) == GFX_C_TEXT);
+    CHECK(lv_obj_get_style_outline_width(card, LV_PART_MAIN) == 3);
+    lv_area_t ra;
+    lv_obj_get_coords(run, &ra);
+    CHECK(px_at((ra.x1 + ra.x2) / 2, ra.y1 - 3) == GFX_C_TEXT);
+    CHECK(px_at((ra.x1 + ra.x2) / 2, ra.y2 + 3) == GFX_C_TEXT);
+    /* restyled twice more and as other kinds: still exactly one ring style on it, not stacked */
+    gfx_style_button(run, GFX_BTN_GHOST);
+    gfx_style_button(run, GFX_BTN_CHIP);
+    gfx_style_button(run, GFX_BTN_DANGER);
+    int rings = 0;
+    for (uint32_t i = 0; i < run->style_cnt; i++) {
+        rings += run->styles[i].style == &s_ring;
+    }
+    CHECK(rings == 1);
+    CHECK(bg_now(run) == GFX_C_BAD);
+    CHECK(lv_obj_get_style_outline_width(run, LV_PART_MAIN) == 3);
+    /* a control that never had a ring gets none from the helpers */
+    lv_obj_t *fresh = lv_button_create(c);
+    gfx_style_button(fresh, GFX_BTN_DANGER);
+    lv_obj_add_state(fresh, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
+    CHECK(lv_obj_get_style_outline_width(fresh, LV_PART_MAIN) == 0);
+    lv_obj_delete(fresh);
+    /* the cause this fixes: stripping with lv_obj_remove_style_all loses the ring (the control of the test) */
+    lv_obj_t *plain_btn = lv_button_create(c);
+    lv_obj_add_style(plain_btn, &s_ring, LV_STATE_FOCUSED);
+    lv_obj_add_state(plain_btn, LV_STATE_FOCUSED);
+    CHECK(lv_obj_get_style_outline_width(plain_btn, LV_PART_MAIN) == 3);
+    lv_obj_remove_style_all(plain_btn);
+    CHECK(lv_obj_get_style_outline_width(plain_btn, LV_PART_MAIN) == 0);
+    lv_obj_delete(plain_btn);
+    /* a text area keeps its ring through gfx_style_field, and still gets the amber border */
+    lv_obj_t *ta = lv_textarea_create(c);
+    lv_obj_add_style(ta, &s_ring, LV_STATE_FOCUSED);
+    gfx_style_field(ta);
+    lv_obj_add_state(ta, LV_STATE_FOCUSED);
+    CHECK(lv_obj_get_style_outline_width(ta, LV_PART_MAIN) == 3);
+    CHECK(c_of(lv_obj_get_style_border_color(ta, LV_PART_MAIN)) == GFX_C_ACCENT);
+    lv_obj_delete(ta);
+
+    /* ---- the header: order, geometry */
+    CHECK(lv_obj_get_child_count(bar_a) == 3);
+    CHECK(lv_obj_get_child(bar_a, 1) == slot_a);
+    CHECK(lv_obj_get_child(bar_a, 2) == act_a);
+    CHECK(lv_obj_check_type(lv_obj_get_child(bar_a, 0), &lv_label_class));
+    CHECK(lv_obj_get_style_bg_opa(slot_a, LV_PART_MAIN) == LV_OPA_TRANSP);
+    CHECK(!lv_obj_has_flag(slot_a, LV_OBJ_FLAG_SCROLLABLE));
+    CHECK(!lv_obj_has_flag(slot_a, LV_OBJ_FLAG_OVERFLOW_VISIBLE));                  /* clips */
+    CHECK(lv_obj_get_style_flex_flow(slot_a, LV_PART_MAIN) == LV_FLEX_FLOW_COLUMN);
+    CHECK(gfx_topbar_status(NULL) == NULL);
+    CHECK(gfx_topbar_status(root) == NULL);                                         /* not a topbar */
+
+    struct { lv_obj_t *bar, *act, *slot; } bars[] = {{bar_a, act_a, slot_a}, {bar_b, act_b, slot_b},
+                                                    {bar_c, act_c, slot_c}};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *title = lv_obj_get_child(bars[i].bar, 0);
+        lv_area_t bar_ar, t_ar, s_ar, a_ar;
+        lv_obj_get_coords(bars[i].bar, &bar_ar);
+        lv_obj_get_coords(title, &t_ar);
+        lv_obj_get_coords(bars[i].slot, &s_ar);
+        lv_obj_get_coords(bars[i].act, &a_ar);
+        CHECK(a_ar.x2 == bar_ar.x2 - GFX_PAD);                  /* the actions did not move */
+        CHECK(t_ar.x1 == bar_ar.x1 + GFX_PAD);
+        CHECK(t_ar.x2 < s_ar.x1);                               /* title, then slot, then actions */
+        CHECK(s_ar.x2 < a_ar.x1);
+        CHECK(s_ar.x2 + 1 - s_ar.x1 > 0 && a_ar.x1 - (s_ar.x2 + 1) <= 1);   /* the slot takes all that is left */
+        CHECK(s_ar.y1 == bar_ar.y1 && s_ar.y2 == bar_ar.y2);
+        CHECK(lv_obj_get_height(bars[i].bar) == GFX_TOP_H);
+    }
+    /* the labels: one line of their font, inside the slot, centred as a block, left-aligned */
+    lv_area_t pa, ia, sa, ba;
+    lv_obj_get_coords(path_a, &pa);
+    lv_obj_get_coords(info_a, &ia);
+    lv_obj_get_coords(slot_a, &sa);
+    lv_obj_get_coords(bar_a, &ba);
+    CHECK(lv_obj_get_height(path_a) == lv_font_get_line_height(GFX_F_MD));
+    CHECK(lv_obj_get_height(info_a) == lv_font_get_line_height(GFX_F_SM));
+    CHECK(pa.x1 == sa.x1 + GFX_GAP && ia.x1 == pa.x1);
+    CHECK(lv_obj_get_width(path_a) == lv_obj_get_width(slot_a) - 2 * GFX_GAP);
+    CHECK(pa.y1 >= ba.y1 && ia.y2 <= ba.y2 && ia.y1 >= pa.y2);
+    CHECK(abs((pa.y1 - ba.y1) - (ba.y2 - ia.y2)) <= 1);          /* vertically centred */
+    CHECK(!cut(path_a, "/sdcard/Documents/Reports"));
+    CHECK(!cut(info_a, "2026-12-07 14:05  Synced"));
+    /* long text ends in "..." and stays inside the slot, which stays clear of the actions */
+    lv_area_t pb, sb, xb;
+    lv_obj_get_coords(path_b, &pb);
+    lv_obj_get_coords(slot_b, &sb);
+    lv_obj_get_coords(exit_b, &xb);
+    CHECK(cut(path_b, LONG_PATH));
+    CHECK(pb.x2 + GFX_GAP <= sb.x2 && pb.x2 < xb.x1);
+    CHECK(xb.x2 == lv_obj_get_width(lv_screen_active()) - 16 - GFX_PAD - 1);
+    CHECK(lv_obj_get_height(path_b) == lv_font_get_line_height(GFX_F_MD));
+    CHECK(px_at(pb.x2 + 4, (pb.y1 + pb.y2) / 2) == GFX_C_RAIL);     /* nothing drawn past the slot */
+    /* a long title and a long status: the title ends in "...", stays clear of the actions */
+    lv_obj_t *title_c = lv_obj_get_child(bar_c, 0);
+    lv_area_t tc, ac, mc;
+    lv_obj_get_coords(title_c, &tc);
+    lv_obj_get_coords(act_c, &ac);
+    lv_obj_get_coords(msg_c, &mc);
+    CHECK(tc.x2 + 2 * GFX_GAP <= ac.x1);
+    CHECK(mc.x2 + GFX_GAP < ac.x1);
+    CHECK(lv_obj_get_height(title_c) == lv_font_get_line_height(GFX_F_XL));
+    /* the app can set a different font later and the line follows */
+    lv_obj_set_style_text_font(info_a, GFX_F_LG, 0);
+    pump();
+    CHECK(lv_obj_get_height(info_a) == lv_font_get_line_height(GFX_F_LG));
+
+    /* without a request: slot hidden, the title grows to the actions exactly as before */
+    lv_obj_t *title_d = lv_obj_get_child(bar_d, 0);
+    lv_area_t td, ad;
+    lv_obj_get_coords(title_d, &td);
+    lv_obj_get_coords(act_d, &ad);
+    CHECK(lv_obj_has_flag(lv_obj_get_child(bar_d, 1), LV_OBJ_FLAG_HIDDEN));
+    CHECK(lv_obj_get_style_flex_grow(title_d, LV_PART_MAIN) == 1);
+    CHECK(td.x2 + 1 == ad.x1);                                   /* no gap, no slot: as it was */
+    CHECK(ad.x2 == lv_obj_get_width(lv_screen_active()) - 16 - GFX_PAD - 1);
+    CHECK(cut(title_d, LONG_TITLE) == (lv_obj_get_width(title_d) < 700));
+    CHECK(lv_obj_get_style_max_width(title_d, LV_PART_MAIN) == LV_COORD_MAX);
+
+    /* ---- gfx_focus_room */
+    lv_obj_t *box = lv_obj_create(root);
+    gfx_focus_room(box);
+    gfx_focus_room(box);
+    gfx_focus_room(NULL);
+    CHECK(lv_obj_has_flag(box, LV_OBJ_FLAG_OVERFLOW_VISIBLE));
+    CHECK(lv_obj_get_event_count(box) == 1);
+    CHECK(lv_obj_get_ext_draw_size(box) >= 8);
+    CHECK(lv_obj_has_flag(bar_a, LV_OBJ_FLAG_OVERFLOW_VISIBLE) && lv_obj_has_flag(act_a, LV_OBJ_FLAG_OVERFLOW_VISIBLE));
+    CHECK(!lv_obj_has_flag(slot_a, LV_OBJ_FLAG_OVERFLOW_VISIBLE));
+    lv_obj_delete(box);
+    (void)refresh;
+    (void)exit_a;
+
+    /* ---- button matrix items */
+    lv_obj_update_layout(root);
+    CHECK(lv_obj_get_style_min_height(m1, LV_PART_MAIN) == GFX_CHIP_H);
+    CHECK(lv_obj_get_height(m1) == GFX_CHIP_H);                  /* set to 30, raised to 48 */
+    lv_buttonmatrix_t *bm1 = (lv_buttonmatrix_t *)m1, *bm2 = (lv_buttonmatrix_t *)m2;
+    CHECK(bm1->btn_cnt == 3 && lv_area_get_height(&bm1->button_areas[0]) == GFX_CHIP_H);
+    CHECK(lv_obj_get_height(m2) == 120);                         /* tall enough: left alone */
+    CHECK(lv_area_get_height(&bm2->button_areas[0]) == (120 - 8) / 2);
+    CHECK(lv_obj_get_height(m3) >= 0);                           /* content height: reported, see below */
+    printf("matrix with LV_SIZE_CONTENT height: %d px (items %d)\n", (int)lv_obj_get_height(m3),
+           (int)lv_area_get_height(&((lv_buttonmatrix_t *)m3)->button_areas[0]));
+    CHECK(lv_obj_get_style_min_height(m2, LV_PART_ITEMS) != GFX_CHIP_H);    /* LVGL reads none from the items */
+    /* the keyboard is a matrix too and keeps its own sizing */
+    lv_obj_t *kb = lv_keyboard_create(root);
+    lv_obj_set_size(kb, W - 32, 250);
+    lv_obj_update_layout(root);
+    CHECK(lv_obj_get_style_min_height(kb, LV_PART_MAIN) != GFX_CHIP_H);
+    CHECK(lv_obj_get_height(kb) == 250);
+    lv_buttonmatrix_t *bk = (lv_buttonmatrix_t *)kb;
+    CHECK(lv_area_get_height(&bk->button_areas[0]) > 40 && lv_area_get_height(&bk->button_areas[0]) < 60);
+    CHECK(lv_obj_get_style_pad_row(kb, LV_PART_MAIN) == 8);
+    lv_obj_delete(kb);
+    pump();
+    save_page();
+}
+
 /* ------------------------------------------------------------------ the launcher's colour for a name */
 
 /* The launcher's ui_color_for() (sentinel-bootloader firmware/main/ui.c), written out again here. */
@@ -1091,6 +1354,7 @@ int main(void)
     page_containers();
     page_dialog();
     page_misc();
+    page_followup();
     CHECK(s_npage == NPAGES);
 
     write_gallery("");
