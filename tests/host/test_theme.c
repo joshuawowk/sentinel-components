@@ -3,8 +3,8 @@
  *
  * Applies the theme to a 1280x720 display and renders a gallery of every styled widget in
  * every state into memory. The pages are written as PNG files (gallery.png, all pages one under
- * the other, and gallery-N.png) in the working directory and, when THEME_GALLERY_DIR is set, there
- * too. The checks:
+ * the other, gallery-N.png and gallery-frame.png, the last page) in the working directory and, when
+ * THEME_GALLERY_DIR is set, there too. The checks:
  *   - the contrast pairs of the token table (WCAG 2.x: text pairs 4.5, edges 3.0);
  *   - no shadow on a button in any state, and the colour LVGL really draws (recolor included);
  *   - a CHECKED button is amber with ACCENT_FG text, a focused text area has an amber border;
@@ -19,6 +19,12 @@
  *   - the web pages: SN_WEB_CSS (sapp_core/include/sn_web_style.h), sapp_remote/page/app.css and the
  *     style of sapp_mirror/page.html hold the same --name:#hex tokens as the GFX_C_* macros and no
  *     other colour, carry SN_WEB_CSS unchanged, and SN_WEB_CSS is under 4 KB;
+ *   - the screen frame: gfx_topbar() is 72 high with its 56 px buttons 16 px from the top, title and status
+ *     centred on them; gfx_body() is (24, 88) to (1256, 704) on 1280x720 and follows a rotated (720x1280)
+ *     screen and a container; two columns end on y = 704 (the last gallery page, gallery-frame.png);
+ *   - gfx_chip_row(): the chips fill the row to both edges, widths within a pixel (exactly equal when the
+ *     width divides), 18 px of padding at each side of every button kind; gfx_status_line() and
+ *     gfx_status_set(): one line, right-aligned, the colour of each kind, contrast on BG and CARD;
  *   - gfx_theme_apply() twice leaks nothing (LeakSanitizer) and the screens and layers are right.
  */
 #include <ctype.h>
@@ -32,7 +38,7 @@
 
 #define W 1280
 #define H 720
-#define NPAGES 7
+#define NPAGES 8
 
 /* ------------------------------------------------------------------ the display */
 
@@ -200,6 +206,9 @@ static void write_gallery(const char *dir)
         snprintf(path, sizeof(path), "%s%sgallery-%d.png", dir, dir[0] ? "/" : "", i + 1);
         CHECK(write_png(path, s_img + (size_t)i * W * H * 3, W, H) == 0);
     }
+    /* the last page is the full screen frame */
+    snprintf(path, sizeof(path), "%s%sgallery-frame.png", dir, dir[0] ? "/" : "");
+    CHECK(write_png(path, s_img + (size_t)(s_npage - 1) * W * H * 3, W, H) == 0);
 }
 
 /* ------------------------------------------------------------------ contrast (WCAG 2.x) */
@@ -1068,7 +1077,7 @@ static void page_followup(void)
         CHECK(t_ar.x2 < s_ar.x1);                               /* title, then slot, then actions */
         CHECK(s_ar.x2 < a_ar.x1);
         CHECK(s_ar.x2 + 1 - s_ar.x1 > 0 && a_ar.x1 - (s_ar.x2 + 1) <= 1);   /* the slot takes all that is left */
-        CHECK(s_ar.y1 == bar_ar.y1 && s_ar.y2 == bar_ar.y2);
+        CHECK(s_ar.y1 == bar_ar.y1 + GFX_MARGIN && s_ar.y2 == bar_ar.y2);   /* the row of buttons: below the top margin */
         CHECK(lv_obj_get_height(bars[i].bar) == GFX_TOP_H);
     }
     /* the labels: one line of their font, inside the slot, centred as a block, left-aligned */
@@ -1082,7 +1091,7 @@ static void page_followup(void)
     CHECK(pa.x1 == sa.x1 + GFX_GAP && ia.x1 == pa.x1);
     CHECK(lv_obj_get_width(path_a) == lv_obj_get_width(slot_a) - 2 * GFX_GAP);
     CHECK(pa.y1 >= ba.y1 && ia.y2 <= ba.y2 && ia.y1 >= pa.y2);
-    CHECK(abs((pa.y1 - ba.y1) - (ba.y2 - ia.y2)) <= 1);          /* vertically centred */
+    CHECK(abs((pa.y1 - (ba.y1 + GFX_MARGIN)) - (ba.y2 - ia.y2)) <= 1);   /* vertically centred on the buttons */
     CHECK(!cut(path_a, "/sdcard/Documents/Reports"));
     CHECK(!cut(info_a, "2026-12-07 14:05  Synced"));
     /* long text ends in "..." and stays inside the slot, which stays clear of the actions */
@@ -1159,6 +1168,330 @@ static void page_followup(void)
     lv_obj_delete(kb);
     pump();
     save_page();
+}
+
+/* ------------------------------------------------------------------ the screen frame, chip rows, status lines */
+
+static void area(lv_obj_t *o, lv_area_t *a)
+{
+    lv_obj_get_coords(o, a);
+}
+
+/* The screen as an app builds it: header, then the body with two columns that end on the same line. */
+static void page_frame(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_clean(scr);
+
+    /* the header: a status text and three buttons */
+    lv_obj_t *actions = NULL;
+    lv_obj_t *bar = gfx_topbar(scr, "Network", &actions);
+    lv_obj_t *b_scan = gfx_button(actions, "Scan", GFX_BTN_PRIMARY, NULL, NULL);
+    lv_obj_t *b_set = gfx_button(actions, "Settings", GFX_BTN_NORMAL, NULL, NULL);
+    lv_obj_t *b_exit = gfx_button(actions, "Exit", GFX_BTN_NORMAL, NULL, NULL);
+    lv_obj_t *slot = gfx_topbar_status(bar);
+    lv_obj_t *status_txt = gfx_label(slot, "wlan0  192.168.1.20  Connected", GFX_F_MD, GFX_C_MUTED);
+
+    /* the body: columns side by side */
+    lv_obj_t *body = gfx_body(scr);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(body, GFX_GAP, 0);
+
+    lv_obj_t *left = clear(lv_obj_create(body));
+    lv_obj_set_height(left, lv_pct(100));
+    lv_obj_set_flex_grow(left, 1);
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(left, GFX_GAP, 0);
+    lv_obj_t *chips = gfx_chip_row(left);
+    static const char *const HOSTS[] = {"Gateway", "DNS", "Printer", "Camera"};
+    lv_obj_t *chip[4];
+    for (int i = 0; i < 4; i++) {
+        chip[i] = gfx_button(chips, HOSTS[i], GFX_BTN_CHIP, NULL, NULL);
+    }
+    lv_obj_add_state(chip[0], LV_STATE_CHECKED);
+    lv_obj_t *list = lv_list_create(left);
+    lv_obj_set_width(list, lv_pct(100));
+    lv_obj_set_flex_grow(list, 1);
+    static const char *const ROWS[] = {"192.168.1.1   router.lan", "192.168.1.20   this device",
+                                       "192.168.1.31   printer.lan", "192.168.1.44   camera-porch",
+                                       "192.168.1.52   tv-livingroom", "192.168.1.60   nas"};
+    for (int i = 0; i < 6; i++) {
+        lv_list_add_button(list, NULL, ROWS[i]);
+    }
+    lv_obj_t *st = gfx_status_line(left);
+    gfx_status_set(st, GFX_ST_OK, "Ping finished: 6 hosts up.");
+
+    lv_obj_t *right = clear(lv_obj_create(body));
+    lv_obj_set_size(right, 480, lv_pct(100));
+    lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(right, GFX_GAP, 0);
+    lv_obj_t *cards[2];
+    static const char *const TITLE[] = {"Link", "Traffic"};
+    static const char *const TEXT[] = {"1000 Mbit/s, full duplex", "12.4 kB/s down, 1.1 kB/s up"};
+    for (int i = 0; i < 2; i++) {
+        cards[i] = gfx_card(right);
+        lv_obj_set_width(cards[i], lv_pct(100));
+        lv_obj_set_flex_grow(cards[i], 1);
+        lv_obj_set_flex_flow(cards[i], LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(cards[i], 8, 0);
+        gfx_label(cards[i], TITLE[i], GFX_F_LG, GFX_C_TEXT);
+        gfx_label(cards[i], TEXT[i], GFX_F_MD, GFX_C_MUTED);
+    }
+    pump();
+
+    /* the frame, on 1280x720: header 0..72, buttons 16..72, body (24, 88) to (1256, 704) */
+    lv_area_t bar_a, body_a, ba;
+    area(bar, &bar_a);
+    CHECK(bar_a.x1 == 0 && bar_a.y1 == 0 && bar_a.x2 == W - 1 && bar_a.y2 == 71);
+    CHECK(GFX_TOP_H == 72 && GFX_MARGIN == 16);
+    lv_obj_t *btns[3] = {b_scan, b_set, b_exit};
+    for (int i = 0; i < 3; i++) {
+        area(btns[i], &ba);
+        CHECK(ba.y1 == 16 && ba.y2 == 71);                  /* 16 px from the top, 56 high */
+    }
+    area(b_exit, &ba);
+    CHECK(ba.x2 == W - 1 - GFX_PAD);                        /* Exit ends 24 px from the right */
+    lv_area_t ta, sa;
+    area(lv_obj_get_child(bar, 0), &ta);
+    CHECK(abs((ta.y1 + ta.y2) - (16 + 71)) <= 1);           /* the title is centred on the buttons */
+    area(status_txt, &sa);
+    CHECK(abs((sa.y1 + sa.y2) - (16 + 71)) <= 1);           /* and so is the status text */
+
+    area(body, &body_a);
+    CHECK(body_a.x1 == 24 && body_a.y1 == 88 && body_a.x2 == 1255 && body_a.y2 == 703);
+    CHECK(lv_obj_get_width(body) == W - 48 && lv_obj_get_height(body) == H - 88 - 16);
+    CHECK(body_a.y1 - (bar_a.y2 + 1) == GFX_MARGIN);        /* header to body: 16 */
+    CHECK(H - (body_a.y2 + 1) == GFX_MARGIN);               /* bottom margin: 16, as the top */
+    CHECK(!lv_obj_has_flag(body, LV_OBJ_FLAG_SCROLLABLE));
+    CHECK(lv_obj_get_style_bg_opa(body, LV_PART_MAIN) == LV_OPA_TRANSP);
+    CHECK(lv_obj_get_style_border_width(body, LV_PART_MAIN) == 0);
+    CHECK(lv_obj_get_style_pad_left(body, LV_PART_MAIN) == 0 && lv_obj_get_style_pad_top(body, LV_PART_MAIN) == 0 &&
+          lv_obj_get_style_pad_right(body, LV_PART_MAIN) == 0 && lv_obj_get_style_pad_bottom(body, LV_PART_MAIN) == 0);
+    CHECK(lv_obj_get_parent(body) == scr);
+
+    /* both columns span the body; the last thing in each ends on the bottom line */
+    lv_area_t la, ra, ca0, ca1, stl, lst;
+    area(left, &la);
+    area(right, &ra);
+    CHECK(la.x1 == body_a.x1 && ra.x2 == body_a.x2 && ra.x1 == la.x2 + 1 + GFX_GAP);
+    CHECK(la.y1 == 88 && la.y2 == 703 && ra.y1 == 88 && ra.y2 == 703);
+    area(st, &stl);
+    area(cards[0], &ca0);
+    area(cards[1], &ca1);
+    CHECK(stl.y2 == 703 && ca1.y2 == 703);                  /* status line and last card end together */
+    CHECK(ca0.y1 == 88 && ca1.y1 == ca0.y2 + 1 + GFX_GAP);
+    CHECK(abs((ca0.y2 - ca0.y1) - (ca1.y2 - ca1.y1)) <= 1); /* stretched equally */
+    area(list, &lst);
+    CHECK(lst.y2 + 1 + GFX_GAP == stl.y1);                  /* the list fills down to the status line */
+    CHECK(lst.x1 == la.x1 && lst.x2 == la.x2 && stl.x1 == la.x1 && stl.x2 == la.x2);
+
+    /* the chip row fills the left column: first chip at its left edge, last at its right, equal widths */
+    lv_area_t rowa, c0, c3;
+    area(chips, &rowa);
+    area(chip[0], &c0);
+    area(chip[3], &c3);
+    CHECK(rowa.x1 == la.x1 && rowa.x2 == la.x2 && rowa.y1 == la.y1);
+    CHECK(c0.x1 == rowa.x1 && c3.x2 == rowa.x2);
+    int wmin = 1 << 30, wmax = 0;
+    for (int i = 0; i < 4; i++) {
+        int w = lv_obj_get_width(chip[i]);
+        wmin = w < wmin ? w : wmin;
+        wmax = w > wmax ? w : wmax;
+        CHECK(lv_obj_get_style_pad_left(chip[i], LV_PART_MAIN) >= 18 && lv_obj_get_style_pad_right(chip[i], LV_PART_MAIN) >= 18);
+    }
+    CHECK(wmax - wmin <= 1);        /* the odd pixel of an uneven share goes to one chip */
+    CHECK(lv_obj_get_height(chips) == GFX_CHIP_H);
+    /* the status line: right-aligned text, its right edge is the column's */
+    CHECK(lv_obj_get_style_text_align(st, LV_PART_MAIN) == LV_TEXT_ALIGN_RIGHT);
+
+    /* the frame is the same size at the screen's edge margins: 24 left and right, 16 top and bottom */
+    CHECK(body_a.x1 == W - 1 - body_a.x2);
+    save_page();
+}
+
+/* gfx_body follows the size of the screen it gets (a rotated Tab5 is 720x1280). */
+static void check_body_rotated(void)
+{
+    static uint8_t buf[720 * 40 * 4] __attribute__((aligned(64)));
+    lv_display_t *d2 = lv_display_create(720, 1280);
+    lv_display_set_color_format(d2, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_buffers(d2, buf, NULL, sizeof(buf), LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(d2, flush_cb);
+    lv_display_set_default(d2);
+    lv_obj_t *scr = lv_obj_create(NULL);
+    lv_obj_t *bar = gfx_topbar(scr, "Rotated", NULL);
+    lv_obj_t *body = gfx_body(scr);
+    lv_obj_update_layout(scr);
+    lv_area_t a, b;
+    lv_obj_get_coords(body, &a);
+    lv_obj_get_coords(bar, &b);
+    CHECK(a.x1 == 24 && a.y1 == 88 && a.x2 == 720 - 24 - 1 && a.y2 == 1280 - 16 - 1);
+    CHECK(b.x2 == 719 && b.y2 == 71);
+    /* a container that is not the screen: the body fits it */
+    lv_obj_t *box = lv_obj_create(scr);
+    lv_obj_set_size(box, lv_pct(50), lv_pct(50));
+    lv_obj_update_layout(box);
+    lv_obj_t *inner = gfx_body(box);
+    lv_obj_update_layout(scr);
+    CHECK(lv_obj_get_width(inner) == 360 - 48 && lv_obj_get_height(inner) == 640 - 88 - 16);
+    lv_obj_delete(scr);
+    lv_display_set_default(s_disp);
+    lv_display_delete(d2);
+}
+
+static void check_chip_row(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *col = lv_obj_create(scr);                     /* a column of known width: 4 chips, 3 gaps of 8 */
+    lv_obj_set_size(col, 4 * 100 + 3 * 8, 200);
+    lv_obj_set_style_pad_all(col, 0, 0);
+    lv_obj_set_style_border_width(col, 0, 0);
+    lv_obj_t *row = gfx_chip_row(col);
+    lv_obj_t *c[4];
+    static const char *const T[] = {"1 min", "5 min", "15 min", "1 hour"};
+    for (int i = 0; i < 4; i++) {
+        c[i] = gfx_button(row, T[i], GFX_BTN_CHIP, NULL, NULL);
+    }
+    lv_obj_t *own = lv_button_create(row);                  /* an app's own button, restyled later: keeps the grow */
+    lv_obj_t *own_label = lv_label_create(own);
+    lv_label_set_text(own_label, "Own");
+    gfx_style_button(own, GFX_BTN_CHIP);
+    lv_obj_t *plain_chip = lv_obj_create(row);              /* any child shares the row */
+    lv_obj_update_layout(scr);
+    CHECK(lv_obj_get_style_flex_grow(own, LV_PART_MAIN) == 1);
+    CHECK(lv_obj_get_style_flex_grow(plain_chip, LV_PART_MAIN) == 1);
+    CHECK(lv_obj_get_width(row) == lv_obj_get_width(col));
+    CHECK(lv_obj_get_style_pad_column(row, LV_PART_MAIN) == 8);
+    CHECK(lv_obj_get_style_bg_opa(row, LV_PART_MAIN) == LV_OPA_TRANSP);
+    CHECK(lv_obj_get_style_flex_flow(row, LV_PART_MAIN) == LV_FLEX_FLOW_ROW);
+    for (int i = 0; i < 4; i++) {
+        CHECK(lv_obj_get_style_flex_grow(c[i], LV_PART_MAIN) == 1);
+        CHECK(lv_obj_get_style_pad_left(c[i], LV_PART_MAIN) >= 18);
+        CHECK(lv_obj_get_style_pad_right(c[i], LV_PART_MAIN) >= 18);
+    }
+    /* six children share 432 px: (432 - 5 * 8) / 6 = 65.33; every chip within a pixel of the others */
+    int wmin = 1 << 30, wmax = 0;
+    lv_obj_t *kids[6] = {c[0], c[1], c[2], c[3], own, plain_chip};
+    for (int i = 0; i < 6; i++) {
+        int w = lv_obj_get_width(kids[i]);
+        wmin = w < wmin ? w : wmin;
+        wmax = w > wmax ? w : wmax;
+    }
+    CHECK(wmax - wmin <= 1);
+    CHECK(wmin >= 64);
+    lv_area_t first_a, last_a, row_a;
+    lv_obj_get_coords(c[0], &first_a);
+    lv_obj_get_coords(plain_chip, &last_a);
+    lv_obj_get_coords(row, &row_a);
+    CHECK(first_a.x1 == row_a.x1 && last_a.x2 == row_a.x2);     /* the row is filled to its edges */
+    lv_obj_delete(col);
+
+    /* any width, any count: the chips fill the row to both edges and differ by at most a pixel */
+    for (int n = 2; n <= 6; n++) {
+        for (int cw = 400; cw < 413; cw++) {
+            lv_obj_t *cl = lv_obj_create(scr);
+            lv_obj_set_size(cl, cw, 100);
+            lv_obj_set_style_pad_all(cl, 0, 0);
+            lv_obj_set_style_border_width(cl, 0, 0);
+            lv_obj_t *rw = gfx_chip_row(cl);
+            lv_obj_t *k[6];
+            for (int i = 0; i < n; i++) {
+                k[i] = gfx_button(rw, T[i % 4], GFX_BTN_CHIP, NULL, NULL);
+            }
+            lv_obj_update_layout(scr);
+            lv_area_t r0, k0, kn;
+            lv_obj_get_coords(rw, &r0);
+            lv_obj_get_coords(k[0], &k0);
+            lv_obj_get_coords(k[n - 1], &kn);
+            int lo = 1 << 30, hi = 0;
+            for (int i = 0; i < n; i++) {
+                int w = lv_obj_get_width(k[i]);
+                lo = w < lo ? w : lo;
+                hi = w > hi ? w : hi;
+            }
+            CHECK(k0.x1 == r0.x1 && kn.x2 == r0.x2 && hi - lo <= 1);
+            lv_obj_delete(cl);
+        }
+    }
+
+    /* four chips in 4 * 100 + 3 * 8: exactly 100 each */
+    col = lv_obj_create(scr);
+    lv_obj_set_size(col, 4 * 100 + 3 * 8, 200);
+    lv_obj_set_style_pad_all(col, 0, 0);
+    lv_obj_set_style_border_width(col, 0, 0);
+    row = gfx_chip_row(col);
+    for (int i = 0; i < 4; i++) {
+        c[i] = gfx_button(row, T[i], GFX_BTN_CHIP, NULL, NULL);
+    }
+    lv_obj_update_layout(scr);
+    for (int i = 0; i < 4; i++) {
+        CHECK(lv_obj_get_width(c[i]) == 100);
+    }
+    lv_obj_delete(col);
+}
+
+static void check_button_padding(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    static const gfx_btn_kind_t KINDS[] = {GFX_BTN_NORMAL, GFX_BTN_PRIMARY, GFX_BTN_DANGER, GFX_BTN_GHOST, GFX_BTN_CHIP};
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t *b = gfx_button(scr, "Text", KINDS[i], NULL, NULL);
+        lv_obj_t *own = lv_button_create(scr);
+        gfx_style_button(own, KINDS[i]);
+        CHECK(lv_obj_get_style_pad_left(b, LV_PART_MAIN) >= 18 && lv_obj_get_style_pad_right(b, LV_PART_MAIN) >= 18);
+        CHECK(lv_obj_get_style_pad_left(own, LV_PART_MAIN) >= 18 && lv_obj_get_style_pad_right(own, LV_PART_MAIN) >= 18);
+        lv_obj_delete(b);
+        lv_obj_delete(own);
+    }
+}
+
+static void check_status_line(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *card = gfx_card(scr);
+    lv_obj_set_width(card, 400);
+    lv_obj_t *l = gfx_status_line(card);
+    CHECK(lv_obj_check_type(l, &lv_label_class));
+    CHECK(lv_label_get_long_mode(l) == LV_LABEL_LONG_DOT);
+    CHECK(lv_obj_get_style_text_font(l, LV_PART_MAIN) == GFX_F_SM);
+    CHECK(lv_obj_get_style_text_align(l, LV_PART_MAIN) == LV_TEXT_ALIGN_RIGHT);
+    CHECK(c_of(lv_obj_get_style_text_color(l, LV_PART_MAIN)) == GFX_C_MUTED);
+    CHECK(strcmp(lv_label_get_text(l), "") == 0);
+    static const struct { gfx_status_kind_t k; uint32_t c; } K[] = {
+        {GFX_ST_MUTED, GFX_C_MUTED}, {GFX_ST_OK, GFX_C_OK}, {GFX_ST_WARN, GFX_C_WARN},
+        {GFX_ST_INFO, GFX_C_INFO}, {GFX_ST_BAD, GFX_C_BAD},
+    };
+    lv_obj_update_layout(scr);
+    for (int i = 0; i < 5; i++) {
+        gfx_status_set(l, K[i].k, "24 items");
+        lv_obj_update_layout(scr);
+        CHECK(c_of(lv_obj_get_style_text_color(l, LV_PART_MAIN)) == K[i].c);
+        CHECK(strcmp(lv_label_get_text(l), "24 items") == 0);
+    }
+    /* on CARD and on BG every kind passes 4.5:1 (BAD on CARD_HI would not: it is never used there) */
+    for (int i = 0; i < 5; i++) {
+        CHECK(contrast(K[i].c, GFX_C_CARD) >= 4.5);
+        CHECK(contrast(K[i].c, GFX_C_BG) >= 4.5);
+    }
+    gfx_status_set(l, GFX_ST_MUTED, NULL);
+    CHECK(strcmp(lv_label_get_text(l), "") == 0);
+    gfx_status_set(NULL, GFX_ST_OK, "ignored");             /* no crash */
+
+    /* one line, right-aligned in the card's width, "..." when too long */
+    gfx_status_set(l, GFX_ST_OK, "Ping finished.");
+    lv_obj_update_layout(scr);
+    CHECK(lv_obj_get_height(l) == lv_font_get_line_height(GFX_F_SM));
+    CHECK(lv_obj_get_width(l) == lv_obj_get_content_width(card));
+    gfx_status_set(l, GFX_ST_WARN,
+                   "A message far too long for a card four hundred pixels wide, so it must end in dots, not wrap");
+    lv_obj_update_layout(scr);
+    CHECK(lv_obj_get_height(l) == lv_font_get_line_height(GFX_F_SM));
+    CHECK(lv_obj_get_width(l) == lv_obj_get_content_width(card));
+    /* an app that changes the font keeps one line of it */
+    lv_obj_set_style_text_font(l, GFX_F_MD, 0);
+    lv_obj_update_layout(scr);
+    CHECK(lv_obj_get_height(l) == lv_font_get_line_height(GFX_F_MD));
+    lv_obj_delete(card);
 }
 
 /* ------------------------------------------------------------------ the launcher's colour for a name */
@@ -1356,6 +1689,11 @@ int main(void)
     page_dialog();
     page_misc();
     page_followup();
+    check_chip_row();
+    check_button_padding();
+    check_status_line();
+    check_body_rotated();
+    page_frame();
     CHECK(s_npage == NPAGES);
 
     write_gallery("");

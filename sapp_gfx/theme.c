@@ -21,6 +21,11 @@
 #include "gfx_theme.h"
 
 #define COL(h) lv_color_hex(h)
+
+/* A button or chip keeps at least 18 px of padding each side of its text. */
+_Static_assert(GFX_CHIP_PAD_X >= 18 && GFX_BTN_PAD_X >= GFX_CHIP_PAD_X, "button padding");
+/* The header's buttons start GFX_MARGIN from the top and end where the header does. */
+_Static_assert(GFX_TOP_H == GFX_MARGIN + GFX_BTN_H, "header height");
 #define GFX_C_BAD_PR 0xE24A50   /* pressed danger button: darker than BAD, still 4.5:1 with ACCENT_FG */
 
 /* A button's colours: one style per state. */
@@ -101,13 +106,13 @@ static void init_buttons(void)
     /* The launcher's ui_button and chip_button. */
     lv_style_init(&S.shape_btn);
     lv_style_set_radius(&S.shape_btn, GFX_RADIUS);
-    lv_style_set_pad_hor(&S.shape_btn, 26);
+    lv_style_set_pad_hor(&S.shape_btn, GFX_BTN_PAD_X);
     lv_style_set_pad_ver(&S.shape_btn, 14);
     lv_style_set_min_height(&S.shape_btn, GFX_BTN_H);
     lv_style_set_text_font(&S.shape_btn, GFX_F_MD);
     lv_style_init(&S.shape_chip);
     lv_style_set_radius(&S.shape_chip, GFX_RADIUS_CHIP);
-    lv_style_set_pad_hor(&S.shape_chip, 18);
+    lv_style_set_pad_hor(&S.shape_chip, GFX_CHIP_PAD_X);
     lv_style_set_min_height(&S.shape_chip, GFX_CHIP_H);
     lv_style_set_text_font(&S.shape_chip, GFX_F_SM);
     /* What every lv_button gets from the theme (the padding stays LVGL's): flat, no border. */
@@ -695,6 +700,24 @@ static void focus_restore(lv_obj_t *o, const kept_t *k)
     }
 }
 
+static void chip_child_cb(lv_event_t *e);
+
+/* A child of a gfx_chip_row() grows to share the row; the row is told apart by its event callback.
+ * lv_obj_remove_style_all() (gfx_style_button) drops local styles, the grow among them, so it is set again. */
+static void chip_row_grow(lv_obj_t *child)
+{
+    lv_obj_t *row = lv_obj_get_parent(child);
+    if (row == NULL) {
+        return;
+    }
+    for (uint32_t i = 0, n = lv_obj_get_event_count(row); i < n; i++) {
+        if (lv_event_dsc_get_cb(lv_obj_get_event_dsc(row, i)) == chip_child_cb) {
+            lv_obj_set_flex_grow(child, 1);
+            return;
+        }
+    }
+}
+
 void gfx_style_button(lv_obj_t *btn, gfx_btn_kind_t kind)
 {
     init_styles();
@@ -716,6 +739,7 @@ void gfx_style_button(lv_obj_t *btn, gfx_btn_kind_t kind)
     if (l && lv_obj_check_type(l, &lv_label_class)) {
         lv_obj_center(l);
     }
+    chip_row_grow(btn);         /* remove_style_all took the grow the row gave it */
 }
 
 lv_obj_t *gfx_button(lv_obj_t *parent, const char *text, gfx_btn_kind_t kind, lv_event_cb_t cb, void *user)
@@ -842,6 +866,7 @@ lv_obj_t *gfx_topbar(lv_obj_t *parent, const char *title, lv_obj_t **actions)
     lv_obj_t *bar = plain(parent);
     lv_obj_set_size(bar, lv_pct(100), GFX_TOP_H);
     lv_obj_set_style_pad_hor(bar, GFX_PAD, 0);
+    lv_obj_set_style_pad_top(bar, GFX_MARGIN, 0);       /* the buttons' row (56 high) is the rest of the bar */
     lv_obj_set_style_bg_color(bar, COL(GFX_C_BG), 0);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
     lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
@@ -896,6 +921,69 @@ lv_obj_t *gfx_topbar_status(lv_obj_t *bar)
         lv_obj_remove_flag(slot, LV_OBJ_FLAG_HIDDEN);
     }
     return slot;
+}
+
+/* ---- content area, row of choices, status line */
+
+lv_obj_t *gfx_body(lv_obj_t *screen)
+{
+    lv_obj_t *body = plain(screen);
+    lv_obj_update_layout(screen);       /* a container made with percentages has its size only after this */
+    int32_t w = lv_obj_get_width(screen), h = lv_obj_get_height(screen);
+    lv_obj_set_pos(body, GFX_PAD, GFX_TOP_H + GFX_MARGIN);
+    lv_obj_set_size(body, w - 2 * GFX_PAD, h - (GFX_TOP_H + GFX_MARGIN) - GFX_MARGIN);
+    gfx_focus_room(body);
+    return body;
+}
+
+/* LV_EVENT_CHILD_CREATED on a chip row: the parameter is the new child. */
+static void chip_child_cb(lv_event_t *e)
+{
+    lv_obj_t *c = lv_event_get_param(e);
+    if (c) {
+        lv_obj_set_flex_grow(c, 1);
+    }
+}
+
+lv_obj_t *gfx_chip_row(lv_obj_t *parent)
+{
+    lv_obj_t *row = plain(parent);
+    lv_obj_set_size(row, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 8, 0);
+    lv_obj_add_event_cb(row, chip_child_cb, LV_EVENT_CHILD_CREATED, NULL);
+    gfx_focus_room(row);
+    return row;
+}
+
+lv_obj_t *gfx_status_line(lv_obj_t *parent)
+{
+    lv_obj_t *l = gfx_label(parent, "", GFX_F_SM, GFX_C_MUTED);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(l, lv_pct(100));
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_add_event_cb(l, status_label_style_cb, LV_EVENT_STYLE_CHANGED, NULL);
+    status_label_fit(l);                /* one line of its font: a label dots only at a fixed height */
+    return l;
+}
+
+void gfx_status_set(lv_obj_t *line, gfx_status_kind_t kind, const char *text)
+{
+    if (line == NULL) {
+        return;
+    }
+    uint32_t c = GFX_C_MUTED;
+    switch (kind) {
+    case GFX_ST_OK:   c = GFX_C_OK; break;
+    case GFX_ST_WARN: c = GFX_C_WARN; break;
+    case GFX_ST_INFO: c = GFX_C_INFO; break;
+    case GFX_ST_BAD:  c = GFX_C_BAD; break;
+    case GFX_ST_MUTED:
+    default:          break;
+    }
+    lv_obj_set_style_text_color(line, COL(c), 0);
+    lv_label_set_text(line, text ? text : "");
 }
 
 lv_obj_t *gfx_dialog(const char *title, int width)

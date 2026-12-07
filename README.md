@@ -440,6 +440,40 @@ the header's actions row is now child 2, so take it from `gfx_topbar()`'s `actio
   matrix, because LVGL sizes items as the matrix's height divided by its rows. That is exact for one
   row; for r rows the app still sets a height of at least `r * 48 + (r - 1) * 8`. The on-screen keyboard
   keeps its own sizing.
+
+Screen frame, rows of choices and status lines (from the review of the first three apps; apply to every
+app; one visible change to existing layouts: `GFX_TOP_H` is 72, not 68, and the header's buttons start
+16 px from the top instead of being centred in 68):
+
+```
+y   0..72    header: gfx_topbar(). Buttons 56 high start at y = 16 (GFX_MARGIN); title and status centred on them
+y  72..88    gap (GFX_MARGIN)
+y  88..704   content: gfx_body(). x = 24..1256 (GFX_PAD from each side)
+y 704..720   bottom margin: 16 (GFX_MARGIN), the same as the top
+```
+
+- `lv_obj_t *gfx_body(lv_obj_t *screen)`: a transparent, non-scrolling container, no padding or
+  border, at (24, 88), `screen` width less 48 by `screen` height less 104 (on 1280x720: 24,88 to
+  1256,704). The size is read from `screen`, so a rotated screen gets its own. Build every screen as
+  `gfx_topbar(screen, ...)` then `gfx_body(screen)`; put columns in the body (flex row, `GFX_GAP`
+  between) and let every column's last card or list row end on its bottom line: cards stretch with
+  `lv_obj_set_flex_grow`. For two columns give one a fixed width and let the other grow: LVGL's
+  flex grow with unequal ratios can leave the last pixel of the row empty. `gfx_dialog` is unaffected
+  (it sits on `lv_layer_top()` and uses neither the header nor the body).
+- `lv_obj_t *gfx_chip_row(lv_obj_t *parent)`: a full-width, transparent flex row, gap 8, as high as
+  its content. Every child made in it gets flex grow 1, so the chips share the width equally (within
+  one pixel; the row is filled to both edges). Add chips with `gfx_button(row, text, GFX_BTN_CHIP, cb,
+  user)`; do not set a width on them. `gfx_style_button()` on a chip already in the row keeps the grow.
+- `lv_obj_t *gfx_status_line(lv_obj_t *parent)` and `void gfx_status_set(lv_obj_t *line,
+  gfx_status_kind_t kind, const char *text)`: the "Ping finished." or "24 items" line, the last line of
+  the column it belongs to: a full-width label, right-aligned, `GFX_F_SM`, one line ending in "..."
+  when too long. Kinds `GFX_ST_MUTED`, `GFX_ST_OK`, `GFX_ST_WARN`, `GFX_ST_INFO`, `GFX_ST_BAD` set
+  the text colour to `GFX_C_MUTED`, `_OK`, `_WARN`, `_INFO`, `_BAD`. Red text only on `GFX_C_BG` or
+  `GFX_C_CARD`.
+- **Text room.** Every `gfx_button` kind has at least 18 px of padding each side of its text (26 for a
+  button, 18 for a chip: `GFX_BTN_PAD_X`, `GFX_CHIP_PAD_X`). An app must not set a width narrower than
+  the text plus that padding.
+
  `tests/host/test_theme.c` renders every styled widget in every state to a PNG (set
 `THEME_GALLERY_DIR` to keep it) and checks the contrast pairs.
 
