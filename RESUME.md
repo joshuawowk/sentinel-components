@@ -158,7 +158,9 @@ provisioner); reviewed and merged by the core repos thread.
   was static RAM (+39,996 B). `CONFIG_BT_CTRL_RUN_IN_FLASH_ONLY` gives back 22,102 B and leaving the
   mesh out (`sdkconfig.mesh` adds it, CI builds that variant) 14,346 B. The shipped images now have
   about 3.6 KB less heap in every mode than v0.22.0. The FPV send queue (`C5R_FPV_TXBUF_KB`, 40 KB)
-  was not lowered: it bounds the largest frame the FPV mode can pass.
+  was not lowered: it bounds the largest frame the FPV mode can pass. On the kit, the CI UART image
+  of 78b7043 started the FPV mode with 35,080 B free and the 40 KB queue and showed 2.5 minutes of
+  video from the test transmitter (lane A, 2026-12-07).
 - **#73 (in v0.21.0)**: `MESH_START` with FRESH no longer asserts (it starts the stack,
   erases through `esp_ble_mesh_deinit(erase_flash)` and starts again); a new network has its app
   key on the first start (`MESH_START` waits for `PROV_ENABLE_COMP`, up to 1.5 s); scan counters
@@ -191,8 +193,8 @@ State on 2026-12-05. Built for the Crazyflie ground station app.
 
 - **New C5 radio modes ship off by default** through an sdkconfig overlay until they are
   bench-tested (BLE did this until v0.23.0). FPV moved into `sdkconfig.defaults` in v0.22.0 (+14 KB
-  of the 3 MB app) and BLE in v0.23.0, so the shipped images carry both; `sdkconfig.fpv` stays as
-  the same one line, `sdkconfig.ble` is gone. A mode's `C5R_MODE_*` option only follows its
+  of the 3 MB app) and BLE in v0.23.0 (without the mesh, which is the `sdkconfig.mesh` overlay), so
+  the shipped images carry both; `sdkconfig.fpv` stays as the same one line, `sdkconfig.ble` is gone. A mode's `C5R_MODE_*` option only follows its
   dependencies: CI greps the generated `sdkconfig` for each, so a broken chain cannot ship an
   image without the mode.
 - **Static RAM in the C5 image comes out of the FPV mode's headroom.** On the C5, IRAM and DRAM
