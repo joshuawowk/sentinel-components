@@ -170,6 +170,8 @@ void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg)
 
 /* ------------------------------------------------------------ focus targets */
 
+static bool is_keyboard(lv_obj_t *o);
+
 static lv_obj_t *front_scope(void)
 {
     lv_obj_t *top = lv_layer_top();
@@ -180,6 +182,9 @@ static lv_obj_t *front_scope(void)
             continue;       /* an open dropdown's list: the dropdown keeps the focus and the arrows */
         }
 #endif
+        if (is_keyboard(c)) {
+            continue;       /* an on-screen keyboard put on the top layer itself: it has no controls, its dialog does */
+        }
         if (!lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) {
             return c;
         }
@@ -656,7 +661,7 @@ static void page_scroll(int sign)
 }
 
 #if LV_USE_KEYBOARD
-/* The first on-screen keyboard under `o` that shows, depth first. */
+/* The front-most on-screen keyboard under `o` that shows: the last child first, depth first. */
 static lv_obj_t *shown_keyboard_in(lv_obj_t *o, int depth)
 {
     if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
@@ -665,8 +670,7 @@ static lv_obj_t *shown_keyboard_in(lv_obj_t *o, int depth)
     if (is_keyboard(o)) {
         return o;
     }
-    uint32_t n = depth < 16 ? lv_obj_get_child_count(o) : 0;
-    for (uint32_t i = 0; i < n; i++) {
+    for (int32_t i = depth < 16 ? (int32_t)lv_obj_get_child_count(o) - 1 : -1; i >= 0; i--) {
         lv_obj_t *kb = shown_keyboard_in(lv_obj_get_child(o, i), depth + 1);
         if (kb) {
             return kb;
@@ -888,6 +892,7 @@ static bool inside(lv_obj_t *o, lv_obj_t *scope)
 }
 
 static void app_focus(lv_obj_t *obj, bool scroll);
+static void way_back(lv_obj_t *obj);
 
 /*
  * A press on the screen. The ring hides, and a text field of the dialog or page in front takes the
@@ -900,8 +905,25 @@ static void on_touch(lv_event_t *e)
 {
     ring_show(false);
     lv_obj_t *o = lv_event_get_param(e);
-    if (s_group && o && is_textarea(o) && usable(o) && inside(o, front_scope())) {
-        app_focus(o, false);        /* LVGL scrolls a focused field into view itself (SCROLL_ON_FOCUS) */
+    if (!s_group || !o || !is_textarea(o) || !usable(o) || !inside(o, front_scope())) {
+        return;
+    }
+    if (!lv_obj_has_flag(o, LV_OBJ_FLAG_CLICK_FOCUSABLE)) {
+        app_focus(o, false);        /* LVGL will not focus it: do it here */
+        return;
+    }
+    /* LVGL focuses a click-focusable object itself right after this, in its group if it has one (and
+     * scrolls it into view). Doing it here too would send it FOCUSED twice: LVGL sends FOCUSED again
+     * when the focused object is focused again. So only make sure it is in the group, and remember it
+     * as the app's choice, which the next sync keeps (also the first sync after the keyboard attaches). */
+    way_back(o);
+    s_app_focus = o;
+    add_marker(o, focus_watch);     /* forgotten if it is deleted first */
+    if (!lv_obj_get_group(o) && lv_group_get_obj_count(s_group) > 0) {
+        /* The group's focus moves to it, and the field that had it gets DEFOCUSED. (Into an empty group,
+         * LVGL would focus the first object as it is added and then again: LVGL then focuses it outside
+         * any group, nothing else is focused there, and s_app_focus brings it in when the keyboard attaches.) */
+        lv_group_add_obj(s_group, o);
     }
 }
 
@@ -1378,6 +1400,16 @@ static bool on_page(lv_obj_t *o)
     return false;
 }
 
+/* The focus moves from the page into a dialog over it: note the way back, as sync_group() would. */
+static void way_back(lv_obj_t *obj)
+{
+    lv_obj_t *cur = lv_group_get_focused(s_group);
+    if (s_scope == lv_screen_active() && !s_page_focus && cur && cur != obj && !s_focus_lost && on_page(cur) &&
+        !on_page(obj)) {
+        s_page_focus = cur;
+    }
+}
+
 /* gfx_kbd_focus(), and a tap on a text field (on_touch). Idempotent: focusing the focused control
  * again sends no second FOCUSED. */
 static void app_focus(lv_obj_t *obj, bool scroll)
@@ -1389,10 +1421,7 @@ static void app_focus(lv_obj_t *obj, bool scroll)
     if (lv_obj_get_group(obj) == s_group && lv_group_get_focused(s_group) == obj) {
         return;     /* refocusing would send FOCUSED again, and a handler that calls this would recurse */
     }
-    lv_obj_t *cur = lv_group_get_focused(s_group);
-    if (s_scope == lv_screen_active() && !s_page_focus && cur && !s_focus_lost && on_page(cur) && !on_page(obj)) {
-        s_page_focus = cur;     /* into a dialog over the page: the way back, as sync_group() would note it */
-    }
+    way_back(obj);
     if (scroll) {
         focus(obj);
     } else {

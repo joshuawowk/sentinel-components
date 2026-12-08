@@ -1079,6 +1079,7 @@ static void form_layout(form_t *st)
     bool up = form_shown(st->kb);
     st->busy = true;
     int32_t scroll = lv_obj_get_scroll_y(body);
+    lv_obj_scroll_to_y(body, 0, LV_ANIM_OFF);      /* a scrolled body measures short */
     lv_obj_set_height(card, LV_SIZE_CONTENT);
     lv_obj_set_height(body, LV_SIZE_CONTENT);
     lv_obj_set_flex_grow(body, 0);
