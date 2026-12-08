@@ -210,6 +210,11 @@ add_executable(test_cfg_erase test_cfg_erase.c ${CORE}/settings.c ${SHARED}/sn_s
 target_include_directories(test_cfg_erase PRIVATE ${CMAKE_CURRENT_LIST_DIR}/cfg/stub ${CORE}/include ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_cfg_erase COMMAND test_cfg_erase)
 
+# A settings value longer than the caller's buffer is told from an absent key (issue 115).
+add_executable(test_cfg_long test_cfg_long.c ${CORE}/settings.c ${SHARED}/sn_shared.c)
+target_include_directories(test_cfg_long PRIVATE ${CMAKE_CURRENT_LIST_DIR}/cfg/stub ${CORE}/include ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_cfg_long COMMAND test_cfg_long)
+
 # sapp_core's app password (auth.c, with authlock.c) against a fake of cfg_get_str/cfg_set_str:
 # with NVS writes failing, every call returns the same password (issue 84).
 add_executable(test_auth test_auth.c ${CORE}/auth.c ${CORE}/authlock.c)

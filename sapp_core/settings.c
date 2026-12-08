@@ -136,6 +136,70 @@ bool cfg_get_str(const char *key, char *out, size_t len)
     return e == ESP_ERR_NVS_NOT_FOUND && cfg_get_shared(key, out, len);
 }
 
+esp_err_t cfg_get_str_ex(const char *key, char *buf, size_t cap, size_t *needed)
+{
+    if (!buf) {
+        cap = 0;
+    }
+    if (cap) {
+        buf[0] = 0;
+    }
+    esp_err_t e = ESP_ERR_NVS_NOT_FOUND;
+    size_t n = cap;
+    if (s_nvs) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        e = nvs_get_str(s_nvs, key, cap ? buf : NULL, &n);
+        if (e == ESP_ERR_NVS_INVALID_LENGTH) {
+            n = 0;
+            e = nvs_get_str(s_nvs, key, NULL, &n);      /* the stored length */
+            if (e == ESP_OK) {
+                e = ESP_ERR_NVS_INVALID_LENGTH;
+            }
+        }
+        xSemaphoreGive(s_lock);
+    }
+    if (e == ESP_OK) {
+        if (needed) {
+            *needed = n;
+        }
+        if (cap && n > cap) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+        return ESP_OK;
+    }
+    if (cap) {
+        buf[0] = 0;
+    }
+    if (e == ESP_ERR_NVS_INVALID_LENGTH) {
+        if (needed) {
+            *needed = n;
+        }
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (e != ESP_ERR_NVS_NOT_FOUND) {
+        return e;
+    }
+    /* Not stored by the app (or its NVS is unavailable): the launcher's value, if it shares one. */
+    size_t pos = 0;
+    const char *k, *v;
+    while (sn_shared_next(s_shared, s_shared_len, &pos, &k, &v)) {
+        if (!strcmp(k, key)) {
+            size_t m = strlen(v) + 1;
+            if (needed) {
+                *needed = m;
+            }
+            if (m > cap && cap) {
+                return ESP_ERR_INVALID_SIZE;
+            }
+            if (cap) {
+                memcpy(buf, v, m);
+            }
+            return ESP_OK;
+        }
+    }
+    return ESP_ERR_NOT_FOUND;
+}
+
 int32_t cfg_get_int(const char *key, int32_t def)
 {
     char buf[16];
@@ -201,7 +265,7 @@ void cfg_foreach_shared(cfg_iter_fn_t fn, void *arg)
     }
 }
 
-void cfg_foreach(cfg_iter_fn_t fn, void *arg)
+void cfg_foreach_ex(cfg_iter_ex_fn_t fn, void *arg)
 {
     nvs_iterator_t it = NULL;
     if (!s_nvs || nvs_entry_find(NVS_DEFAULT_PART_NAME, NS, NVS_TYPE_STR, &it) != ESP_OK) {
@@ -211,8 +275,40 @@ void cfg_foreach(cfg_iter_fn_t fn, void *arg)
         nvs_entry_info_t info;
         nvs_entry_info(it, &info);
         char val[128];
-        cfg_get_str(info.key, val, sizeof(val));
-        fn(info.key, val, arg);
+        size_t needed = 0;
+        /* The app's own value only: the shared ones come from cfg_foreach_shared(). */
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        size_t n = sizeof(val);
+        esp_err_t e = nvs_get_str(s_nvs, info.key, val, &n);
+        if (e == ESP_ERR_NVS_INVALID_LENGTH) {
+            n = 0;
+            e = nvs_get_str(s_nvs, info.key, NULL, &n);
+            val[0] = 0;
+        }
+        xSemaphoreGive(s_lock);
+        if (e != ESP_OK) {
+            val[0] = 0;
+        } else {
+            needed = n;
+        }
+        fn(info.key, val, needed, arg);
     } while (nvs_entry_next(&it) == ESP_OK);
     nvs_release_iterator(it);
+}
+
+typedef struct {
+    cfg_iter_fn_t fn;
+    void *arg;
+} foreach_adapt_t;
+
+static void foreach_adapt(const char *key, const char *val, size_t needed, void *arg)
+{
+    foreach_adapt_t *a = arg;
+    a->fn(key, needed > 128 ? CFG_LONG_VALUE : val, a->arg);
+}
+
+void cfg_foreach(cfg_iter_fn_t fn, void *arg)
+{
+    foreach_adapt_t a = {fn, arg};
+    cfg_foreach_ex(foreach_adapt, &a);
 }
