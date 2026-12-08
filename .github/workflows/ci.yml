@@ -123,6 +123,27 @@ jobs:
           path: test_apps/build_all
           command: idf.py -B build-idf61 build
 
+  thread-host:
+    name: Thread host example (ESP-IDF v6.1, esp32p4)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_apps/thread_host, check which Spinel interface was linked, print the size
+        shell: bash
+        working-directory: test_apps/thread_host
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -B build build
+          map=build/sentinel-thread-host.map
+          # sapp_thread's USB interface, not ESP-IDF's UART one (sapp_thread/usb_spinel.cpp).
+          if grep -q 'esp_radio_spinel_uart_interface\.cpp\.obj' "$map"; then
+            echo "ESP-IDF's UART Spinel interface was linked"; exit 1
+          fi
+          grep -q 'libsapp_thread\.a(usb_spinel\.cpp\.obj)' "$map"
+          idf.py -B build size
+          stat -c '%s bytes: sentinel-thread-host.bin' build/sentinel-thread-host.bin
+
   c5-thread-rcp:
     name: C5 Thread RCP (ESP-IDF v6.1, esp32c5)
     runs-on: ubuntu-latest

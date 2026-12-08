@@ -17,6 +17,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_remote/` | Web control while an app runs: the launcher's sign-in, page and API on the app's HTTPS server, and the app's own pages |
 | `sapp_wg/` | WireGuard VPN client: one tunnel to a lab network, without Tailscale |
 | `sapp_usbserial/` | USB serial adapters on USB-A (CDC-ACM, FTDI, CP210x, CH34x, an ESP chip's own USB port) |
+| `sapp_thread/` | OpenThread host for the C5's `thread-rcp` image over USB serial or UART: start check, scans, join and form, tables, Network Diagnostic, ping ([README](sapp_thread/README.md)) |
 | `sapp_espflash/` | Flashing ESP chips on USB-A: detect, write with MD5 check, erase, back up, from images on the SD card |
 | `sapp_radio/` | The link to the C5 radio service, Sentinel's own firmware on the ESP32-C5 |
 | `sapp_rfdec/` | Decoders for 433/315 MHz on-off-keyed remotes (EV1527, PT2262, HT12E) and Oregon Scientific sensors, from the CC1101 module's pulse captures |
