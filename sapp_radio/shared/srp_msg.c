@@ -43,7 +43,7 @@ bool srp_hello_get(const uint8_t *in, size_t len, srp_hello_t *h)
 
 size_t srp_status_put(uint8_t *out, size_t cap, const srp_status_t *s)
 {
-    if (cap < SRP_STATUS_LEN) {
+    if (cap < SRP_STATUS_LEN_FULL) {
         return 0;
     }
     srp_put32(out + 0, s->uptime_ms);
@@ -56,7 +56,8 @@ size_t srp_status_put(uint8_t *out, size_t cap, const srp_status_t *s)
     out[28] = s->mode;
     out[29] = s->region;
     out[30] = s->reset_reason;
-    return SRP_STATUS_LEN;
+    srp_put16(out + 31, s->fpv_queue_kb);
+    return SRP_STATUS_LEN_FULL;
 }
 
 bool srp_status_get(const uint8_t *in, size_t len, srp_status_t *s)
@@ -74,6 +75,7 @@ bool srp_status_get(const uint8_t *in, size_t len, srp_status_t *s)
     s->mode = in[28];
     s->region = in[29];
     s->reset_reason = in[30];
+    s->fpv_queue_kb = len >= SRP_STATUS_LEN_FULL ? srp_get16(in + 31) : 0;
     return true;
 }
 

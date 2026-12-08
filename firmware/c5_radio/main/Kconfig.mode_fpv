@@ -36,3 +36,14 @@ config C5R_FPV_TXBUF_KB
     help
         Holds the frame being sent on; a frame larger than this may be dropped on a slow link.
         If the heap has less room, the mode takes less, down to 8 KB.
+
+config C5R_FPV_FAIL_STAGE
+    int "Debug: make the FPV start fail after this stage (0 = off)"
+    depends on C5R_MODE_FPV
+    range 0 5
+    default 0
+    help
+        For testing the unwind of a failed start; leave at 0. Stages: 1 buffers and send queue,
+        2 tasks, 3 Wi-Fi driver init, 4 Wi-Fi driver start, 5 promiscuous receive. After the stage
+        the start reports "forced failure" and undoes what it took, so the idle heap in `stat`
+        can be compared before and after.

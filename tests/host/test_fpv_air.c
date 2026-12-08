@@ -568,8 +568,23 @@ static void test_seq(void)
     CHECK(q.st.broken == 5 && q.st.sent == 2 && !q.sending && !q.tracking);
 }
 
+/* The send queue's size steps: the configured size, then 4 KB less down to 8 KB, never below. */
+static void test_txq_steps(void)
+{
+    size_t seen[16], n = 0;
+    for (size_t kb = 40; kb >= 8 && n < 16; kb = fpv_txq_next_kb(kb)) {
+        seen[n++] = kb;
+    }
+    CHECK(n == 9 && seen[0] == 40 && seen[1] == 36 && seen[8] == 8);
+    CHECK(fpv_txq_next_kb(12) == 8 && fpv_txq_next_kb(8) == 0 && fpv_txq_next_kb(0) == 0);
+    CHECK(fpv_txq_next_kb(96) == 92);
+    /* a size that does not land on 8 stops above it, as the loop always did */
+    CHECK(fpv_txq_next_kb(11) == 0 && fpv_txq_next_kb(10) == 0);
+}
+
 int main(void)
 {
+    test_txq_steps();
     test_crc();
     test_gf();
     test_fec_vectors();
