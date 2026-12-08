@@ -49,6 +49,7 @@ static int s_put_geom[5];               /* the copy in flight: w h rotation x y 
 static struct {
     volatile bool active;
     bool seen_down;             /* gfx_inject_points() reported a contact */
+    bool lv_down;               /* LVGL's touch read reported the press: only then may the release come */
     bool end_seen;              /* ... at the end positions */
     int nf;
     int x0[2], y0[2], x1[2], y1[2];
@@ -453,13 +454,17 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     if (s_inj.active) {
         /* LVGL's pointer is one finger: the first */
         int64_t t = esp_timer_get_time() - s_inj.start_us;
+        int64_t total = s_inj.hold_us + s_inj.dur_us;
         int x, y;
-        if (t >= s_inj.hold_us + s_inj.dur_us) {
+        if (t >= total && s_inj.lv_down) {
             s_inj.active = false;
-            inj_finger(0, s_inj.hold_us + s_inj.dur_us, &x, &y);
+            inj_finger(0, total, &x, &y);
             data->state = LV_INDEV_STATE_RELEASED;
         } else {
-            inj_finger(0, t, &x, &y);
+            /* The first read is always a press, even when the UI task was busy for longer than
+             * the whole gesture: a release with no press before it was a lost tap. */
+            s_inj.lv_down = true;
+            inj_finger(0, t < total ? t : total, &x, &y);
             data->state = LV_INDEV_STATE_PRESSED;
         }
         logical_to_native(x, y, &data->point.x, &data->point.y);
@@ -527,7 +532,7 @@ void gfx_inject_play(const gfx_finger_t *f, int n, int hold_ms, int move_ms, boo
     s_inj.hold_us = (int64_t)hold_ms * 1000;
     s_inj.dur_us = (int64_t)move_ms * 1000;
     s_inj.start_us = esp_timer_get_time();
-    s_inj.seen_down = s_inj.end_seen = false;
+    s_inj.seen_down = s_inj.end_seen = s_inj.lv_down = false;
     s_inj.active = true;
     if (!wait) {
         return;
