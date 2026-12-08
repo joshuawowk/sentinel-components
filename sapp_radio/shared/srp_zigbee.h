@@ -187,22 +187,33 @@ typedef struct {
 /* ZB_SCAN: kind */
 #define SRP_ZB_SCAN_ENERGY  1u
 #define SRP_ZB_SCAN_BEACON  2u
+/* ZB_SCAN request: u8 kind, u32 channel mask, u16 dwell ms, then an optional u16 token (added 2026-12-08, #103). A
+ * request of 7 bytes, or with token 0, has no token, and its end event echoes 0. An image built before that reads
+ * the first 7 bytes and ignores the token. */
 typedef struct {
     uint8_t kind;
     uint32_t channel_mask;      /* bit n = channel n, 11-26 */
     uint16_t dwell_ms;          /* per channel, 0 for the default (SRP_ZB_DWELL_DEFAULT_MS), up to SRP_ZB_DWELL_MAX_MS */
+    uint16_t token;             /* 0: none (the request is put in 7 bytes) */
 } srp_zb_scan_req_t;
-#define SRP_ZB_SCAN_REQ_LEN 7u
+#define SRP_ZB_SCAN_REQ_LEN     7u  /* the shortest request: no token */
+#define SRP_ZB_SCAN_REQ_TOK_LEN 9u  /* with the token */
 #define SRP_ZB_DWELL_DEFAULT_MS 250u
 #define SRP_ZB_DWELL_MAX_MS     1000u
 /* The stack's scan duration n for a dwell: the smallest n (0-14) with (2^n + 1) * 15.36 ms >= dwell. */
 uint8_t srp_zb_scan_exp(uint16_t dwell_ms);
 
-/* ZB_SCAN event, when the scan is done: u8 kind, u8 status, u8 count, then count records. */
+/* ZB_SCAN event, when the scan is done: u8 kind, u8 status, u8 count, then count records, then (added
+ * 2026-12-08, #103) the tail: u16 token, u32 channel mask, u16 generation. The token and the mask are the request's, echoed;
+ * the generation is the C5's scan number, counted up at each scan start and when a stuck scan is forgotten, for logs
+ * (the token is what matches). An event without the tail is the old layout, from an older image: an older decoder checks
+ * only that the records fit, so it reads the new layout and ignores the tail. The mask is the
+ * one asked for, not the channels that were scanned: the stack reports no per-channel failure. */
 #define SRP_ZB_SCAN_DONE        0u
 #define SRP_ZB_SCAN_FAILED      1u  /* the radio was busy or the stack refused: no records */
 #define SRP_ZB_SCAN_TRUNCATED   2u  /* done, but more beacons were heard than the event holds */
 #define SRP_ZB_SCAN_EV_HDR_LEN  3u
+#define SRP_ZB_SCAN_EV_TAIL_LEN 8u  /* u16 token, u32 channel mask, u16 generation */
 #define SRP_ZB_ENERGY_LEN       2u  /* u8 channel, i8 highest dBm */
 #define SRP_ZB_BEACON_LEN       16u /* u8 channel, u16 PAN, ext PAN[8], u16 short, u8 lqi, i8 rssi, u8 flags */
 #define SRP_ZB_BEACON_MAX       64u /* records the C5 puts in one event, at most */
@@ -215,7 +226,18 @@ typedef struct {
     uint8_t status;
     uint8_t count;
     const uint8_t *rec;         /* points into the payload it was read from */
+    bool echo;                  /* the tail was there: token, channel_mask and gen are set (else 0) */
+    uint16_t token;
+    uint32_t channel_mask;
+    uint16_t gen;
 } srp_zb_scan_ev_t;
+
+/* Whether a scan end event belongs to the request with this token and channel mask (srp_zb_scan_ev_match). */
+typedef enum {
+    SRP_ZB_SCAN_OTHER = 0,      /* the tail names another request: not this scan's end */
+    SRP_ZB_SCAN_MINE = 1,       /* the tail names this request */
+    SRP_ZB_SCAN_UNKNOWN = 2,    /* the old layout (no tail): it cannot tell; take it only with a check of your own */
+} srp_zb_scan_match_t;
 
 typedef struct {
     uint8_t channel;
@@ -475,6 +497,13 @@ bool srp_zb_scan_req_get(const uint8_t *in, size_t len, srp_zb_scan_req_t *r);
 /* The event: header, then the records already in rec (count of them, SRP_ZB_ENERGY_LEN or SRP_ZB_BEACON_LEN bytes each). */
 size_t srp_zb_scan_ev_put(uint8_t *out, size_t cap, uint8_t kind, uint8_t status, uint8_t count, const uint8_t *rec);
 bool srp_zb_scan_ev_get(const uint8_t *in, size_t len, srp_zb_scan_ev_t *e);
+/* Appends the tail to an event of len bytes already in out (srp_zb_scan_ev_put). Returns the new length, 0 if len is
+ * 0 or the tail does not fit. */
+size_t srp_zb_scan_ev_tail_put(uint8_t *out, size_t cap, size_t len, uint16_t token, uint32_t channel_mask, uint16_t gen);
+/* Matches an event to a request: MINE when the tail's token and mask are the request's, OTHER when they are not,
+ * UNKNOWN for the old layout. A request sent without a token matches on token 0. The old layout is accepted as
+ * UNKNOWN for one release after the tail's, for C5 images built before it. */
+srp_zb_scan_match_t srp_zb_scan_ev_match(const srp_zb_scan_ev_t *e, uint16_t token, uint32_t channel_mask);
 /* One record of an event's list, put into out (SRP_ZB_ENERGY_LEN or SRP_ZB_BEACON_LEN bytes). */
 size_t srp_zb_energy_put(uint8_t *out, size_t cap, uint8_t channel, int8_t dbm);
 size_t srp_zb_beacon_put(uint8_t *out, size_t cap, const srp_zb_beacon_t *b);

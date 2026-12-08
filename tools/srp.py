@@ -36,7 +36,7 @@ which carries the protocol on the C5's own USB port, then
     tools/srp.py --port /dev/ttyACM0 mesh msg onoff-get|onoff-set|onoff-set-unack|fault-get|attention DST [numbers]
     tools/srp.py --port /dev/ttyACM0 mesh keys | node-del UNICAST    # keys: fingerprints only
     tools/srp.py --port /dev/ttyACM0 zb state | stats | nbr | route | devices   # Zigbee mode (srp_zigbee.h; the zigbee C5 image)
-    tools/srp.py --port /dev/ttyACM0 zb scan [beacon|energy] [CHANNELS] [dwell-ms]    # sends beacon requests only; nothing joins
+    tools/srp.py --port /dev/ttyACM0 zb scan [beacon|energy] [CHANNELS] [dwell-ms] [wait-s]    # sends beacon requests only; nothing joins
     tools/srp.py --port /dev/ttyACM0 zb link [seconds [interval]]
     tools/srp.py --port /dev/ttyACM0 zb form CHANNELS [seconds]    # form a private network (random PAN, ext PAN, key); name the channel
     tools/srp.py --port /dev/ttyACM0 zb join CHANNELS [seconds [EXTPAN]]    # join a network that permits joining (router), with that ext PAN (hex, as printed) if given; never on a network that is not yours
@@ -228,6 +228,8 @@ def parse_status(pl):
     d = dict(zip(keys, vals[:7]))
     d.update(mode=MODES[vals[7]] if vals[7] < len(MODES) else "?", region=REGIONS.get(vals[8], "?"),
              reset_reason=vals[9])
+    if len(pl) >= 33:       # the FPV send queue in KB, 0 when FPV is not running; a C5 older than that sends 31 bytes
+        d["fpv_queue_kb"] = struct.unpack_from("<H", pl, 31)[0]
     return d
 
 
@@ -1117,9 +1119,9 @@ def parse_zb_result(pl):
                 status=ZB_STK.get(status, status) if cls == 4 else status, text=pl[4:].decode(errors="replace"))
 
 
-def build_zb_scan(kind, mask, dwell=0):
-    """ZB_SCAN request: u8 kind (1 energy, 2 beacon), u32 channel mask, u16 dwell ms."""
-    return struct.pack("<BIH", kind, mask, dwell)
+def build_zb_scan(kind, mask, dwell=0, token=0):
+    """ZB_SCAN request: u8 kind (1 energy, 2 beacon), u32 channel mask, u16 dwell ms, then u16 token when not 0."""
+    return struct.pack("<BIH", kind, mask, dwell) + (struct.pack("<H", token) if token else b"")
 
 
 def build_zb_page(first=0, maxn=0):
@@ -1182,6 +1184,17 @@ def parse_zb_scan_ev(pl):
     return kind, status, recs
 
 
+def parse_zb_scan_tail(pl):
+    """The scan end event's tail (token, channel mask, generation) as a dict, or None for the old layout (no tail)."""
+    if len(pl) < 3:
+        raise RadioError("zigbee scan event of %d bytes" % len(pl))
+    end = 3 + pl[2] * (2 if pl[0] == 1 else 16)
+    if len(pl) < end + 8:
+        return None
+    token, mask, gen = struct.unpack_from("<HIH", pl, end)
+    return dict(token=token, mask=mask, gen=gen)
+
+
 def zb_command(link, args):
     in_mode(link, 7)
     sub = args[0] if args else "state"
@@ -1201,13 +1214,22 @@ def zb_command(link, args):
         kind = 1 if len(args) > 1 and args[1] == "energy" else 2
         mask = parse_channels(args[2] if len(args) > 2 else "11-26")
         dwell = int(args[3]) if len(args) > 3 else 0
+        wait = float(args[4]) if len(args) > 4 else 30.0
+        token = (int(time.time() * 1000) & 0xFFFF) or 1     # differs from run to run, so a late end is seen
         link.events = []
-        link.call(T_ZB_SCAN, build_zb_scan(kind, mask, dwell))
-        ev = link.wait_event({T_ZB_SCAN}, 30.0)
-        if not ev:
-            raise RadioError("no scan result in 30 s")
+        link.call(T_ZB_SCAN, build_zb_scan(kind, mask, dwell, token))
+        end = time.monotonic() + wait
+        while True:
+            ev = link.wait_event({T_ZB_SCAN}, max(0.0, end - time.monotonic()))
+            if not ev:
+                raise RadioError("no end of scan token %d in %g s" % (token, wait))
+            tail = parse_zb_scan_tail(ev[1])
+            if tail is None or (tail["token"] == token and tail["mask"] == mask):
+                break
+            print("skipped the end of another scan: token %d, mask 0x%08x, generation %d" % (tail["token"], tail["mask"], tail["gen"]))
         k, status, recs = parse_zb_scan_ev(ev[1])
         print("%s scan, status %s, %d records" % ("energy" if k == 1 else "beacon", ["done", "failed", "cut"][status], len(recs)))
+        print("token %d, generation %d" % (token, tail["gen"]) if tail else "old event layout (no token echo): the C5 image predates it")
         for r in recs:
             print(r)
     elif sub == "link":
@@ -1300,7 +1322,7 @@ def zb_command(link, args):
             for a in attrs:
                 print(a)
     else:
-        raise RadioError("zb: state, stats, nbr, route, devices, scan [beacon|energy] [CHANNELS] [dwell-ms], link [seconds [interval]], "
+        raise RadioError("zb: state, stats, nbr, route, devices, scan [beacon|energy] [CHANNELS] [dwell-ms] [wait-s], link [seconds [interval]], "
                          "form|join CHANNELS [seconds [EXTPAN]], stop [factory], permit SECONDS|open [TARGET], leave, lqi SHORT [start], "
                          "discover SHORT ep|simple [EP] or read SHORT EP CLUSTER ATTR...")
 
@@ -1885,6 +1907,12 @@ def selftest():
     check(struct.calcsize("<HHHH") == 8, "nrf txdone size")
     # Zigbee payloads: the layouts that tests/host/test_srp_zigbee.c checks in C
     check(build_zb_scan(2, 0x07FFF800, 250).hex() == "02" "00f8ff07" "fa00", "zigbee scan request")
+    check(build_zb_scan(1, 1 << 11, 0, 0xBEEF).hex() == "01" "00080000" "0000" "efbe", "zigbee scan request with a token")
+    check(parse_zb_scan_tail(bytes.fromhex("010100")) is None, "zigbee scan event, old layout")
+    check(parse_zb_scan_tail(bytes.fromhex("010100" "0000" "00080000" "0700")) == dict(token=0, mask=1 << 11, gen=7),
+          "zigbee scan event tail")
+    check(parse_zb_scan_tail(bytes.fromhex("020001" + "00" * 16 + "3412" "00f8ff07" "0201")) ==
+          dict(token=0x1234, mask=0x07FFF800, gen=0x0102), "zigbee scan event tail after a beacon")
     check(build_zb_page(2, 8).hex() == "0200" "08", "zigbee page request")
     check(parse_zb_scan_ev(bytes.fromhex("02" "00" "01" "0f" "3412" "0102030405060708" "7856" "5a" "ce" "05"))[2][0]["pan"] == "0x1234",
           "zigbee beacon event")

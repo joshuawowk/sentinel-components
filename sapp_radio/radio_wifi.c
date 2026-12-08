@@ -3,6 +3,7 @@
 #include "sapp_radio.h"
 #include "sapp_radio_wifi.h"
 #include "radio_wifi_priv.h"
+#include "radio_priv.h"
 
 #define CALL_MS 500u
 #define SEND_MS 200u
@@ -129,7 +130,7 @@ int radio_wifi_state(srp_wifi_status_t *out)
 int radio_wifi_send(const uint8_t *frame, size_t len)
 {
     if (!frame || len < SRP_WIFI_ETH_MIN || len > SRP_WIFI_ETH_MAX) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     return radio_call(SRP_T_WIFI_DATA, frame, len, NULL, 0, NULL, SEND_MS);
 }

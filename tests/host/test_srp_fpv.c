@@ -275,6 +275,14 @@ static struct {
     size_t rsp_len;
 } fake;
 
+/* radio_refused_here(): the real one is in radio.c; this counts the calls. */
+static int g_refused;
+int radio_refused_here(void)
+{
+    g_refused++;
+    return SRP_ERR_BAD_PAYLOAD;
+}
+
 int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t rsp_cap, size_t *rsp_len,
                uint32_t timeout_ms)
 {

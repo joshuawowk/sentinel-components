@@ -7,7 +7,8 @@
  *   radio_on_event(my_event, NULL);                 // my_event() passes events on:
  *                                                   //   if (radio_zb_handle_event(f)) return;
  *   radio_zb_on_scan(my_scan, NULL);
- *   radio_zb_scan(SRP_ZB_SCAN_BEACON, SRP_ZB_CH_ALL, 0);   // the result comes to my_scan()
+ *   radio_zb_scan_tok(SRP_ZB_SCAN_BEACON, SRP_ZB_CH_ALL, 0, tok);  // the result comes to my_scan(); take it when
+ *                                    // srp_zb_scan_ev_match(ev, tok, SRP_ZB_CH_ALL) is SRP_ZB_SCAN_MINE
  *   srp_zb_state_t st;
  *   radio_zb_state(&st);
  *
@@ -23,7 +24,7 @@
  * Every call returns SRP_OK (0), an srp_err_t from the C5 (positive: SRP_ERR_MODE when the mode is not
  * running, SRP_ERR_BUSY while another scan or a table read holds the stack, SRP_ERR_UNSUPPORTED for
  * what the image does not do yet), or a failure on this side (negative, SRP_E_*). An argument these
- * calls can see is wrong is answered with SRP_ERR_BAD_PAYLOAD without sending anything.
+ * calls can see is wrong is answered with SRP_ERR_BAD_PAYLOAD without sending anything (radio_err_text() then says "not sent").
  *
  * Leaving the mode restarts the C5 (the stack cannot be stopped): radio_set_mode(SRP_MODE_IDLE)
  * returns, the link drops, and the C5's hello event says it is back. Events arrive through
@@ -56,8 +57,13 @@ int radio_zb_nbr(uint16_t first, srp_zb_nbr_t *rec, uint8_t max, uint16_t *total
 int radio_zb_route(uint16_t first, srp_zb_route_t *rec, uint8_t max, uint16_t *total, uint8_t *n);
 /* Live neighbour samples as events every interval_s (5-60) seconds; on = false stops them. */
 int radio_zb_link(bool on, uint16_t interval_s);
-/* kind: SRP_ZB_SCAN_ENERGY or SRP_ZB_SCAN_BEACON. dwell_ms 0: the default. Returns at once. */
+/* kind: SRP_ZB_SCAN_ENERGY or SRP_ZB_SCAN_BEACON. dwell_ms 0: the default. Returns at once; the end event comes to
+ * the scan callback. radio_zb_scan_tok() sends a token (not 0) that the end event echoes with the channel mask, so
+ * srp_zb_scan_ev_match() can tell this scan's end from a late one of a scan given up on; radio_zb_scan() sends none
+ * (its end echoes token 0). A C5 image built before the echo (2026-12-08, #103) ignores the token and sends the old
+ * event, which srp_zb_scan_ev_match() answers SRP_ZB_SCAN_UNKNOWN. */
 int radio_zb_scan(uint8_t kind, uint32_t channel_mask, uint16_t dwell_ms);
+int radio_zb_scan_tok(uint8_t kind, uint32_t channel_mask, uint16_t dwell_ms, uint16_t token);
 int radio_zb_stats(srp_zb_stats_t *out);
 
 /* Open (seconds 1-254, SRP_ZB_PERMIT_OPEN until closed) or close (0) permit-join on this C5's network (target

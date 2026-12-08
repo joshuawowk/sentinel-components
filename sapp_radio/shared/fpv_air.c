@@ -886,3 +886,8 @@ void fpv_seq_restart(fpv_seq_t *s)
     fpv_seq_init(s);
     s->st = st;
 }
+
+size_t fpv_txq_next_kb(size_t kb)
+{
+    return kb >= 12 ? kb - 4 : 0;
+}

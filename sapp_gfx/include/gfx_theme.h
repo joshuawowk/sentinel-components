@@ -3,7 +3,8 @@
  * shadow, the same as the launcher. Colour tokens, fonts and metrics, the LVGL theme
  * (gfx_theme_apply, which gfx_init() calls unless CONFIG_SAPP_GFX_THEME is off) and a few
  * helpers for the parts every app builds: label, button, card, text field, header, content area,
- * row of choices, status line, dialog.
+ * row of choices, status line, dialog; and, from v0.28.0, the one-line label, empty state, row button,
+ * status button, banner, toast, scrolling list, toolbar divider and dialog spacer (the last block below).
  *
  * The screen frame (1280x720; the numbers follow the screen size when it is rotated):
  *
@@ -263,6 +264,154 @@ lv_obj_t *gfx_dialog_body(lv_obj_t *card);
  * not while gfx_kbd_present()), and hides it on its READY and CANCEL. Since v0.28.0.
  */
 bool gfx_dialog_keyboard(lv_obj_t *card, lv_obj_t *kb);
+
+/*
+ * ---- helpers added in v0.28.0 ----
+ *
+ * New API only; nothing above changed. Each lives in its own function in theme.c with its own
+ * styles, made on first use, so an app that never calls one links none of it and spends no RAM on
+ * it. Each follows docs/design/ui.md of the Sentinel-Tab5 repository (the rule is cited per helper).
+ */
+
+/*
+ * A label on one line that ends in "..." where the text does not fit (LV_LABEL_LONG_DOT), as wide as
+ * its parent (100 %) and one line of its font high: for a status slot, a row's text, a title in a
+ * narrow card. The same label gfx_topbar_status() and gfx_status_line() make; a label dots only with a
+ * bounded width and a height of one line, and this sets both (and keeps the height when the app
+ * changes the font later). In a flex row that shares the width among several children, give it
+ * lv_obj_set_flex_grow(label, 1) and a width of 0 instead of the 100 %.
+ * Rule: ui.md "Rules every screen follows", 1 (the header's status text is one line that ends in "...").
+ */
+lv_obj_t *gfx_label_line(lv_obj_t *parent, const char *text, const lv_font_t *font, uint32_t color);
+
+/*
+ * An empty state: one sentence ("No networks found.", "Nothing planned") in F_MD, GFX_C_MUTED,
+ * centred in `parent` both ways, its text centred; it wraps at 90 % of the parent's width. The label has
+ * LV_OBJ_FLAG_IGNORE_LAYOUT, so it stays in the middle of a flex list instead of becoming its
+ * first row (a list that holds only this label has nothing else to lay out). `parent` needs a
+ * height of its own (a list that grows, a card of fixed height), not LV_SIZE_CONTENT. Delete the
+ * returned label (or lv_obj_clean the parent) when the list fills.
+ * Rule: ui.md "Cards", empty state: "one centred MUTED sentence".
+ */
+lv_obj_t *gfx_empty_state(lv_obj_t *parent, const char *text);
+
+/*
+ * A raised row of a list that is also a button: CARD_HI, radius 12 (GFX_RADIUS), the full width of
+ * `parent`, at least 48 px high (GFX_CHIP_H), padding 26 at the sides (GFX_BTN_PAD_X; never under 18).
+ * `text` is the row's main text on the left (F_MD; the colour of a normal button's text, so TEXT, and
+ * ACCENT_FG once the row is CHECKED), one line that ends in "..." and takes the free width. `value` (NULL
+ * or "" for none) is the secondary text at the right end (F_SM, MUTED; a date, a size, "Saved"), whole
+ * and never squeezed. `cb` (may be NULL) is called on LV_EVENT_CLICKED. Pressed is LINE as for every
+ * button; the row is focusable by the keyboard like any button, so its parent needs room for the ring
+ * (gfx_list(), or gfx_focus_room() on a container that does not scroll).
+ *
+ * To mark the chosen row, lv_obj_add_state(row, LV_STATE_CHECKED) and lv_obj_remove_state() to clear:
+ * the row turns amber with ACCENT_FG text, and its value follows (ACCENT_FG on amber; MUTED on amber
+ * would be 1.5:1). The row is not checkable by touch: do not set LV_OBJ_FLAG_CHECKABLE (a checkable
+ * row is a different control to the keyboard). The row's children are the main label (child 0) and, when
+ * there is a value, the value label (child 1).
+ * Rule: ui.md "Lists": raised rows (CARD_HI, radius 12), at least 48 px high, full width; main text F_MD
+ * TEXT; secondary text MUTED and right-aligned in the row; "Selected" uses LV_STATE_CHECKED.
+ */
+lv_obj_t *gfx_row_button(lv_obj_t *parent, const char *text, const char *value, lv_event_cb_t cb, void *user);
+
+/*
+ * A button whose fill shows a state: green (OK) or red (BAD) with ACCENT_FG text (9.3:1 on OK, 5.5:1
+ * on BAD). A Self Test verdict, an Alerts button that is red while there are alerts. It is an action,
+ * not the destructive kind: use GFX_BTN_DANGER for an action that deletes, forgets or erases. Size,
+ * padding and font are a normal button's (GFX_BTN_NORMAL: radius 12, 56 high, F_MD); pressed is a
+ * darker fill (OK 0x35B97F, BAD 0xE24A50, DANGER's pressed red; ACCENT_FG on them 7.4:1 and 4.7:1); a
+ * disabled one is CARD_HI with MUTED text like every button. It is focusable like a button. Use the
+ * button as the one of its row that carries the state; the status colours mean status, not decoration.
+ * gfx_status_button_set() changes the state of a live one (the keyboard ring and the app's own styles are
+ * kept). Rule: ui.md "Colours": text on a coloured background is ACCENT_FG; status colours are status.
+ */
+typedef enum {
+    GFX_SBTN_OK,        /* GFX_C_OK fill */
+    GFX_SBTN_BAD,       /* GFX_C_BAD fill */
+} gfx_status_btn_t;
+
+lv_obj_t *gfx_status_button(lv_obj_t *parent, const char *text, gfx_status_btn_t state, lv_event_cb_t cb, void *user);
+void gfx_status_button_set(lv_obj_t *btn, gfx_status_btn_t state);
+
+/*
+ * A banner: a full-width line of a condition in the colour of its kind, with ACCENT_FG text on every
+ * kind (INFO 6.5:1, WARN 12.9:1, BAD 5.5:1; white on red is 3.4:1). Radius 16 as a card, at least 56
+ * high (GFX_BTN_H), padding 24 at the sides and 12 above and below, text F_MD, centred, wrapping to as many
+ * lines as it needs. Not clickable and not focusable. For a condition on the screen (several DHCP servers
+ * answered, a wrong mode); the radio panels' own "Licensed Laboratory" banner is separate. Hide it with
+ * LV_OBJ_FLAG_HIDDEN when the condition ends (a hidden object takes no room in a flex column).
+ * gfx_banner_set() changes the kind and the text of a live one.
+ * Rule: ui.md "Status and banners": a BAD background with ACCENT_FG text; "Colours": text on any status
+ * colour is ACCENT_FG. The guide gives no size or font for a banner: the height (Ethernet Tap's 56), the
+ * radius (a card's), the padding (a card's at the sides, the web .banner's 12 above and below) and F_MD
+ * (the body size; Ethernet Tap used F_LG, a title size) are this helper's choices.
+ */
+typedef enum {
+    GFX_BANNER_INFO,    /* GFX_C_INFO */
+    GFX_BANNER_WARN,    /* GFX_C_WARN */
+    GFX_BANNER_BAD,     /* GFX_C_BAD */
+} gfx_banner_kind_t;
+
+lv_obj_t *gfx_banner(lv_obj_t *parent, const char *text, gfx_banner_kind_t kind);
+void gfx_banner_set(lv_obj_t *banner, gfx_banner_kind_t kind, const char *text);
+
+/*
+ * A toast: a short message that shows for `ms` milliseconds (0: 2000) and removes itself, centred
+ * 16 px (GFX_MARGIN) above the bottom of the screen (over the last line of the screen, a status line say),
+ * at most 80 % of the screen wide. CARD_HI with a 1 px EDGE border (CARD_HI on BG is only 1.3:1, so the
+ * edge marks it), radius 12, text F_MD in TEXT. Not clickable: a touch goes through it. One toast at
+ * a time: a new one replaces the one on screen. Returns the toast (the app need not keep it), NULL
+ * with no display.
+ * It is on lv_layer_sys(), not lv_layer_top(): the keyboard (kbd.c) takes the last visible child of
+ * lv_layer_top() for the front-most dialog, so a toast there would take the keyboard focus and Esc from
+ * the screen while it shows (and the video window would step aside for it). The system layer is above
+ * the top layer, so a toast shows over a dialog.
+ * The guide has no toast; look, place and time are this helper's choices (the banner's text size, a
+ * dialog's border and radius family, the radio banner's layer).
+ */
+lv_obj_t *gfx_toast(const char *text, uint32_t ms);
+
+/*
+ * A scrolling list: a transparent flex column (gap 8) that scrolls vertically, as wide as its parent
+ * and growing to fill the height the parent leaves (flex grow 1), with room for the focus ring. The ring
+ * (kbd.c: 3 px, 2 px outside the control) would be clipped at the edge of a container that scrolls, and
+ * gfx_focus_room() is not for one (it would draw scrolled-out rows). So the list pads its rows in by 6 px
+ * on every side, and is 6 px wider than the space on each side (margin -6 sideways), so the rows still end
+ * on the edges of the space left and right. Up and down the rows are 6 px inside the space, at the first
+ * row and at the last: a margin cannot give that back (LVGL's flex grow ignores the margins of the item it
+ * grows), so the first row starts 6 px below the top of the space and the last ends 6 px above its bottom,
+ * and whatever follows the list is in its right place. Needs a flex column for a parent (a column of
+ * gfx_body(), a card with LV_FLEX_FLOW_COLUMN). The 6 px each side must not be clipped: a card's padding
+ * (24) and gfx_body() have room; a plain container that is exactly the list's width needs gfx_focus_room().
+ * Add rows with gfx_row_button() or any control; their width is the list's content width. The scrollbar is
+ * the theme's. Rule: ui.md "Lists" ("scrolls inside its column") and "Keyboard" ("the focus ring is never
+ * clipped").
+ */
+lv_obj_t *gfx_list(lv_obj_t *parent);
+
+/*
+ * A divider between groups in a toolbar row: an 18 px wide, GFX_CHIP_H (48) high box that is not
+ * clickable (neither a Tab stop nor a touch target), holding a 2 x 32 px bar in GFX_C_EDGE (LINE is lost on
+ * the screen background), radius 1, centred. The row's own gap sits each side of the 18 px. Use it in a
+ * row that holds chips (48 high); in a row of 56 px buttons the box is shorter than the buttons and still
+ * centred on the row's cross axis in a flex row. Rule: ui.md "Buttons", "Groups in a toolbar".
+ */
+lv_obj_t *gfx_divider(lv_obj_t *parent);
+
+/*
+ * A spacer for a dialog's row of buttons (gfx_dialog_buttons()): it takes all the free width, so the
+ * buttons before it stay at the left and the ones after it at the right. Add the destructive action
+ * first, then the spacer, then Cancel and the main action:
+ *     gfx_button(row, "Delete all", GFX_BTN_DANGER, ...); gfx_dialog_spacer(row);
+ *     gfx_button(row, "Cancel", ...);  gfx_button(row, "Save", GFX_BTN_PRIMARY, ...);
+ * Zero height, not clickable, no focus; the row's 16 px gap sits each side of it. The last button still
+ * ends at the row's right edge. The row is as the dialog made it (this does not change gfx_dialog()).
+ * Rule: ui.md "Dialogs": one right-aligned row, Cancel or Close first, then the main action; a
+ * destructive action is DANGER. The guide does not place a destructive action at the left; the spacer
+ * only makes that possible.
+ */
+lv_obj_t *gfx_dialog_spacer(lv_obj_t *row);
 
 /* A colour (0xRRGGBB) for a name, stable: the launcher's per-app tile colour (the same FNV-1a hash
  * and eight-colour palette as its ui_color_for), for a header icon that matches the tile. For small

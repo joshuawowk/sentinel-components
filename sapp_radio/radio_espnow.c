@@ -1,6 +1,7 @@
 /* sapp_radio: typed calls for the ESP-NOW mode (sapp_radio_espnow.h). */
 #include <string.h>
 #include "sapp_radio_espnow.h"
+#include "radio_priv.h"
 
 #define CALL_TIMEOUT_MS 500
 
@@ -15,14 +16,14 @@ int radio_espnow_config(uint8_t channel, uint8_t flags, const uint8_t *filter, u
     srp_espnow_config_t c = {.channel = channel, .flags = flags, .filter_len = filter_len};
     size_t n = 0;
     if (filter_len > SRP_ESPNOW_FILTER_MAX || (filter_len && !filter)) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     if (filter_len) {
         memcpy(c.filter, filter, filter_len);
     }
     size_t len = srp_espnow_config_put(req, sizeof(req), &c);
     if (len == 0) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     return radio_call(SRP_T_ESPNOW_CONFIG, req, len, NULL, 0, &n, CALL_TIMEOUT_MS);
 }
@@ -33,13 +34,13 @@ int radio_espnow_send(const uint8_t mac[SRP_ESPNOW_MAC_LEN], const uint8_t *data
     uint8_t rsp[SRP_ESPNOW_SEND_REPLY_LEN + 8];
     size_t n = 0;
     if (!mac || !data || len < 1 || len > SRP_ESPNOW_DATA_MAX) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     srp_espnow_send_t m = {.len = (uint8_t)len, .data = data};
     memcpy(m.dest, mac, SRP_ESPNOW_MAC_LEN);
     size_t req_len = srp_espnow_send_put(req, sizeof(req), &m);
     if (req_len == 0) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     int rc = radio_call(SRP_T_ESPNOW_SEND, req, req_len, rsp, sizeof(rsp), &n, CALL_TIMEOUT_MS);
     if (rc != SRP_OK) {
@@ -60,7 +61,7 @@ int radio_espnow_stat(srp_espnow_stat_t *out)
     uint8_t rsp[SRP_ESPNOW_STAT_LEN + 8];
     size_t n = 0;
     if (!out) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     int rc = radio_call(SRP_T_ESPNOW_STAT, NULL, 0, rsp, sizeof(rsp), &n, CALL_TIMEOUT_MS);
     if (rc == SRP_OK && !srp_espnow_stat_get(rsp, n, out)) {

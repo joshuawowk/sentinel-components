@@ -27,6 +27,7 @@ _Static_assert(GFX_CHIP_PAD_X >= 18 && GFX_BTN_PAD_X >= GFX_CHIP_PAD_X, "button 
 /* The header's buttons start GFX_MARGIN from the top and end where the header does. */
 _Static_assert(GFX_TOP_H == GFX_MARGIN + GFX_BTN_H, "header height");
 #define GFX_C_BAD_PR 0xE24A50   /* pressed danger button: darker than BAD, still 4.5:1 with ACCENT_FG */
+#define GFX_C_OK_PR  0x35B97F   /* pressed OK status button: darker than OK, 7.4:1 with ACCENT_FG */
 
 /* A button's colours: one style per state. */
 typedef struct {
@@ -1220,4 +1221,289 @@ uint32_t gfx_app_color(const char *name)
         h = (h ^ (uint8_t)*p) * 16777619u;
     }
     return pal[h % (sizeof(pal) / sizeof(pal[0]))];
+}
+
+/* ------------------------------------------------------------------ helpers added in v0.28.0
+ *
+ * Each helper is its own function with its own static styles, made on first use and not part of S or
+ * init_styles(), so the linker drops an unused one and an app that never calls it spends no RAM. The
+ * documentation and the ui.md rule of each are in gfx_theme.h. */
+
+lv_obj_t *gfx_label_line(lv_obj_t *parent, const char *text, const lv_font_t *font, uint32_t color)
+{
+    lv_obj_t *l = gfx_label(parent, text, font, color);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(l, lv_pct(100));
+    lv_obj_add_event_cb(l, status_label_style_cb, LV_EVENT_STYLE_CHANGED, NULL);
+    status_label_fit(l);        /* one line of its font: a label dots only at a fixed height */
+    return l;
+}
+
+lv_obj_t *gfx_empty_state(lv_obj_t *parent, const char *text)
+{
+    lv_obj_t *l = gfx_label(parent, text, GFX_F_MD, GFX_C_MUTED);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, lv_pct(90));
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_flag(l, LV_OBJ_FLAG_IGNORE_LAYOUT);      /* centred in the list, not a row of it */
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
+    return l;
+}
+
+/* ---- row button */
+
+/* The value's colour follows the row's state, which the row passes to its children (LV_OBJ_FLAG_STATE_TRICKLE):
+ * MUTED, TEXT while pressed (MUTED on LINE is 4.1:1) and ACCENT_FG once CHECKED (MUTED on amber is 1.5:1). */
+static struct {
+    bool ready;
+    lv_style_t val, val_pr, val_on, val_on_pr;
+} RB;
+
+static void rb_init(void)
+{
+    if (RB.ready) {
+        return;
+    }
+    RB.ready = true;
+    lv_style_init(&RB.val);
+    lv_style_set_text_font(&RB.val, GFX_F_SM);
+    lv_style_set_text_color(&RB.val, COL(GFX_C_MUTED));
+    lv_style_init(&RB.val_pr);
+    lv_style_set_text_color(&RB.val_pr, COL(GFX_C_TEXT));
+    lv_style_init(&RB.val_on);
+    lv_style_set_text_color(&RB.val_on, COL(GFX_C_ACCENT_FG));
+    lv_style_init(&RB.val_on_pr);
+    lv_style_set_text_color(&RB.val_on_pr, COL(GFX_C_ACCENT_FG));
+}
+
+lv_obj_t *gfx_row_button(lv_obj_t *parent, const char *text, const char *value, lv_event_cb_t cb, void *user)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    gfx_style_button(b, GFX_BTN_NORMAL);
+    lv_obj_set_size(b, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(b, GFX_CHIP_H, 0);
+    lv_obj_set_style_pad_ver(b, 12, 0);                 /* 12 + a 20 px line (23) + 12 is under 48: the minimum rules */
+    lv_obj_set_style_pad_column(b, GFX_GAP, 0);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    /* The main text takes its font and colour from the button (TEXT; ACCENT_FG when CHECKED). */
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, text ? text : "");
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_flex_grow(l, 1);
+    lv_obj_add_event_cb(l, status_label_style_cb, LV_EVENT_STYLE_CHANGED, NULL);
+    status_label_fit(l);
+
+    if (value && value[0]) {
+        rb_init();
+        lv_obj_t *v = lv_label_create(b);
+        lv_label_set_text(v, value);
+        lv_obj_add_style(v, &RB.val, 0);
+        lv_obj_add_style(v, &RB.val_pr, LV_STATE_PRESSED);
+        lv_obj_add_style(v, &RB.val_on, LV_STATE_CHECKED);
+        lv_obj_add_style(v, &RB.val_on_pr, LV_STATE_CHECKED | LV_STATE_PRESSED);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_STATE_TRICKLE);
+    }
+    if (cb) {
+        lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
+    }
+    return b;
+}
+
+/* ---- status button */
+
+static struct {
+    bool ready;
+    lv_style_t ok, ok_pr, bad, bad_pr;
+} SB;
+
+static void sb_init(void)
+{
+    if (SB.ready) {
+        return;
+    }
+    SB.ready = true;
+    bgfg(&SB.ok, GFX_C_OK, GFX_C_ACCENT_FG);
+    bgfg(&SB.ok_pr, GFX_C_OK_PR, GFX_C_ACCENT_FG);
+    bgfg(&SB.bad, GFX_C_BAD, GFX_C_ACCENT_FG);
+    bgfg(&SB.bad_pr, GFX_C_BAD_PR, GFX_C_ACCENT_FG);
+}
+
+/* Takes only this helper's two styles off and the other state's on: the button's other styles, the
+ * keyboard ring and whatever the app set stay. Added after the normal button's, they win at equal state;
+ * the theme's DISABLED style (a more specific state) still wins, so a disabled one is CARD_HI/MUTED. */
+void gfx_status_button_set(lv_obj_t *btn, gfx_status_btn_t state)
+{
+    if (btn == NULL) {
+        return;
+    }
+    sb_init();
+    lv_style_t *all[] = {&SB.ok, &SB.bad, &SB.ok_pr, &SB.bad_pr};
+    for (int i = 0; i < 4; i++) {
+        lv_obj_remove_style(btn, all[i], i < 2 ? 0 : LV_STATE_PRESSED);
+    }
+    bool bad = state == GFX_SBTN_BAD;
+    lv_obj_add_style(btn, bad ? &SB.bad : &SB.ok, 0);
+    lv_obj_add_style(btn, bad ? &SB.bad_pr : &SB.ok_pr, LV_STATE_PRESSED);
+}
+
+lv_obj_t *gfx_status_button(lv_obj_t *parent, const char *text, gfx_status_btn_t state, lv_event_cb_t cb, void *user)
+{
+    lv_obj_t *b = gfx_button(parent, text, GFX_BTN_NORMAL, cb, user);
+    gfx_status_button_set(b, state);
+    return b;
+}
+
+/* ---- banner */
+
+static struct {
+    bool ready;
+    lv_style_t box, info, warn, bad;
+} BN;
+
+static void bn_init(void)
+{
+    if (BN.ready) {
+        return;
+    }
+    BN.ready = true;
+    lv_style_init(&BN.box);
+    lv_style_set_bg_opa(&BN.box, LV_OPA_COVER);
+    lv_style_set_radius(&BN.box, GFX_RADIUS_CARD);
+    lv_style_set_pad_hor(&BN.box, GFX_PAD);
+    lv_style_set_pad_ver(&BN.box, 12);
+    lv_style_set_min_height(&BN.box, GFX_BTN_H);
+    lv_style_set_text_color(&BN.box, COL(GFX_C_ACCENT_FG));
+    lv_style_set_text_font(&BN.box, GFX_F_MD);
+    lv_style_set_text_align(&BN.box, LV_TEXT_ALIGN_CENTER);
+    lv_style_init(&BN.info);
+    lv_style_set_bg_color(&BN.info, COL(GFX_C_INFO));
+    lv_style_init(&BN.warn);
+    lv_style_set_bg_color(&BN.warn, COL(GFX_C_WARN));
+    lv_style_init(&BN.bad);
+    lv_style_set_bg_color(&BN.bad, COL(GFX_C_BAD));
+}
+
+void gfx_banner_set(lv_obj_t *banner, gfx_banner_kind_t kind, const char *text)
+{
+    if (banner == NULL) {
+        return;
+    }
+    bn_init();
+    lv_obj_remove_style(banner, &BN.info, 0);
+    lv_obj_remove_style(banner, &BN.warn, 0);
+    lv_obj_remove_style(banner, &BN.bad, 0);
+    lv_obj_add_style(banner, kind == GFX_BANNER_WARN ? &BN.warn : kind == GFX_BANNER_BAD ? &BN.bad : &BN.info, 0);
+    lv_obj_t *l = lv_obj_get_child(banner, 0);
+    if (l && lv_obj_check_type(l, &lv_label_class)) {
+        lv_label_set_text(l, text ? text : "");
+    }
+}
+
+lv_obj_t *gfx_banner(lv_obj_t *parent, const char *text, gfx_banner_kind_t kind)
+{
+    bn_init();
+    lv_obj_t *b = plain(parent);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);       /* not a control: no Tab stop, no touch target */
+    lv_obj_add_style(b, &BN.box, 0);
+    lv_obj_set_size(b, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);       /* the main axis centres the text in the minimum height */
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *l = lv_label_create(b);                   /* colour, font and alignment come from the box's style */
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(l, lv_pct(100));
+    gfx_banner_set(b, kind, text);
+    return b;
+}
+
+/* ---- toast */
+
+static lv_obj_t *s_toast;
+
+static void toast_gone_cb(lv_event_t *e)
+{
+    if (s_toast == lv_event_get_target_obj(e)) {
+        s_toast = NULL;
+    }
+}
+
+lv_obj_t *gfx_toast(const char *text, uint32_t ms)
+{
+    lv_display_t *d = lv_display_get_default();
+    if (d == NULL) {
+        return NULL;
+    }
+    if (s_toast) {
+        lv_obj_delete(s_toast);                         /* one at a time; its DELETE event clears s_toast */
+    }
+    /* The system layer, above the top layer: kbd.c takes the last visible child of the top layer for
+     * the front-most dialog, and a toast there would take the keyboard from the screen. */
+    lv_obj_t *t = plain(lv_layer_sys());
+    s_toast = t;
+    lv_obj_remove_flag(t, LV_OBJ_FLAG_CLICKABLE);       /* a touch goes through to the screen */
+    lv_obj_add_event_cb(t, toast_gone_cb, LV_EVENT_DELETE, NULL);
+    lv_obj_set_size(t, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(t, COL(GFX_C_CARD_HI), 0);
+    lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(t, COL(GFX_C_EDGE), 0);
+    lv_obj_set_style_border_width(t, 1, 0);
+    lv_obj_set_style_radius(t, GFX_RADIUS, 0);
+    lv_obj_set_style_pad_hor(t, GFX_PAD, 0);
+    lv_obj_set_style_pad_ver(t, 12, 0);
+    lv_obj_t *l = gfx_label(t, text, GFX_F_MD, GFX_C_TEXT);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_max_width(l, lv_display_get_horizontal_resolution(d) * 8 / 10 - 2 * GFX_PAD, 0);
+    lv_obj_align(t, LV_ALIGN_BOTTOM_MID, 0, -GFX_MARGIN);
+    lv_obj_delete_delayed(t, ms ? ms : 2000);
+    return t;
+}
+
+/* ---- list */
+
+#define LIST_RING_ROOM 6        /* the focus ring is drawn 2 to 5 px outside a control (kbd.c) */
+
+lv_obj_t *gfx_list(lv_obj_t *parent)
+{
+    init_styles();
+    lv_obj_t *l = plain(parent);
+    add_scroll(l);                                      /* plain() took the theme's scrollbar style off */
+    lv_obj_add_flag(l, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(l, LV_DIR_VER);
+    lv_obj_set_width(l, lv_pct(100));
+    lv_obj_set_flex_grow(l, 1);
+    lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(l, 8, 0);
+    lv_obj_set_style_pad_all(l, LIST_RING_ROOM, 0);
+    /* Sideways the list is wider than the space by the ring's room, so the rows end on its edges. Not up and
+     * down: LVGL's flex gives a grow item its share of the free height without its margins, so a negative
+     * vertical margin would make the list 12 px short and put whatever follows it 12 px too high. */
+    lv_obj_set_style_margin_hor(l, -LIST_RING_ROOM, 0);
+    return l;
+}
+
+/* ---- toolbar divider, dialog spacer */
+
+lv_obj_t *gfx_divider(lv_obj_t *parent)
+{
+    lv_obj_t *box = plain(parent);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE);     /* not a Tab stop, not a touch target */
+    lv_obj_set_size(box, 2 + 2 * 8, GFX_CHIP_H);        /* the bar and 8 px clear on each side */
+    lv_obj_t *bar = plain(box);
+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(bar, 2, 32);
+    lv_obj_center(bar);
+    lv_obj_set_style_radius(bar, 1, 0);
+    lv_obj_set_style_bg_color(bar, COL(GFX_C_EDGE), 0); /* LINE is lost on the screen background */
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, 0);
+    return box;
+}
+
+lv_obj_t *gfx_dialog_spacer(lv_obj_t *row)
+{
+    lv_obj_t *s = plain(row);
+    lv_obj_remove_flag(s, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(s, 0, 0);
+    lv_obj_set_flex_grow(s, 1);
+    return s;
 }

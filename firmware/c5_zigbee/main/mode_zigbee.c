@@ -74,14 +74,26 @@ static esp_err_t s_init_err;
 static uint32_t s_net_mask;                 /* the channels a NET request named */
 static int8_t s_tx_req;                     /* power a NET request asked for; 0: the stack's default */
 
-/* Scan: the callbacks run on the stack's task and fill these; the end of the scan sends the event. */
+/* Scan: the callbacks run on the stack's task and fill these; the end of the scan sends the event.
+ *
+ * Who touches what. h_scan runs on the link task, without the transmit lock (handlers never hold it), and sets up a
+ * scan with the stack lock held (zb_lock). The stack runs the scan callbacks on its own task from its main loop;
+ * this code assumes that loop holds the same lock while it runs a step (the reason the lock exists: other tasks call
+ * the stack under it), so a callback never runs during h_scan's set-up. s_scan_gen is
+ * counted up at each scan start (under the lock) and by the 30 s forget path, and each scan passes its number to the
+ * stack as the callbacks' user_ctx: a callback whose number is not s_scan_gen belongs to a scan that was forgotten
+ * and returns at once, so it cannot add records to, or end, the scan that runs now. s_scan_busy is cleared only after
+ * the end event has been handed to svc_event, so a new scan (and its OK reply) cannot overtake the old end event. */
 static volatile bool s_scan_busy;
+static volatile uint32_t s_scan_gen;
 static uint8_t s_scan_kind;
 static uint8_t s_scan_n;
 static bool s_scan_cut;
+static uint16_t s_scan_token;               /* the request's, echoed in the end event (0: it had none) */
+static uint32_t s_scan_mask;
 static int64_t s_scan_t0_us;
 static uint8_t s_scan_rec[SRP_ZB_BEACON_MAX * SRP_ZB_BEACON_LEN];
-static uint8_t s_scan_ev[SRP_ZB_SCAN_EV_HDR_LEN + SRP_ZB_BEACON_MAX * SRP_ZB_BEACON_LEN];
+static uint8_t s_scan_ev[SRP_ZB_SCAN_EV_HDR_LEN + SRP_ZB_BEACON_MAX * SRP_ZB_BEACON_LEN + SRP_ZB_SCAN_EV_TAIL_LEN];
 
 /* The table pages: link task only. */
 static srp_zb_nbr_t s_nbr_page[SRP_ZB_LIST_MAX];
@@ -1003,21 +1015,30 @@ static int h_stats(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, s
 
 /* --- scans --- */
 
-static void scan_done(uint8_t status)
+/* The callbacks' user_ctx carries the scan's number; a callback of a forgotten scan is dropped (see s_scan_gen). */
+static bool scan_current(void *ctx)
+{
+    return (uint32_t)(uintptr_t)ctx == s_scan_gen;
+}
+
+static void scan_done(uint8_t status, void *ctx)
 {
     uint8_t kind = s_scan_kind, n = s_scan_n;
     size_t len = srp_zb_scan_ev_put(s_scan_ev, sizeof(s_scan_ev), kind, status == SRP_ZB_SCAN_DONE && s_scan_cut ? SRP_ZB_SCAN_TRUNCATED : status, n, s_scan_rec);
-    s_scan_busy = false;        /* before the event, so the Tab5 can ask for the next scan from it */
+    len = srp_zb_scan_ev_tail_put(s_scan_ev, sizeof(s_scan_ev), len, s_scan_token, s_scan_mask, (uint16_t)(uintptr_t)ctx);
     if (s_svc && len) {
         svc_event(s_svc, SRP_T_ZB_SCAN, s_scan_ev, len);
     }
+    s_scan_busy = false;        /* after the event: a scan accepted now sends its OK after this end event */
 }
 
 static void beacon_cb(ezb_nwk_active_scan_result_t *r, void *ctx)
 {
-    (void)ctx;
+    if (!scan_current(ctx)) {
+        return;
+    }
     if (!r) {
-        scan_done(SRP_ZB_SCAN_DONE);
+        scan_done(SRP_ZB_SCAN_DONE, ctx);
         return;
     }
     if (s_scan_n >= SRP_ZB_BEACON_MAX) {
@@ -1037,9 +1058,11 @@ static void beacon_cb(ezb_nwk_active_scan_result_t *r, void *ctx)
 
 static void energy_cb(ezb_nwk_ed_scan_result_t *r, void *ctx)
 {
-    (void)ctx;
+    if (!scan_current(ctx)) {
+        return;
+    }
     if (!r) {
-        scan_done(SRP_ZB_SCAN_DONE);
+        scan_done(SRP_ZB_SCAN_DONE, ctx);
         return;
     }
     if (s_scan_n < ENERGY_MAX &&
@@ -1062,6 +1085,7 @@ static int h_scan(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, si
     }
     if (s_scan_busy && (esp_timer_get_time() - s_scan_t0_us) / 1000 > SCAN_STUCK_MS) {
         ESP_LOGW(TAG, "the previous scan never reported its end; forgetting it");
+        s_scan_gen++;           /* its callbacks, if they still come, are dropped */
         s_scan_busy = false;
     }
     if (s_scan_busy || (s_state != SRP_ZB_ST_IDLE && s_state != SRP_ZB_ST_JOINED && s_state != SRP_ZB_ST_FORMED)) {
@@ -1071,13 +1095,17 @@ static int h_scan(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, si
     if (!zb_lock()) {
         return busy(s, "the stack is busy");
     }
+    uint32_t gen = ++s_scan_gen;    /* with the stack lock held: no callback runs while the state is reset */
     s_scan_kind = q.kind;
     s_scan_n = 0;
     s_scan_cut = false;
+    s_scan_token = q.token;
+    s_scan_mask = q.channel_mask;
     ezb_nwk_scan_req_t sr = {
         .scan_type = q.kind == SRP_ZB_SCAN_ENERGY ? EZB_NWK_SCAN_TYPE_ED : EZB_NWK_SCAN_TYPE_ACTIVE,
         .scan_duration = srp_zb_scan_exp(q.dwell_ms),
         .scan_channels = q.channel_mask,
+        .user_ctx = (void *)(uintptr_t)gen,
     };
     if (q.kind == SRP_ZB_SCAN_ENERGY) {
         sr.ed_scan_cb = energy_cb;
