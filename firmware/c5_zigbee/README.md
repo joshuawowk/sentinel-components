@@ -7,18 +7,35 @@ nothing else. It is the C5 side of the Zigbee mesh doctor (ClickUp CLKUP-3780). 
 the Tab5's calls are `sapp_radio/radio_zigbee.c`. A separate image, because the stack cannot be unloaded
 (leaving the mode restarts the C5) and its static RAM would cost every other mode heap.
 
-State on 2026-12-08, version 0.1.0: read and write side. Answered: NET (form as the coordinator, join as a router),
+State on 2026-12-08, version 0.1.0: read and write side, with the review fixes of PR #97. Answered: NET (form as the coordinator, join as a router),
 STATE, PERMIT, LEAVE (this C5 only), NBR, ROUTE, MGMT_LQI, LINK, DEVICES, DISCOVER (active endpoints, simple
 descriptors), ZCL_READ, SCAN and STATS (and the RESULT, PERMIT and request-answer events). ZCL_WRITE and OTA, and
-DISCOVER of a cluster's attributes, answer `SRP_ERR_UNSUPPORTED`; removing another device (LEAVE with a target) answers
-`SRP_ERR_DENIED`. Built with ESP-IDF 6.1 (the spike showed the prebuilt libraries link there; the router repo's "do not
+DISCOVER of a cluster's attributes, answer `SRP_ERR_UNSUPPORTED`; removing another device (LEAVE with any target but
+this C5's `0xFFFE`) answers `SRP_ERR_DENIED`. Built with ESP-IDF 6.1 (the spike showed the prebuilt libraries link there; the router repo's "do not
 build with 6.1" note is about 5.5.4 builds). Whether the stack runs well on 6.1 is checked on a device, not by CI: see the
 pull request for what was run.
 
-Forming: the C5 sets itself up as the coordinator, makes a random PAN ID and extended PAN ID, makes a 16-byte network key
-from the hardware random generator, hands it to the stack and wipes its copy. No message, log line or call returns the
-key. The channel is the quietest of the request's mask (a mask of one channel is that channel; mask 0 means 15, 20 and 25).
-Joining takes only a network that permits joining (steering); there is no install-code path yet.
+No silent resume: every start of the mode erases the stack's storage (`zb_storage`, sector by sector, only the sectors
+that hold anything) before the stack starts, so the C5 is on no network until a `NET` request in that session. `NET`'s
+factory-new flag forgets a held network (a local reset; a restart of the C5 when the stack cannot reset in place, as
+after a failed start), and works from the error state, as `LEAVE` does. The keep flag is reserved and answers
+`SRP_ERR_UNSUPPORTED`: with the storage erased at every start there is nothing stored to resume. `zb_fct` (the stack's
+factory data) is not touched.
+
+Forming: the C5 sets itself up as the coordinator, makes a random PAN ID and extended PAN ID (or uses the extended PAN
+ID the request names), makes a 16-byte network key from the hardware random generator, hands it to the stack and wipes
+its copy. The channel is the quietest of the request's mask (a mask of one channel is that channel; mask 0 means 15, 20
+and 25). Joining takes only a network that permits joining (steering), with the extended PAN ID the request names if it
+names one; there is no install-code path yet. `PERMIT` answers only on a network this C5 formed (`SRP_ERR_DENIED`
+otherwise). `NET` STOP cancels a join or form in progress, and one that finishes anyway is undone.
+
+The network key:
+- No SRP message, log line or call returns it.
+- The stack keeps a copy in the C5's flash, in `zb_storage`, which is plain NVS, not encrypted, until the next mode
+  start or a leave erases it.
+- With install codes off (as here), the trust centre sends the key to each joining device encrypted with the
+  well-known default trust centre link key. Anyone listening on the channel while a permit-join window is open can
+  read it.
 
 | File | What |
 |---|---|
@@ -45,7 +62,8 @@ idf.py -B build-uart size        # static RAM; the free heap at run time is ZB_S
 Bench from a PC (USB build): `tools/srp.py --port PORT mode zigbee`, then `zb state`, `zb stats`, `zb scan`, and on a
 private network of your own `zb form CHANNEL`, `zb permit 60`, `zb devices`, `zb leave` (the full list is in the
 `srp.py` header). Always name the channel; never run `zb join` or `zb form` near a network you do not own on that channel.
+`zb join CHANNELS SECONDS EXTPAN` limits a join to one extended PAN ID; `zb stop factory` forgets a held network.
 
-Not run on a device as of this version: `ZB_NET` op 1 (join), `MGMT_LQI`, `DISCOVER` and `ZCL_READ` against another
-device (they need a second Zigbee device; a request to the C5's own short address answered `MGMT_LQI`, `DISCOVER` but
-`ZCL_READ` was refused by the stack), a restart with a stored coordinator network, a device joining the C5's network.
+Not run on a device as of this version (they need a second Zigbee device): a join that finds a network, `MGMT_LQI`,
+`DISCOVER` and `ZCL_READ` against another device, `PERMIT` via `ezb_bdb_open_network` with a device joining, a ZCL
+read answer with a malformed string length, a leave-with-rejoin. The pull request lists what was run.

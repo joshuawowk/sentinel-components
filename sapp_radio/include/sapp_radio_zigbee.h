@@ -13,8 +13,12 @@
  *
  * Write side: radio_zb_net() with op FORM or JOIN takes the C5 into a network; radio_zb_permit(), radio_zb_leave(),
  * radio_zb_mgmt_lqi(), radio_zb_discover() and radio_zb_zcl_read() return at once and the answer comes to the callback
- * set with radio_zb_on_*() (or, for a failure, to radio_zb_on_result()), matched by the token. One of these waits on
- * air at a time (SRP_ERR_BUSY).
+ * set with radio_zb_on_*() (or, for a failure, to radio_zb_on_result()), matched by the token, which must not be 0 (0
+ * marks results nobody asked for; a call with token 0 answers SRP_ERR_BAD_PAYLOAD without sending). One of these waits
+ * on air at a time (SRP_ERR_BUSY). Asked while the C5 is on no network they answer SRP_ERR_NO_NETWORK; PERMIT answers
+ * SRP_ERR_DENIED unless the C5 formed the network it is on.
+ *
+ * The network key is never returned by any of these calls; see "The network key" in srp_msg.h for where it does go.
  *
  * Every call returns SRP_OK (0), an srp_err_t from the C5 (positive: SRP_ERR_MODE when the mode is not
  * running, SRP_ERR_BUSY while another scan or a table read holds the stack, SRP_ERR_UNSUPPORTED for
@@ -38,9 +42,13 @@
 extern "C" {
 #endif
 
-/* op: SRP_ZB_NET_*. channel_mask 0: all channels for a join, SRP_ZB_FORM_DEFAULT_MASK for a form. The C5 sends nothing
- * until this is called with op JOIN or FORM. A join takes only a network that permits joining. */
-int radio_zb_net(uint8_t op, uint32_t channel_mask, uint8_t flags, int8_t tx_dbm);
+/* op: SRP_ZB_NET_*. channel_mask 0: all channels for a join, SRP_ZB_FORM_DEFAULT_MASK for a form. ext_pan: 8 bytes (the
+ * u64 little-endian), NULL or all zero for any; a join takes only that network, a form forms with it. Every mode start
+ * erases the network the stack stored, so the C5 is on no network, and sends nothing, until this is called with op
+ * JOIN or FORM; op STOP cancels a join or form in progress. flags: SRP_ZB_NET_F_FACTORY_NEW forgets a network the
+ * stack holds (with op STOP when it holds one); SRP_ZB_NET_F_KEEP is reserved (SRP_ERR_UNSUPPORTED). A join takes
+ * only a network that permits joining. Details: srp_zigbee.h. */
+int radio_zb_net(uint8_t op, uint32_t channel_mask, uint8_t flags, int8_t tx_dbm, const uint8_t *ext_pan);
 int radio_zb_state(srp_zb_state_t *out);
 /* A page of the neighbour or route table: first entry, at most max records into rec (0..SRP_ZB_LIST_MAX).
  * *total is the table's size, *n the records returned. */
@@ -56,7 +64,8 @@ int radio_zb_stats(srp_zb_stats_t *out);
  * SRP_ZB_TARGET_SELF) or via another device (a short address, or SRP_ZB_TARGET_ROUTERS). Another target answers by
  * the result callback with the token. */
 int radio_zb_permit(uint8_t seconds, uint16_t target, uint16_t token);
-/* This C5 leaves its network and forgets it. The end comes as a result callback (token) and a state callback. */
+/* This C5 leaves its network and forgets it (target SRP_ZB_TARGET_SELF; it works from the error state too). The end
+ * comes as a result callback (token) and a state callback. */
 int radio_zb_leave(uint16_t token);
 /* One page of a remote device's neighbour table (Mgmt_Lqi_req): the answer comes to the lqi callback. */
 int radio_zb_mgmt_lqi(uint16_t target, uint8_t start, uint16_t token);

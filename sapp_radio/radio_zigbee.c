@@ -21,11 +21,14 @@ static void *s_disc_ctx;
 static radio_zb_read_cb_t s_read_cb;
 static void *s_read_ctx;
 
-int radio_zb_net(uint8_t op, uint32_t channel_mask, uint8_t flags, int8_t tx_dbm)
+int radio_zb_net(uint8_t op, uint32_t channel_mask, uint8_t flags, int8_t tx_dbm, const uint8_t *ext_pan)
 {
     uint8_t req[SRP_ZB_NET_LEN];
     size_t n = 0;
     srp_zb_net_t m = {.op = op, .channel_mask = channel_mask, .flags = flags, .tx_dbm = tx_dbm};
+    if (ext_pan) {
+        memcpy(m.ext_pan, ext_pan, SRP_ZB_ADDR_LEN);
+    }
     if (srp_zb_net_put(req, sizeof(req), &m) == 0 || !srp_zb_net_get(req, sizeof(req), &m)) {
         return SRP_ERR_BAD_PAYLOAD;
     }
@@ -130,7 +133,7 @@ int radio_zb_leave(uint16_t token)
     uint8_t req[SRP_ZB_LEAVE_LEN];
     size_t n = 0;
     srp_zb_leave_t m = {.target = SRP_ZB_TARGET_SELF, .flags = 0, .token = token};
-    if (srp_zb_leave_put(req, sizeof(req), &m) == 0) {
+    if (srp_zb_leave_put(req, sizeof(req), &m) == 0 || !srp_zb_leave_get(req, sizeof(req), &m)) {
         return SRP_ERR_BAD_PAYLOAD;
     }
     return radio_call(SRP_T_ZB_LEAVE, req, sizeof(req), NULL, 0, &n, CALL_TIMEOUT_MS);
@@ -150,7 +153,7 @@ int radio_zb_mgmt_lqi(uint16_t target, uint8_t start, uint16_t token)
 int radio_zb_devices(uint16_t first, srp_zb_dev_t *rec, uint8_t max, uint16_t *total, uint8_t *n)
 {
     uint8_t req[SRP_ZB_PAGE_LEN];
-    uint8_t rsp[SRP_ZB_LIST_HDR_LEN + SRP_ZB_LIST_MAX * SRP_ZB_DEV_LEN];
+    uint8_t rsp[SRP_MAX_PAYLOAD];     /* a later image's records may be longer (rec_len) */
     size_t len = 0;
     srp_zb_page_t p = {.first = first, .max = max};
     if (!rec || !total || !n || max > SRP_ZB_LIST_MAX || srp_zb_page_put(req, sizeof(req), &p) == 0) {
