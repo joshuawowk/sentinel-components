@@ -131,5 +131,8 @@ Still open, in order:
 2. A second device joining a network the Tab5 formed.
 3. The native UART route on GPIO 37/38.
 
+Known issue (2026-12-08): `sth_stop` can panic in the lwIP `tcpip` task when lwIP sends after ESP-IDF's netif glue
+has deleted its packet queue (see the v0.27.0 release notes). A fix is planned for v0.27.1.
+
 Also open: unplugging the C5 while Thread runs (OpenThread's RCP restoration, then its own stop), and the
 heap use at run time.
