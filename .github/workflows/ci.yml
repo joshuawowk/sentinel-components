@@ -213,8 +213,9 @@ jobs:
           . "$IDF_PATH/export.sh"
           part=$((0x180000))
           for d in build-uart build-usb; do
+            cfg=$([ "$d" = build-uart ] && echo sdkconfig || echo "$d/sdkconfig")   # the UART build keeps the default sdkconfig
             for opt in C5R_MODE_ZIGBEE ZB_ENABLED ZB_ZCZR ZB_RADIO_NATIVE; do
-              grep -qx "CONFIG_$opt=y" "$d/sdkconfig" || { echo "$d: CONFIG_$opt is not set"; exit 1; }
+              grep -qx "CONFIG_$opt=y" "$cfg" || { echo "$d: CONFIG_$opt is not set"; exit 1; }
             done
             bin=$d/sentinel-c5-zigbee.bin
             n=$(stat -c %s "$bin")
@@ -226,7 +227,7 @@ jobs:
             idf.py -B "$d" size | tee "$d/size.txt" | grep -E "Total|DRAM|IRAM|Flash Code|Flash Data" | tee -a "$GITHUB_STEP_SUMMARY" || true
           done
           grep -qx 'CONFIG_C5R_LINK_USJ=y' build-usb/sdkconfig
-          grep -qx 'CONFIG_C5R_LINK_UART=y' build-uart/sdkconfig
+          grep -qx 'CONFIG_C5R_LINK_UART=y' sdkconfig
           grep -q 'espressif/esp-zigbee-lib' dependencies.lock
           grep -A1 'espressif/esp-zigbee-lib:' dependencies.lock | grep -q '2.1.0' || grep -q 'version: 2.1.0' dependencies.lock
       - name: Merge both images, named as in a release, and check their layout (what c5fw reads)
