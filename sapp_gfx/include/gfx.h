@@ -181,11 +181,18 @@ void gfx_register_cmds(void);
  *     keyboard's first key, since they are hidden while it is attached): LV_EVENT_CANCEL to that
  *     keyboard alone, as its close key, and it is hidden if the app's handler left it showing.
  *     The dialog stays;
- *   - no on-screen keyboard shows (hidden, or none): the marked control gets LV_EVENT_CLICKED,
- *     which closes the dialog (or leaves the page). A keyboard bound to the focused field gets no
+ *   - no on-screen keyboard shows (hidden, or none), in a dialog: the marked control gets
+ *     LV_EVENT_CLICKED, which closes the dialog. A keyboard bound to the focused field gets no
  *     CANCEL, and the field gets none;
- *   - nothing marked, with a text field focused: LV_EVENT_CANCEL to the keyboard bound to it,
- *     hidden as it is; with no keyboard bound, to the field.
+ *   - no on-screen keyboard shows, a text field on a page (no dialog in front): LV_EVENT_CANCEL to
+ *     the keyboard bound to it, hidden as it is, or with none bound to the field. Then, if the
+ *     field still has the focus, the focus moves to the marked control without pressing it; the
+ *     next Esc presses it. A CANCEL handler that moves the focus itself (to a rail, say) keeps its
+ *     choice. One Esc while typing in a page field never leaves the app;
+ *   - any other control focused on a page, no on-screen keyboard showing: the marked control gets
+ *     LV_EVENT_CLICKED (Exit, Back);
+ *   - nothing marked, with a text field in a dialog focused: LV_EVENT_CANCEL to the keyboard bound
+ *     to it, hidden as it is; with no keyboard bound, to the field.
  * Since v0.28.0. Before, a field with a bound keyboard, shown or hidden, sent CANCEL to the
  * keyboard and then to the field, and nothing was pressed: an app could get two CANCELs for one
  * Esc. Handlers that tell the two apart (a time filter) keep working: they now get one.

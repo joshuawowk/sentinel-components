@@ -456,6 +456,61 @@ static void test_esc_contract(void)
     lv_obj_delete(shade);
 }
 
+/* A text field on a page, no dialog in front, the keyboard attached: Esc never presses Exit at once. CANCEL
+ * goes to the field (or its bound, hidden keyboard), then the focus moves to Exit unpressed; the next Esc
+ * presses it. A CANCEL handler that moves the focus (Field Reference, to its rail) keeps its choice. */
+static lv_obj_t *s_rail;
+static void to_rail(lv_event_t *e)
+{
+    (void)e;
+    gfx_kbd_focus(s_rail);
+}
+
+static void test_esc_page_field(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *exit = button(scr, 20, 16);
+    gfx_kbd_mark_escape(exit);
+    s_rail = button(scr, 20, 200);
+    lv_obj_t *f = field(scr, 400, 200);
+    int exits = 0, f_cancel = 0, kb_cancel = 0;
+    lv_obj_add_event_cb(exit, count, LV_EVENT_CLICKED, &exits);
+    lv_obj_add_event_cb(f, count, LV_EVENT_CANCEL, &f_cancel);
+    attach();
+
+    /* no handler: CANCEL to the field, the focus on Exit, nothing pressed; the next Esc presses Exit */
+    gfx_kbd_focus(f);
+    key(K_ESC);
+    CHECK(f_cancel == 1 && exits == 0);
+    CHECK(focused() == exit);
+    key(K_ESC);
+    CHECK(exits == 1 && f_cancel == 1);
+
+    /* a handler that moves the focus to the rail: kept, nothing pressed */
+    lv_obj_add_event_cb(f, to_rail, LV_EVENT_CANCEL, NULL);
+    gfx_kbd_focus(f);
+    key(K_ESC);
+    CHECK(f_cancel == 2 && exits == 1);
+    CHECK(focused() == s_rail);
+    lv_obj_remove_event_cb(f, to_rail);
+
+    /* a bound keyboard, hidden by the tick: it alone gets CANCEL, then the focus goes to Exit */
+    lv_obj_t *kb = lv_keyboard_create(scr);
+    lv_keyboard_set_textarea(kb, f);
+    lv_obj_add_event_cb(kb, count, LV_EVENT_CANCEL, &kb_cancel);
+    tick(NULL);
+    CHECK(lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN));
+    gfx_kbd_focus(f);
+    key(K_ESC);
+    CHECK(kb_cancel == 1 && f_cancel == 2 && exits == 1);
+    CHECK(focused() == exit);
+
+    /* a button on the page: unchanged, Esc presses Exit */
+    gfx_kbd_focus(s_rail);
+    key(K_ESC);
+    CHECK(exits == 2);
+}
+
 /* Timelapse's shape: the keyboard's CANCEL hides it when it shows, else closes; Cancel closes; an 80 ms
  * filter between the keyboard's CANCEL and the field's (left out here: it can only help). One close per
  * Esc, and none while the keyboard shows. */
@@ -756,7 +811,7 @@ int main(void)
 
     void (*cases[])(void) = {test_close_returns_to_page_focus, test_close_to_opener, test_opener_before_delete,
                              test_stale_app_focus_does_not_win, test_tap_moves_focus, test_tap_leaves_osk,
-                             test_tap_then_other_dialog, test_esc_contract, test_esc_timelapse_shape,
+                             test_tap_then_other_dialog, test_esc_contract, test_esc_page_field, test_esc_timelapse_shape,
                              test_one_ring_after_esc,
 #ifndef KBD_TEST_OLD_THEME
                              test_form_dialog,
