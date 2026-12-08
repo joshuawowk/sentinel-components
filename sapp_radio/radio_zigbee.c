@@ -202,6 +202,17 @@ void radio_zb_on_state(radio_zb_state_cb_t cb, void *ctx)
     s_state_cb = cb;
 }
 
+int radio_zb_scan_tok(uint8_t kind, uint32_t channel_mask, uint16_t dwell_ms, uint16_t token)
+{
+    uint8_t req[SRP_ZB_SCAN_REQ_TOK_LEN];
+    size_t n = 0, len;
+    srp_zb_scan_req_t m = {.kind = kind, .channel_mask = channel_mask, .dwell_ms = dwell_ms, .token = token};
+    if (token == 0 || (len = srp_zb_scan_req_put(req, sizeof(req), &m)) == 0 || !srp_zb_scan_req_get(req, len, &m)) {
+        return SRP_ERR_BAD_PAYLOAD;
+    }
+    return radio_call(SRP_T_ZB_SCAN, req, len, NULL, 0, &n, CALL_TIMEOUT_MS);
+}
+
 void radio_zb_on_scan(radio_zb_scan_cb_t cb, void *ctx)
 {
     s_scan_ctx = ctx;

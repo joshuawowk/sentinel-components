@@ -268,10 +268,17 @@ size_t srp_zb_scan_req_put(uint8_t *out, size_t cap, const srp_zb_scan_req_t *r)
     if (cap < SRP_ZB_SCAN_REQ_LEN) {
         return 0;
     }
+    if (r->token && cap < SRP_ZB_SCAN_REQ_TOK_LEN) {
+        return 0;
+    }
     out[0] = r->kind;
     srp_put32(out + 1, r->channel_mask);
     srp_put16(out + 5, r->dwell_ms);
-    return SRP_ZB_SCAN_REQ_LEN;
+    if (!r->token) {
+        return SRP_ZB_SCAN_REQ_LEN;     /* the layout before the token, byte for byte */
+    }
+    srp_put16(out + 7, r->token);
+    return SRP_ZB_SCAN_REQ_TOK_LEN;
 }
 
 bool srp_zb_scan_req_get(const uint8_t *in, size_t len, srp_zb_scan_req_t *r)
@@ -287,6 +294,7 @@ bool srp_zb_scan_req_get(const uint8_t *in, size_t len, srp_zb_scan_req_t *r)
     r->kind = in[0];
     r->channel_mask = mask;
     r->dwell_ms = dwell;
+    r->token = len >= SRP_ZB_SCAN_REQ_TOK_LEN ? srp_get16(in + 7) : 0;
     return true;
 }
 
@@ -323,7 +331,31 @@ bool srp_zb_scan_ev_get(const uint8_t *in, size_t len, srp_zb_scan_ev_t *e)
     e->status = in[1];
     e->count = in[2];
     e->rec = in + SRP_ZB_SCAN_EV_HDR_LEN;
+    size_t end = SRP_ZB_SCAN_EV_HDR_LEN + in[2] * rl;
+    e->echo = len >= end + SRP_ZB_SCAN_EV_TAIL_LEN;
+    e->token = e->echo ? srp_get16(in + end) : 0;
+    e->channel_mask = e->echo ? srp_get32(in + end + 2) : 0;
+    e->gen = e->echo ? srp_get16(in + end + 6) : 0;
     return true;
+}
+
+size_t srp_zb_scan_ev_tail_put(uint8_t *out, size_t cap, size_t len, uint16_t token, uint32_t channel_mask, uint16_t gen)
+{
+    if (len == 0 || len > cap || cap - len < SRP_ZB_SCAN_EV_TAIL_LEN) {
+        return 0;
+    }
+    srp_put16(out + len, token);
+    srp_put32(out + len + 2, channel_mask);
+    srp_put16(out + len + 6, gen);
+    return len + SRP_ZB_SCAN_EV_TAIL_LEN;
+}
+
+srp_zb_scan_match_t srp_zb_scan_ev_match(const srp_zb_scan_ev_t *e, uint16_t token, uint32_t channel_mask)
+{
+    if (!e->echo) {
+        return SRP_ZB_SCAN_UNKNOWN;
+    }
+    return e->token == token && e->channel_mask == channel_mask ? SRP_ZB_SCAN_MINE : SRP_ZB_SCAN_OTHER;
 }
 
 size_t srp_zb_energy_put(uint8_t *out, size_t cap, uint8_t channel, int8_t dbm)
