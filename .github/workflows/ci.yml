@@ -123,6 +123,27 @@ jobs:
           path: test_apps/build_all
           command: idf.py -B build-idf61 build
 
+  c5-thread-rcp:
+    name: C5 Thread RCP (ESP-IDF v6.1, esp32c5)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image checker self-test
+        run: python3 tools/c5img_check.py selftest
+      - name: Build both variants, check their options, app size and image layout, and name them as in a release
+        shell: bash
+        working-directory: firmware/c5_thread_rcp
+        run: |
+          . "$IDF_PATH/export.sh"
+          bash build.sh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c5-thread-rcp
+          path: firmware/c5_thread_rcp/out/
+          retention-days: 14
+          if-no-files-found: error
+
   c5-radio:
     name: C5 radio service (ESP-IDF v6.1, esp32c5)
     runs-on: ubuntu-latest

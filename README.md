@@ -33,6 +33,8 @@ its `EXTRA_COMPONENT_DIRS` at it.
 
 `firmware/c5_radio/` is not a component: it is the C5 radio service itself, an ESP-IDF project
 for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
+`firmware/c5_thread_rcp/` is the other C5 image: Espressif's stock OpenThread radio co-processor
+([README](firmware/c5_thread_rcp/README.md)).
 
 ## Rules for apps
 
