@@ -20,6 +20,7 @@
 #include "lwip/sockets.h"
 #include "gfx.h"
 #include "gfx_theme.h"
+#include "body_read.h"
 #include "json_flat.h"
 #include "remote_feed.h"
 #include "sapp.h"
@@ -179,8 +180,27 @@ static esp_err_t send_err_wait(httpd_req_t *req, const char *status, const char 
     return send_json(req, status, j);
 }
 
+typedef struct {
+    httpd_req_t *req;
+} body_ctx_t;
+
+static int body_recv(void *ctx, char *buf, size_t max)
+{
+    int n = httpd_req_recv(((body_ctx_t *)ctx)->req, buf, max);
+    return n == HTTPD_SOCK_ERR_TIMEOUT ? BR_RECV_TIMEOUT : n;
+}
+
+static int64_t body_clock(void *ctx)
+{
+    (void)ctx;
+    return esp_timer_get_time();
+}
+
+/* read_body() returns this when it has already answered 408: send nothing more. */
+#define READ_BODY_ANSWERED (-2)
+
 /* The request's JSON body (at most BODY_MAX bytes, as application/json) into buf; its length,
- * or -1. Another site's page cannot send application/json without asking first. */
+ * -1 for a bad or failed body (the caller answers), or READ_BODY_ANSWERED. Another site's page cannot send application/json without asking first. */
 static int read_body(httpd_req_t *req, char *buf, size_t cap)
 {
     size_t len = req->content_len;
@@ -189,17 +209,17 @@ static int read_body(httpd_req_t *req, char *buf, size_t cap)
         strncasecmp(type, "application/json", 16) != 0 || (type[16] && type[16] != ';' && type[16] != ' ')) {
         return -1;
     }
-    size_t got = 0;
-    while (got < len) {
-        int n = httpd_req_recv(req, buf + got, len - got);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
+    body_ctx_t c = {.req = req};
+    br_result_t r = br_read(body_recv, body_clock, &c, buf, len);
+    if (r != BR_OK) {
+        sn_wa_wipe(buf, cap);
+        if (r == BR_STALLED) {
+            /* The body stopped coming (BR_STALL_US): drop the request instead of holding the
+             * server's one task. The reply is sent, so callers must not send another. */
+            httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, "The request body did not arrive.");
+            return READ_BODY_ANSWERED;
         }
-        if (n <= 0) {
-            sn_wa_wipe(buf, cap);
-            return -1;
-        }
-        got += (size_t)n;
+        return -1;
     }
     buf[len] = 0;
     return (int)len;
@@ -340,6 +360,9 @@ static esp_err_t api_login(httpd_req_t *req, const char *ip)
     }
     char body[BODY_MAX], pw[SN_PW_MAX + 2];
     int n = read_body(req, body, sizeof(body));
+    if (n == READ_BODY_ANSWERED) {
+        return ESP_FAIL;
+    }
     if (n < 0) {
         return send_err(req, "400 Bad Request", "Send the password as JSON (Content-Type: application/json).");
     }
@@ -530,6 +553,9 @@ static esp_err_t api_start(httpd_req_t *req, const auth_t *a)
 {
     char body[BODY_MAX];
     int n = read_body(req, body, sizeof(body));
+    if (n == READ_BODY_ANSWERED) {
+        return ESP_FAIL;
+    }
     start_t *s = calloc(1, sizeof(*s));
     if (!s) {
         return send_err(req, "500 Internal Server Error", "No memory.");
@@ -569,6 +595,9 @@ static esp_err_t api_location(httpd_req_t *req)
     }
     char body[BODY_MAX];
     int n = read_body(req, body, sizeof(body));
+    if (n == READ_BODY_ANSWERED) {
+        return ESP_FAIL;
+    }
     rf_fix_t f;
     if (n < 0 || !rf_fix_parse(body, (size_t)n, &f)) {
         return send_err(req, "400 Bad Request",
