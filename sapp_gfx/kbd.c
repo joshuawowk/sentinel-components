@@ -493,6 +493,15 @@ static void sync_group(void)
     for (int i = 0; i < n && keep && (!new_scope || keep == s_app_focus) && !s_focus_lost; i++) {
         kept |= now[i] == keep;
     }
+    /* What the app focused itself since the last sync wins over the way back, even when the
+     * group did not hold it at the time (the dialog's controls were still in it) or the focused
+     * control was deleted since (s_focus_lost). s_app_focus is cleared by every sync. */
+    for (int i = 0; i < n && s_app_focus && !kept; i++) {
+        if (now[i] == s_app_focus) {
+            keep = s_app_focus;
+            kept = true;
+        }
+    }
     for (int i = 0; i < n && back_to && !kept; i++) {
         if (now[i] == back_to) {
             keep = back_to;
