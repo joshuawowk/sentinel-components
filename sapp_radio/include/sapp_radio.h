@@ -128,7 +128,9 @@ int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t 
                uint32_t timeout_ms);
 int radio_status(srp_status_t *out);
 int radio_set_mode(uint8_t mode);
-/* Text of the C5's error reply to the last call that failed with one ("" when it had none). */
+/* Text for the last call's positive (refused) result: the C5's own error reply, or "not sent: a value
+ * is out of range" for a request the Tab5 refused before sending. "" after a call that succeeded or
+ * failed with a negative code. */
 const char *radio_err_text(void);
 
 /* The region in force on the C5 (srp_region_t), SRP_REGION_NONE before the first connect. */

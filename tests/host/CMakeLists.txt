@@ -151,7 +151,7 @@ add_test(NAME test_nrf24 COMMAND test_nrf24)
 
 # ESP-NOW mode: the shared codecs and the Tab5's typed calls (radio_espnow.c, over a fake radio_call()).
 add_executable(test_srp_espnow test_srp_espnow.c ${SRP}/srp_espnow.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_espnow.c)
-target_include_directories(test_srp_espnow PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_include_directories(test_srp_espnow PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_srp_espnow COMMAND test_srp_espnow)
 
 # FPV receive mode: the air format, FEC (checked against zfec vectors), receiver and sequencer;
@@ -160,16 +160,16 @@ add_executable(test_fpv_air test_fpv_air.c ${SRP}/fpv_air.c)
 target_include_directories(test_fpv_air PRIVATE ${SRP})
 add_test(NAME test_fpv_air COMMAND test_fpv_air)
 add_executable(test_srp_fpv test_srp_fpv.c ${SRP}/srp_fpv.c ${SRP}/fpv_air.c ${SRP}/srp_msg.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_fpv.c)
-target_include_directories(test_srp_fpv PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_include_directories(test_srp_fpv PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_srp_fpv COMMAND test_srp_fpv)
 # BLE mode: the shared codecs and helpers, and the Tab5's typed calls (radio_ble.c, over a fake radio_call()).
 add_executable(test_srp_ble test_srp_ble.c ${SRP}/srp_ble.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_ble.c)
-target_include_directories(test_srp_ble PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_include_directories(test_srp_ble PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_srp_ble COMMAND test_srp_ble)
 
 # Zigbee mode: the shared codecs and the Tab5's typed calls (radio_zigbee.c, over a fake radio_call()).
 add_executable(test_srp_zigbee test_srp_zigbee.c ${SRP}/srp_zigbee.c ${SRP}/srp_msg.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_zigbee.c)
-target_include_directories(test_srp_zigbee PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_include_directories(test_srp_zigbee PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_srp_zigbee COMMAND test_srp_zigbee)
 
 # sapp_scan: the C API over zxing-cpp, reading codes drawn from scan/scan_vectors.h (made by

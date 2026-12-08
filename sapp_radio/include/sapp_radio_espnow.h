@@ -17,7 +17,7 @@
  * is not running, SRP_ERR_DENIED for a channel the region does not allow, SRP_ERR_BUSY when too
  * many sends wait; radio_err_text() has its reason), or a failure on this side (negative,
  * SRP_E_*). An argument these calls can see is wrong is answered with SRP_ERR_BAD_PAYLOAD without
- * sending anything.
+ * sending anything (radio_err_text() then says "not sent").
  *
  * Events arrive through radio_on_event(), which an app already owns for its own purposes: call
  * radio_espnow_handle_event() from it, first. Like every event it runs on the link task with the

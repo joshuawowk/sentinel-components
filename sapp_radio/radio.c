@@ -477,6 +477,15 @@ const char *radio_err_text(void)
     return s_err;
 }
 
+int radio_refused_here(void)
+{
+    if (take_lock(pdMS_TO_TICKS(20))) {
+        strlcpy(s_err, "not sent: a value is out of range", sizeof(s_err));
+        give_lock();
+    }
+    return SRP_ERR_BAD_PAYLOAD;
+}
+
 int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t rsp_cap, size_t *rsp_len,
                uint32_t timeout_ms)
 {
@@ -492,6 +501,8 @@ int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t 
     int rc = srp_call(s_cl, type, req, req_len, rsp, rsp_cap, rsp_len, timeout_ms);
     if (rc > 0) {
         strlcpy(s_err, s_cl->err_text, sizeof(s_err));
+    } else {
+        s_err[0] = 0;
     }
     if (rc == SRP_E_TIMEOUT && ++s_fails >= FAILS_TO_DROP) {
         ESP_LOGW(TAG, "C5 stopped answering");

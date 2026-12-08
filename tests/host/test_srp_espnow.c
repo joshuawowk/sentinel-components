@@ -247,6 +247,14 @@ static struct {
     size_t rsp_len;
 } fake;
 
+/* radio_refused_here(): the real one is in radio.c; this counts the calls. */
+static int g_refused;
+int radio_refused_here(void)
+{
+    g_refused++;
+    return SRP_ERR_BAD_PAYLOAD;
+}
+
 int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t rsp_cap, size_t *rsp_len,
                uint32_t timeout_ms)
 {
@@ -304,10 +312,14 @@ static void test_calls(void)
           fake.req[3] == 9);
     CHECK(radio_espnow_config(1, 0, NULL, 0) == SRP_OK && fake.req_len == 3);
     int calls = fake.calls;
+    g_refused = 0;
     CHECK(radio_espnow_config(1, 0x02, NULL, 0) == SRP_ERR_BAD_PAYLOAD);
     CHECK(radio_espnow_config(1, 0, data, 9) == SRP_ERR_BAD_PAYLOAD);
     CHECK(radio_espnow_config(1, 1, NULL, 2) == SRP_ERR_BAD_PAYLOAD);
     CHECK(fake.calls == calls);                     /* nothing went out */
+    CHECK(g_refused == 3);                          /* each refusal went through radio_refused_here() */
+    g_refused = 0;
+    CHECK(radio_espnow_send(NULL, data, 3, NULL) == SRP_ERR_BAD_PAYLOAD && g_refused == 1 && fake.calls == calls);
     fake.rc = SRP_ERR_DENIED;
     CHECK(radio_espnow_config(13, 0, NULL, 0) == SRP_ERR_DENIED);
     fake.rc = SRP_OK;

@@ -24,7 +24,8 @@
  * the mesh or the connection a call needs is not there, SRP_ERR_BUSY when one of its kind is
  * still waiting or the mesh holds the radio; radio_err_text() has its reason), or a failure on
  * this side (negative, SRP_E_*). An argument these calls can see is wrong is answered with
- * SRP_ERR_BAD_PAYLOAD without sending anything. GATT and mesh operations answer at once; their
+ * SRP_ERR_BAD_PAYLOAD without sending anything (radio_err_text() then says "not sent").
+ * GATT and mesh operations answer at once; their
  * results come later as events.
  *
  * Events arrive through radio_on_event(), which an app already owns for its own purposes: call

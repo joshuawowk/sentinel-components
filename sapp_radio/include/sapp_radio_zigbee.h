@@ -23,7 +23,7 @@
  * Every call returns SRP_OK (0), an srp_err_t from the C5 (positive: SRP_ERR_MODE when the mode is not
  * running, SRP_ERR_BUSY while another scan or a table read holds the stack, SRP_ERR_UNSUPPORTED for
  * what the image does not do yet), or a failure on this side (negative, SRP_E_*). An argument these
- * calls can see is wrong is answered with SRP_ERR_BAD_PAYLOAD without sending anything.
+ * calls can see is wrong is answered with SRP_ERR_BAD_PAYLOAD without sending anything (radio_err_text() then says "not sent").
  *
  * Leaving the mode restarts the C5 (the stack cannot be stopped): radio_set_mode(SRP_MODE_IDLE)
  * returns, the link drops, and the C5's hello event says it is back. Events arrive through

@@ -1,6 +1,7 @@
 /* sapp_radio: typed calls for the BLE mode (sapp_radio_ble.h). */
 #include <string.h>
 #include "sapp_radio_ble.h"
+#include "radio_priv.h"
 
 #define CALL_TIMEOUT_MS 500
 #define MESH_TIMEOUT_MS 6000        /* MESH_START reads the network from NVS (twice when fresh) and
@@ -21,7 +22,7 @@ int radio_ble_scan(bool on, uint8_t flags, uint16_t duration_s, int8_t min_rssi)
     srp_ble_scan_t s = {.on = on ? 1 : 0, .flags = flags, .duration_s = duration_s, .min_rssi = min_rssi};
     size_t len = srp_ble_scan_put(req, sizeof(req), &s);
     if (len == 0) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     return call_empty(SRP_T_BLE_SCAN, req, len, CALL_TIMEOUT_MS);
 }
@@ -30,13 +31,13 @@ int radio_ble_connect(uint8_t addr_type, const uint8_t addr[SRP_BLE_ADDR_LEN], u
 {
     uint8_t req[SRP_BLE_CONNECT_LEN];
     if (!addr) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     srp_ble_connect_t c = {.addr_type = addr_type, .timeout_ms = timeout_ms, .mtu = mtu};
     memcpy(c.addr, addr, SRP_BLE_ADDR_LEN);
     size_t len = srp_ble_connect_put(req, sizeof(req), &c);
     if (len == 0) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     return call_empty(SRP_T_BLE_CONNECT, req, len, CALL_TIMEOUT_MS);
 }
@@ -62,12 +63,12 @@ int radio_ble_write(uint16_t handle, uint8_t flags, const uint8_t *data, size_t 
 {
     uint8_t req[SRP_BLE_WRITE_REQ_HDR + SRP_BLE_ATTR_MAX];
     if (!data || len < 1 || len > SRP_BLE_ATTR_MAX) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     srp_ble_value_t v = {.handle = handle, .flags = flags, .len = (uint16_t)len, .data = data};
     size_t n = srp_ble_write_put(req, sizeof(req), &v);
     if (n == 0) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     return call_empty(SRP_T_BLE_WRITE, req, n, CALL_TIMEOUT_MS);
 }
@@ -86,7 +87,7 @@ static int info_call(const uint8_t *req, size_t req_len, srp_ble_info_t *out)
 int radio_ble_info(srp_ble_info_t *out)
 {
     if (!out) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     return info_call(NULL, 0, out);
 }
@@ -94,7 +95,7 @@ int radio_ble_info(srp_ble_info_t *out)
 int radio_ble_set_tx(int8_t dbm, srp_ble_info_t *out)
 {
     if (dbm < SRP_BLE_TX_MIN_DBM || dbm > SRP_BLE_TX_MAX_DBM) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     uint8_t req[1] = {(uint8_t)dbm};
     return info_call(req, sizeof(req), out);
@@ -108,7 +109,7 @@ int radio_ble_mesh_start(uint16_t own_addr, uint8_t flags, srp_mesh_started_t *o
     srp_mesh_start_t s = {.own_addr = own_addr, .flags = flags};
     size_t len = srp_mesh_start_put(req, sizeof(req), &s);
     if (len == 0) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     int rc = radio_call(SRP_T_MESH_START, req, len, rsp, sizeof(rsp), &n, MESH_TIMEOUT_MS);
     if (rc != SRP_OK) {
@@ -127,7 +128,7 @@ int radio_ble_mesh_start(uint16_t own_addr, uint8_t flags, srp_mesh_started_t *o
 int radio_ble_mesh_stop(uint8_t flags)
 {
     if (flags & ~SRP_BLE_MESH_ERASE) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     uint8_t req[1] = {flags};
     return call_empty(SRP_T_MESH_STOP, req, sizeof(req), MESH_TIMEOUT_MS);
@@ -137,11 +138,11 @@ int radio_ble_mesh_prov(const srp_mesh_prov_t *dev)
 {
     uint8_t req[SRP_MESH_PROV_LEN];
     if (!dev) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     size_t len = srp_mesh_prov_put(req, sizeof(req), dev);
     if (len == 0) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     return call_empty(SRP_T_MESH_PROV, req, len, CALL_TIMEOUT_MS);
 }
@@ -152,7 +153,7 @@ int radio_ble_mesh_nodes(uint16_t first, srp_mesh_node_t *out, size_t max, uint1
     uint8_t rsp[SRP_MAX_PAYLOAD];
     size_t n = 0;
     if ((max && !out) || !count) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     *count = 0;
     srp_put16(req, first);
@@ -179,7 +180,7 @@ static int mesh_req(uint8_t type, uint8_t op, uint16_t dst, uint16_t app_idx, co
 {
     uint8_t req[SRP_MESH_MSG_REQ_HDR + SRP_MESH_PARAMS_MAX];
     if (plen > SRP_MESH_PARAMS_MAX || (plen && !params)) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     srp_mesh_req_t r = {.op = op, .dst = dst, .app_idx = app_idx, .plen = (uint8_t)plen};
     if (plen) {
@@ -187,7 +188,7 @@ static int mesh_req(uint8_t type, uint8_t op, uint16_t dst, uint16_t app_idx, co
     }
     size_t len = srp_mesh_req_put(req, sizeof(req), &r, with_app);
     if (len == 0) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     return call_empty(type, req, len, CALL_TIMEOUT_MS);
 }
@@ -208,7 +209,7 @@ int radio_ble_mesh_keys(srp_mesh_keys_t *out)
     uint8_t rsp[SRP_MESH_KEYS_LEN + 8];
     size_t n = 0;
     if (!out) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     int rc = radio_call(SRP_T_MESH_ADMIN, req, sizeof(req), rsp, sizeof(rsp), &n, CALL_TIMEOUT_MS);
     if (rc == SRP_OK && !srp_mesh_keys_get(rsp, n, out)) {
@@ -220,7 +221,7 @@ int radio_ble_mesh_keys(srp_mesh_keys_t *out)
 int radio_ble_mesh_node_del(uint16_t unicast)
 {
     if (unicast == 0 || unicast > 0x7FFF) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     uint8_t req[3] = {SRP_MESH_ADMIN_NODE_DEL};
     srp_put16(req + 1, unicast);
