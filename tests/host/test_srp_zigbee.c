@@ -735,6 +735,83 @@ static void test_write_calls(void)
     CHECK(radio_zb_handle_event(&f) && g_read == 0);        /* malformed: handled, callback not called */
 }
 
+/* #103: the scan request's optional token, the end event's tail (token, mask, generation) and the match helper, in
+ * both layouts. */
+static srp_zb_scan_ev_t g_tail_ev;
+static int g_tail_scans;
+static void on_scan_tail(void *ctx, const srp_zb_scan_ev_t *ev)
+{
+    (void)ctx;
+    g_tail_scans++;
+    g_tail_ev = *ev;
+}
+
+static void test_scan_echo(void)
+{
+    uint8_t b[SRP_ZB_SCAN_EV_HDR_LEN + 2 * SRP_ZB_BEACON_LEN + SRP_ZB_SCAN_EV_TAIL_LEN];
+    srp_zb_scan_req_t r = {.kind = SRP_ZB_SCAN_BEACON, .channel_mask = SRP_ZB_CH_ALL, .dwell_ms = 250, .token = 0x1234}, q;
+
+    /* the request: token 0 is the old 7 bytes, byte for byte; a token makes it 9 */
+    CHECK(srp_zb_scan_req_put(b, sizeof(b), &r) == 9 && is(b, 9, "0200f8ff07" "fa00" "3412"));
+    CHECK(srp_zb_scan_req_get(b, 9, &q) && q.token == 0x1234 && q.channel_mask == SRP_ZB_CH_ALL && q.dwell_ms == 250);
+    CHECK(srp_zb_scan_req_get(b, 7, &q) && q.token == 0);       /* what an image before the token reads */
+    CHECK(srp_zb_scan_req_get(b, 8, &q) && q.token == 0);       /* half a token: none */
+    CHECK(srp_zb_scan_req_put(b, 8, &r) == 0);                  /* no room for the token */
+    r.token = 0;
+    CHECK(srp_zb_scan_req_put(b, 7, &r) == 7 && is(b, 7, "0200f8ff07" "fa00"));
+
+    /* the old layout: no tail, and the helper cannot tell */
+    uint8_t rec[2 * SRP_ZB_BEACON_LEN];
+    srp_zb_beacon_t bc = {.channel = 15, .pan_id = 0x1234, .short_addr = 0x5678, .lqi = 90, .rssi = -50, .flags = 5};
+    CHECK(srp_zb_beacon_put(rec, 16, &bc) == 16);
+    bc.channel = 20;
+    CHECK(srp_zb_beacon_put(rec + 16, 16, &bc) == 16);
+    size_t len = srp_zb_scan_ev_put(b, sizeof(b), SRP_ZB_SCAN_BEACON, SRP_ZB_SCAN_DONE, 2, rec);
+    srp_zb_scan_ev_t ev;
+    srp_zb_beacon_t g;
+    CHECK(len == 35 && srp_zb_scan_ev_get(b, len, &ev) && !ev.echo && ev.token == 0 && ev.channel_mask == 0 && ev.gen == 0);
+    CHECK(srp_zb_scan_ev_match(&ev, 0x1234, SRP_ZB_CH_ALL) == SRP_ZB_SCAN_UNKNOWN);
+    CHECK(srp_zb_scan_ev_match(&ev, 0, SRP_ZB_CH_ALL) == SRP_ZB_SCAN_UNKNOWN);
+
+    /* the new layout: the tail after the records */
+    CHECK(srp_zb_scan_ev_tail_put(b, sizeof(b), len, 0x1234, SRP_ZB_CH_ALL, 0x0102) == 43);
+    CHECK(is(b + 35, 8, "3412" "00f8ff07" "0201"));
+    CHECK(srp_zb_scan_ev_get(b, 43, &ev) && ev.echo && ev.token == 0x1234 && ev.channel_mask == SRP_ZB_CH_ALL &&
+          ev.gen == 0x0102 && ev.kind == SRP_ZB_SCAN_BEACON && ev.status == SRP_ZB_SCAN_DONE && ev.count == 2);
+    CHECK(srp_zb_scan_beacon(&ev, 1, &g) && g.channel == 20 && g.short_addr == 0x5678);     /* records as before */
+    CHECK(srp_zb_scan_ev_match(&ev, 0x1234, SRP_ZB_CH_ALL) == SRP_ZB_SCAN_MINE);
+    CHECK(srp_zb_scan_ev_match(&ev, 0x1235, SRP_ZB_CH_ALL) == SRP_ZB_SCAN_OTHER);  /* a scan given up on */
+    CHECK(srp_zb_scan_ev_match(&ev, 0x1234, 1u << 15) == SRP_ZB_SCAN_OTHER);       /* same token, other channels */
+    CHECK(srp_zb_scan_ev_match(&ev, 0, SRP_ZB_CH_ALL) == SRP_ZB_SCAN_OTHER);
+    /* an old client's check, the record count against the length only: it reads the new layout as before */
+    CHECK(43 >= SRP_ZB_SCAN_EV_HDR_LEN + b[2] * SRP_ZB_BEACON_LEN && b[1] <= SRP_ZB_SCAN_TRUNCATED);
+    /* part of a tail is no tail */
+    CHECK(srp_zb_scan_ev_get(b, 42, &ev) && !ev.echo && ev.count == 2);
+    CHECK(srp_zb_scan_ev_tail_put(b, 42, len, 1, SRP_ZB_CH_ALL, 0) == 0);          /* no room */
+    CHECK(srp_zb_scan_ev_tail_put(b, sizeof(b), 0, 1, SRP_ZB_CH_ALL, 0) == 0);     /* no event to append to */
+
+    /* a failed scan with no token (an old client's request): the tail echoes token 0 */
+    len = srp_zb_scan_ev_put(b, sizeof(b), SRP_ZB_SCAN_ENERGY, SRP_ZB_SCAN_FAILED, 0, NULL);
+    CHECK(srp_zb_scan_ev_tail_put(b, sizeof(b), len, 0, 1u << 11, 7) == 11 && is(b, 11, "010100" "0000" "00080000" "0700"));
+    CHECK(srp_zb_scan_ev_get(b, 11, &ev) && ev.echo && ev.status == SRP_ZB_SCAN_FAILED && ev.count == 0 && ev.gen == 7);
+    CHECK(srp_zb_scan_ev_match(&ev, 0, 1u << 11) == SRP_ZB_SCAN_MINE);
+
+    /* the client: radio_zb_scan_tok sends the 9 bytes; the callback gets the tail */
+    memset(&fake, 0, sizeof(fake));
+    CHECK(radio_zb_scan_tok(SRP_ZB_SCAN_ENERGY, 1u << 11, 0, 0xBEEF) == SRP_OK && fake.type == 0x9C && fake.req_len == 9 &&
+          is(fake.req, 9, "0100080000" "0000" "efbe"));
+    CHECK(radio_zb_scan_tok(SRP_ZB_SCAN_ENERGY, 1u << 11, 0, 0) == SRP_ERR_BAD_PAYLOAD && fake.calls == 1); /* token 0 */
+    CHECK(radio_zb_scan_tok(SRP_ZB_SCAN_ENERGY, 0, 0, 1) == SRP_ERR_BAD_PAYLOAD && fake.calls == 1);       /* no channel */
+    radio_zb_on_scan(on_scan_tail, NULL);
+    srp_frame_t f = {.flags = SRP_F_EVENT, .type = SRP_T_ZB_SCAN, .payload = b, .len = 11};
+    CHECK(radio_zb_handle_event(&f) && g_tail_scans == 1 && g_tail_ev.echo && g_tail_ev.gen == 7 &&
+          srp_zb_scan_ev_match(&g_tail_ev, 0, 1u << 11) == SRP_ZB_SCAN_MINE);
+    f.len = 3;                                              /* the old layout of the same event */
+    CHECK(radio_zb_handle_event(&f) && g_tail_scans == 2 && !g_tail_ev.echo &&
+          srp_zb_scan_ev_match(&g_tail_ev, 0, 1u << 11) == SRP_ZB_SCAN_UNKNOWN);
+    radio_zb_on_scan(NULL, NULL);
+}
+
 int main(void)
 {
     test_ids();
@@ -744,6 +821,7 @@ int main(void)
     test_lists();
     test_link();
     test_scan();
+    test_scan_echo();
     test_stats_result();
     test_calls();
     test_events();
