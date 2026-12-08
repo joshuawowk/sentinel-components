@@ -125,6 +125,9 @@ In order:
 4. Active and energy scans; form; a second device joins with the dataset; the role reaches leader or router.
 5. Tables, Network Diagnostic get to another node, ping.
 6. `sth_stop` then `sth_start` again (whether ESP-IDF's `esp_openthread_stop` can be followed by a new start).
+   `sth_stop` used to panic in the lwIP `tcpip` task (`xQueueGenericSend`, NULL queue): ESP-IDF's netif glue
+   deletes its packet queue while the lwIP netif is still up. `sth_stop` now calls `esp_netif_action_stop` (lwIP netif down and removed) before
+   `esp_openthread_stop`. The fix is in, but not yet run on a device.
 7. The native UART route on GPIO 37/38.
 
 Also open: unplugging the C5 while Thread runs (OpenThread's RCP restoration, then its own stop), and the

@@ -349,6 +349,39 @@ esp_err_t sth_start(const sth_cfg_t *cfg, char *msg, size_t cap)
     return ESP_OK;
 }
 
+/* Take the lwIP netif out of service before esp_openthread_stop().
+ *
+ * The crash: esp_openthread_stop() ends OpenThread's task, whose exit path runs
+ * esp_openthread_netif_glue_deinit(). That deletes the glue's packet queue and sets it to NULL, but
+ * leaves the lwIP netif up: its stop arrives later as an OPENTHREAD_EVENT_STOP event, and the glue
+ * unregisters the handler for it straight after posting it. A send that lwIP still makes on the netif
+ * (MLD leave or report, ND, from the tcpip thread as the addresses go) then runs
+ * openthread_netif_transmit() against the NULL queue and asserts in xQueueGenericSend.
+ *
+ * Why esp_netif_action_stop() and not a swapped transmit hook (esp_netif_set_driver_config()): that call
+ * writes the netif's driver_transmit and driver_handle with no lock, while the tcpip thread reads them,
+ * and it cannot close the window in which the tcpip thread has read the old pointer but not yet taken
+ * esp_openthread_task_switching_lock; a take-and-release of that lock does not wait for that sender.
+ * esp_netif_action_stop() is the public handler the glue itself registers for OPENTHREAD_EVENT_STOP; it
+ * calls esp_netif_stop(), which runs in the tcpip thread and returns when done (esp_netif_lwip_ipc_call),
+ * and does netif_set_down() and netif_remove(), which stops MLD on the netif (mld6_stop) and unlinks it
+ * from lwIP's list. Every send on the netif happens in the tcpip thread, so one that began before the
+ * call has finished when it returns, and none starts after it: the tcpip thread is the flush. The glue's later stop and
+ * esp_netif_destroy() repeat the removal, as in a normal stop, and are harmless.
+ *
+ * Not covered: an address or group event OpenThread posted earlier and the event loop has not run yet.
+ * It acts on a removed netif, which has no MLD groups and is in no list, so it sends nothing.
+ * sth_start() makes a new netif each time (esp_netif_new in the OpenThread task), so nothing here
+ * has to be undone on start. The handler returns nothing; if the netif was down already, it is removed
+ * all the same. */
+static void netif_quiesce(void)
+{
+    esp_netif_t *n = esp_openthread_get_netif();
+    if (n) {
+        esp_netif_action_stop(n, NULL, 0, NULL);
+    }
+}
+
 esp_err_t sth_stop(void)
 {
     if (s_running) {
@@ -357,6 +390,7 @@ esp_err_t sth_stop(void)
         otThreadSetEnabled(ot, false);
         otIp6SetEnabled(ot, false);
         esp_openthread_lock_release();
+        netif_quiesce();
         esp_err_t e = esp_openthread_stop();
         if (e != ESP_OK) {
             return e;
