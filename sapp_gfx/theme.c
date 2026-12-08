@@ -416,17 +416,18 @@ static void add_scroll(lv_obj_t *o)
     lv_obj_add_style(o, &S.scrollbar, LV_PART_SCROLLBAR);
 }
 
+#if LV_USE_TEXTAREA
+/* Only text areas use it: without LV_USE_TEXTAREA it would be unused (-Wunused-function, #111). */
 static void add_field(lv_obj_t *ta)
 {
     lv_obj_add_style(ta, &S.field, 0);
     lv_obj_add_style(ta, &S.field_focus, LV_STATE_FOCUSED);
     lv_obj_add_style(ta, &S.field_dis, LV_STATE_DISABLED);
-#if LV_USE_TEXTAREA
     lv_obj_add_style(ta, &S.field_cursor, LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_obj_add_style(ta, &S.field_ph, LV_PART_TEXTAREA_PLACEHOLDER);
-#endif
     add_scroll(ta);
 }
+#endif
 
 /* The default theme's apply callback sorts widgets by exact class; this follows it branch by branch. */
 static void theme_apply_cb(lv_theme_t *th, lv_obj_t *obj)

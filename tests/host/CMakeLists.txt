@@ -52,6 +52,10 @@ target_include_directories(test_remote_feed PRIVATE ${REMOTE})
 target_link_libraries(test_remote_feed PRIVATE m)
 add_test(NAME test_remote_feed COMMAND test_remote_feed)
 
+add_executable(test_body_read test_body_read.c ${REMOTE}/body_read.c)
+target_include_directories(test_body_read PRIVATE ${REMOTE})
+add_test(NAME test_body_read COMMAND test_body_read)
+
 set(NET ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net)
 add_executable(test_net_pick test_net_pick.c ${NET}/net_pick.c)
 target_include_directories(test_net_pick PRIVATE ${NET})

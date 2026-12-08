@@ -134,7 +134,7 @@ Still open, in order:
 The `sth_stop` panic in the lwIP `tcpip` task (lwIP sending after ESP-IDF's netif glue deleted its packet queue, see the
 [v0.27.0 release notes](../docs/releases/v0.27.0.md)) is fixed: `sth_stop` now calls `esp_netif_action_stop` (lwIP netif down and removed, in the tcpip
 thread) before `esp_openthread_stop`. Run on 2026-12-08 on a Tab5 with
-Thread Bench and the C5 on the `thread-rcp` image (v0.27.1 notes): the sequence that hit the assert (a lone leader, Network
+Thread Bench and the C5 on the `thread-rcp` image ([v0.27.1 notes](../docs/releases/v0.27.1.md)): the sequence that hit the assert (a lone leader, Network
 Diagnostic, a ping to itself, then a stop) ran without a crash, and 22 stops in all left no crash kept. A stop with children
 or routers attached, and a stop while a ping is in flight, were not tried.
 
