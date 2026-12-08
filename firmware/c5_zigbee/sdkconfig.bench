@@ -1,0 +1,4 @@
+# Bench build: the protocol on the C5's USB port, the log on UART0. As firmware/c5_radio/sdkconfig.bench.
+CONFIG_C5R_LINK_USJ=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y

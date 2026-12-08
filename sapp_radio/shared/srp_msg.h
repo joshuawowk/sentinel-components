@@ -8,7 +8,7 @@
  *
  * Type ranges: 0x01-0x0F link and service; 0x10-0x1F IEEE 802.15.4; 0x20-0x2F Wi-Fi;
  * 0x30-0x3F BLE; 0x40-0x4F ESP-NOW; the SPI modules 0x50-0x57 CC1101, 0x58-0x5F nRF24,
- * 0x60-0x6F LoRa (SX1262 or LR2021); 0x70-0x7F service events; 0x80-0x8F FPV video. A mode's or module's events use
+ * 0x60-0x6F LoRa (SX1262 or LR2021); 0x70-0x7F service events; 0x80-0x8F FPV video; 0x90-0x9F Zigbee. A mode's or module's events use
  * its own types with SRP_F_EVENT. The C5 runs one 2.4 GHz job at a time (SRP_T_SET_MODE): Wi-Fi
  * traffic makes it drop 802.15.4 frames.
  */
@@ -201,6 +201,61 @@ enum {
  */
 
 /*
+ * Zigbee mode (SRP_MODE_ZIGBEE), 0x90-0x9F (SRP_CAP_ZIGBEE), in its own C5 image (firmware/c5_zigbee, the
+ * launcher's image id `sentinel-zigbee`): the C5 runs Espressif's Zigbee stack, which cannot be stopped and started
+ * again, so SET_MODE(ZIGBEE) works once per start, and leaving the mode (SET_MODE to another mode or to idle)
+ * makes the C5 restart a moment after its reply, with a hello event. Before SET_MODE(ZIGBEE) every type here answers
+ * SRP_ERR_MODE. Layouts and codecs of the types marked "codec" are in srp_zigbee.h; the others are listed so that
+ * the range is settled, and the C5 image answers them SRP_ERR_UNSUPPORTED until they are built (their payloads are
+ * fixed when they are: only the fields named here are decided). A scan, a discovery or a ZCL request answers at once
+ * and its result comes later as an event; a 16-bit token in the request, echoed in the event, matches the two.
+ * Little-endian; IEEE addresses and extended PAN IDs are 8 bytes, the u64 in little-endian (srp_zigbee.h).
+ *
+ *   0x90 ZB_NET       codec. req: u8 op (0 stop, 1 join as router, 2 form as coordinator), u32 channel mask (0 =
+ *                     all, 11 to 26), u8 flags (1 factory new first, 2 keep a stored network), i8 tx dBm (capped for the
+ *                     region). reply: empty; progress comes as STATE events. The C5 never joins or forms a network
+ *                     until it gets this request, and a mode start sends nothing but what a scan sends.
+ *   0x91 ZB_STATE     codec. req: empty. reply and event (on every change), 26 bytes: u8 state (0 idle, 1 searching,
+ *                     2 joined, 3 forming, 4 formed, 5 detached/healing, 6 error), u8 role (the stack's device type:
+ *                     0 coordinator, 1 router, 2 end device, 3 none), u8 channel, u16 PAN, u16 short, ext PAN[8],
+ *                     IEEE[8] (its own), u8 update id, u8 children, u8 fresh routers.
+ *   0x92 ZB_PERMIT    no codec. req: u8 seconds (0 closes, 0xFF open), u16 target short (0xFFFC all routers, own = 0).
+ *   0x93 ZB_LEAVE     no codec. req: u16 short or IEEE[8], u8 flags (1 rejoin, 2 remove children); result event 0x9F.
+ *   0x94 ZB_NBR       codec. req: u16 first index, u8 max (0: as many as fit, at most 64). reply: u16 total, u8 n, then n
+ *                     18-byte records: u16 short, IEEE[8], u8 relationship (0 parent, 1 child, 2 sibling, 3 other), u8
+ *                     flags (1 rx on when idle, 2 fresh link), u8 LQI, i8 RSSI, u8 outgoing cost, u8 age, u16 child
+ *                     timeout counter (seconds, 0xFFFF when more; 0 for a neighbour that is not a child).
+ *   0x95 ZB_ROUTE     codec. req: u16 first, u8 max. reply: u16 total, u8 n, then n 6-byte records: u16 destination,
+ *                     u16 next hop, u8 status (0 active, 1 discovering, 2 failed, 3 inactive), u8 flags (1 many-to-one,
+ *                     2 route record required, 4 no route cache).
+ *   0x96 ZB_MGMT_LQI  no codec. req: u16 target short, u8 start index, u16 token; event: token, status, then the remote
+ *                     device's neighbour records (short, IEEE, relationship, depth, LQI).
+ *   0x97 ZB_LINK      codec. req: u8 on, u16 interval s (5 to 60). reply: empty. event, one per neighbour whose
+ *                     reading changed since the last sample (the first sample sends all): u16 short, u8 LQI, i8 RSSI,
+ *                     u8 fresh, u32 C5 uptime ms.
+ *   0x98 ZB_DEVICES   no codec. req: u16 first, u8 max; reply: the devices the C5 knows (short, IEEE, node type, parent
+ *                     short, last seen).
+ *   0x99 ZB_DISCOVER  no codec. req: u16 short, u8 what (1 active endpoints, 2 simple descriptor, 3 attributes of a
+ *                     cluster), u8 endpoint, u16 cluster, u16 token; event with the descriptor or the attribute list.
+ *   0x9A ZB_ZCL_READ  no codec. req: u16 short, u8 endpoint, u16 cluster, u8 n, u16 attribute ids[n], u16 manufacturer
+ *                     code (0 none), u16 token; event: token, then per attribute u16 id, u8 status, u8 type, value.
+ *   0x9B ZB_ZCL_WRITE no codec. As ZB_ZCL_READ, with a type and a value per attribute; event: token, a status per attribute.
+ *   0x9C ZB_SCAN      codec. req: u8 kind (1 energy, 2 beacon), u32 channel mask, u16 dwell ms per channel (0 for 250,
+ *                     at most 1000; the stack rounds up to (2^n + 1) * 15.36 ms). reply: empty. event when done: u8 kind,
+ *                     u8 status (0 done, 1 failed, 2 done but cut: more beacons than fit), u8 count, then count records:
+ *                     energy 2 bytes (u8 channel, i8 highest dBm); beacon 16 bytes (u8 channel, u16 PAN, ext PAN[8], u16
+ *                     short, u8 LQI, i8 RSSI, u8 flags: 1 permits joining, 2 room for routers, 4 room for end devices),
+ *                     at most 64. The C5 sends a beacon request on each channel and nothing else. SRP_ERR_BUSY while a
+ *                     scan runs.
+ *   0x9D ZB_OTA       no codec. req: u8 op (1 begin, 2 data, 3 abort), begin: u16 target, u8 endpoint, image header
+ *                     fields, u16 token; the C5 asks the Tab5 for the bytes with OTA_NEED events (offset, length).
+ *   0x9E ZB_STATS     codec. req: empty. reply, 28 bytes, u32 each: tx, rx, retries, no-ack, route discoveries, heap
+ *                     free, minimum heap free. A counter the stack does not report is 0xFFFFFFFF.
+ *   0x9F ZB_RESULT    codec. event only: u16 token, u8 status class (0 ok, 1 ZDO, 2 APS, 3 ZCL, 4 stack), u8 status,
+ *                     then optional text. Also carries failures that come later than the request.
+ */
+
+/*
  * FPV video mode (SRP_MODE_FPV), 0x80-0x84 (SRP_CAP_FPV). Receive only: the C5 listens on one
  * channel for an ESP32 camera FPV air unit and sends its video on as JPEG frames, part by part,
  * dropping frames the link cannot carry. Field-by-field layouts and codecs: srp_fpv.h; in short:
@@ -248,6 +303,7 @@ typedef enum {
     SRP_MODE_BLE    = 4,
     SRP_MODE_ESPNOW = 5,
     SRP_MODE_FPV    = 6,        /* receive an ESP32 camera FPV air unit's video (srp_fpv.h) */
+    SRP_MODE_ZIGBEE = 7,        /* the Zigbee stack, in its own C5 image (srp_zigbee.h) */
 } srp_mode_t;
 
 #define SRP_BAUD_RTSCTS 0x01u
@@ -265,6 +321,7 @@ typedef enum {
 #define SRP_CAP_NRF24   (1u << 9)
 #define SRP_CAP_SX1262  (1u << 10)
 #define SRP_CAP_LR2021  (1u << 11)
+#define SRP_CAP_ZIGBEE  (1u << 12)  /* the Zigbee mode (firmware/c5_zigbee only) */
 
 typedef struct {
     uint8_t proto_major;

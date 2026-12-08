@@ -1,0 +1,25 @@
+# The Zigbee radio mode (mode_zigbee.c): the stack's own view of a Zigbee network.
+
+config C5R_MODE_ZIGBEE
+    bool "Zigbee mode"
+    depends on ZB_ENABLED && SOC_IEEE802154_SUPPORTED
+    default y
+    help
+        Lets the Tab5 read a Zigbee network through the stack: its state, the neighbour and route
+        tables, live link quality, and beacon and energy scans. The stack starts when the Tab5
+        asks for the mode and cannot be stopped again, so leaving the mode restarts the C5.
+
+config C5R_ZB_MAX_TX_DBM
+    int "Highest transmit power outside Licensed Laboratory (dBm)"
+    depends on C5R_MODE_ZIGBEE
+    range -24 20
+    default 10
+    help
+        The most power the stack is set to when the region is anything but Licensed Laboratory
+        (which allows up to 20 dBm), as in the 802.15.4 mode.
+
+config C5R_ZB_MAX_CHILDREN
+    int "Children the stack accepts"
+    depends on C5R_MODE_ZIGBEE
+    range 1 32
+    default 10

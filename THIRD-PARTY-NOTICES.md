@@ -26,6 +26,7 @@ precedence over the summary here.
 | ESP-IDF (framework, drivers, Wi-Fi and Bluetooth host glue) | Apache-2.0 | Espressif Systems (Shanghai) Co., Ltd. |
 | FreeRTOS kernel | MIT | Amazon.com, Inc. or its affiliates |
 | lwIP TCP/IP stack | BSD-3-Clause | Swedish Institute of Computer Science |
+| esp-zigbee-lib (C5 Zigbee image only, prebuilt libraries) | Apache-2.0 | Espressif Systems (Shanghai) Co., Ltd. |
 | Mbed TLS | Apache-2.0 | The Mbed TLS Contributors (ARM Limited) |
 | Newlib and Picolibc C libraries | BSD-style, several (see `licenses/`) | Various |
 | wpa_supplicant (crypto helpers) | BSD-3-Clause | Jouni Malinen and contributors |
@@ -989,6 +990,15 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+### esp-zigbee-lib
+
+Espressif's Zigbee stack as prebuilt libraries (`espressif/esp-zigbee-lib` 2.1.0, from the ESP Component
+Registry), in the C5 Zigbee image (`firmware/c5_zigbee`) only. The component ships the Apache License 2.0
+(its `LICENSE`, the text under "Common license texts") and calls the libraries "binary libraries for the
+Espressif proprietary Zigbee stack"; no other terms were found in the component. Copyright: Espressif Systems
+(Shanghai) CO LTD. Each release of the image carries the component's `LICENSE` and its version in
+`c5-zigbee-NOTICES.md`.
 
 ## Third-party code in this repository
 

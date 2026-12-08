@@ -1,0 +1,14 @@
+Sentinel C5 Zigbee image (firmware/c5_zigbee) and its protocol code (sapp_radio/shared/srp_zigbee.[ch],
+sapp_radio/radio_zigbee.c): Required Notice: Copyright (c) 2026 Joshua Wowk (https://github.com/joshuawowk)
+Licensed under PolyForm Noncommercial 1.0.0 and the Sentinel Device Commercial License (LICENSING.md).
+
+Parts of firmware/c5_zigbee/main/mode_zigbee.c are adapted from Joshua Wowk's esp32c5-zigbee-router
+(https://github.com/joshuawowk/esp32c5-zigbee-router, head 7de6ed8 when copied): the Zigbee task start,
+the storage partition start, the scan callbacks and the minimal endpoint (router.c, main.c, zb_model.c).
+That repository has no license of its own; its author relicensed the copied parts to the license above
+on 2026-12-07 (ClickUp CLKUP-3780, decision zigbee-router-license).
+
+Not copied from Espressif: no esp-zigbee-sdk example code is in this repository; the stack's calls
+follow the library's headers. The library itself is not in the repository: the build fetches
+espressif/esp-zigbee-lib 2.1.0 from the ESP Component Registry (Apache-2.0, prebuilt libraries); its
+license text and notice go with every image in c5-zigbee-NOTICES.md (see the release workflow).

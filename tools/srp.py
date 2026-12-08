@@ -35,6 +35,9 @@ which carries the protocol on the C5's own USB port, then
     tools/srp.py --port /dev/ttyACM0 mesh cfg comp|appkey-add|bind|pub-set|sub-add|sub-del|reset|ttl|pub-get DST [numbers]
     tools/srp.py --port /dev/ttyACM0 mesh msg onoff-get|onoff-set|onoff-set-unack|fault-get|attention DST [numbers]
     tools/srp.py --port /dev/ttyACM0 mesh keys | node-del UNICAST    # keys: fingerprints only
+    tools/srp.py --port /dev/ttyACM0 zb state | stats | nbr | route     # Zigbee mode (srp_zigbee.h; the zigbee C5 image)
+    tools/srp.py --port /dev/ttyACM0 zb scan [beacon|energy] [CHANNELS] [dwell-ms]    # reads only; nothing joins
+    tools/srp.py --port /dev/ttyACM0 zb link [seconds [interval]]
     tools/srp.py selftest            # codec checks against the C encoder's bytes; no device
 
 Wi-Fi mode (each command switches the C5 into Wi-Fi mode first when it is not in it; the C5 keeps
@@ -70,7 +73,7 @@ TX_RESULTS = ["sent", "no ack", "channel busy", "aborted", "timeout"]
 LINKTYPE_IEEE802_15_4_WITHFCS = 195
 ERRORS = {1: "unknown message", 2: "bad request", 3: "busy", 4: "not allowed", 5: "not in this C5 firmware",
           6: "module not fitted", 7: "C5 internal error", 8: "radio mode not running"}
-MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now", "fpv"]
+MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now", "fpv", "zigbee"]
 REGIONS = {0: "none", 1: "US/Canada", 2: "Licensed Laboratory"}
 T_CC_INFO, T_CC_CONFIG, T_CC_SWEEP, T_CC_PACKETS, T_CC_PULSES, T_CC_RSSI, T_CC_TX, T_CC_STOP = range(0x50, 0x58)
 T_NRF_INFO, T_NRF_CONFIG, T_NRF_SCAN, T_NRF_PACKETS, T_NRF_CARRIER, T_NRF_TX, T_NRF_STOP = range(0x58, 0x5F)
@@ -993,6 +996,119 @@ def espnow_command(link, args):
         raise RadioError("espnow: config CHANNEL [FILTERHEX], send MAC HEX|text [seconds], rx [seconds] or stat")
 
 
+# --- Zigbee mode (sapp_radio/shared/srp_zigbee.h; the wire layout is in srp_msg.h) ---
+
+T_ZB_NET, T_ZB_STATE = 0x90, 0x91
+T_ZB_NBR, T_ZB_ROUTE, T_ZB_LINK, T_ZB_SCAN, T_ZB_STATS, T_ZB_RESULT = 0x94, 0x95, 0x97, 0x9C, 0x9E, 0x9F
+ZB_STATES = ["idle", "searching", "joined", "forming", "formed", "detached", "error"]
+ZB_REL = ["parent", "child", "sibling", "other"]
+
+
+def build_zb_scan(kind, mask, dwell=0):
+    """ZB_SCAN request: u8 kind (1 energy, 2 beacon), u32 channel mask, u16 dwell ms."""
+    return struct.pack("<BIH", kind, mask, dwell)
+
+
+def build_zb_page(first=0, maxn=0):
+    return struct.pack("<HB", first, maxn)
+
+
+def parse_zb_state(pl):
+    if len(pl) < 26:
+        raise RadioError("zigbee state reply of %d bytes" % len(pl))
+    st, role, ch, pan, short = struct.unpack_from("<BBBHH", pl, 0)
+    upd, kids, fresh = struct.unpack_from("<BBB", pl, 23)
+    return dict(state=ZB_STATES[st] if st < len(ZB_STATES) else st, role=role, channel=ch, pan="0x%04x" % pan,
+                short="0x%04x" % short, ext_pan=pl[7:15][::-1].hex(), ieee=pl[15:23][::-1].hex(), update_id=upd,
+                children=kids, fresh_routers=fresh)
+
+
+def parse_zb_stats(pl):
+    if len(pl) < 28:
+        raise RadioError("zigbee stats reply of %d bytes" % len(pl))
+    names = ["tx", "rx", "retries", "no_ack", "route_discoveries", "heap_free", "heap_min"]
+    return {n: ("n/a" if v == 0xFFFFFFFF else v) for n, v in zip(names, struct.unpack_from("<7I", pl, 0))}
+
+
+def parse_zb_list(pl, rec_len, fmt):
+    if len(pl) < 3:
+        raise RadioError("zigbee list reply of %d bytes" % len(pl))
+    total, n = struct.unpack_from("<HB", pl, 0)
+    if len(pl) < 3 + n * rec_len:
+        raise RadioError("zigbee list reply cut short")
+    return total, [fmt(pl[3 + i * rec_len:3 + (i + 1) * rec_len]) for i in range(n)]
+
+
+def parse_zb_nbr(r):
+    short, rel, flags, lqi, rssi, cost, age, tmo = struct.unpack_from("<H8xBBBbBBH", r, 0)
+    return dict(short="0x%04x" % short, ieee=r[2:10][::-1].hex(), rel=ZB_REL[rel] if rel < 4 else rel,
+                rx_on=bool(flags & 1), fresh=bool(flags & 2), lqi=lqi, rssi=rssi, cost=cost, age=age, timeout_s=tmo)
+
+
+def parse_zb_route(r):
+    dest, nxt, status, flags = struct.unpack("<HHBB", r)
+    return dict(dest="0x%04x" % dest, next_hop="0x%04x" % nxt, status=["active", "discovering", "failed", "inactive"][status & 3],
+                flags=flags)
+
+
+def parse_zb_scan_ev(pl):
+    if len(pl) < 3:
+        raise RadioError("zigbee scan event of %d bytes" % len(pl))
+    kind, status, n = pl[0], pl[1], pl[2]
+    recs = []
+    for i in range(n):
+        if kind == 1:
+            ch, dbm = struct.unpack_from("<Bb", pl, 3 + 2 * i)
+            recs.append(dict(channel=ch, dbm=dbm))
+        else:
+            ch, pan = struct.unpack_from("<BH", pl, 3 + 16 * i)
+            short, lqi, rssi, flags = struct.unpack_from("<HBbB", pl, 3 + 16 * i + 11)
+            recs.append(dict(channel=ch, pan="0x%04x" % pan, ext_pan=pl[3 + 16 * i + 3:3 + 16 * i + 11][::-1].hex(),
+                             short="0x%04x" % short, lqi=lqi, rssi=rssi, permit=bool(flags & 1),
+                             router_room=bool(flags & 2), enddev_room=bool(flags & 4)))
+    return kind, status, recs
+
+
+def zb_command(link, args):
+    in_mode(link, 7)
+    sub = args[0] if args else "state"
+    if sub == "state":
+        for k, v in parse_zb_state(link.call(T_ZB_STATE)).items():
+            print("%-14s %s" % (k, v))
+    elif sub == "stats":
+        for k, v in parse_zb_stats(link.call(T_ZB_STATS)).items():
+            print("%-18s %s" % (k, v))
+    elif sub in ("nbr", "route"):
+        t, rl, fmt = (T_ZB_NBR, 18, parse_zb_nbr) if sub == "nbr" else (T_ZB_ROUTE, 6, parse_zb_route)
+        total, recs = parse_zb_list(link.call(t, build_zb_page()), rl, fmt)
+        print("%d entries" % total)
+        for r in recs:
+            print(r)
+    elif sub == "scan":
+        kind = 1 if len(args) > 1 and args[1] == "energy" else 2
+        mask = parse_channels(args[2] if len(args) > 2 else "11-26")
+        dwell = int(args[3]) if len(args) > 3 else 0
+        link.events = []
+        link.call(T_ZB_SCAN, build_zb_scan(kind, mask, dwell))
+        ev = link.wait_event({T_ZB_SCAN}, 30.0)
+        if not ev:
+            raise RadioError("no scan result in 30 s")
+        k, status, recs = parse_zb_scan_ev(ev[1])
+        print("%s scan, status %s, %d records" % ("energy" if k == 1 else "beacon", ["done", "failed", "cut"][status], len(recs)))
+        for r in recs:
+            print(r)
+    elif sub == "link":
+        secs = float(args[1]) if len(args) > 1 else 30.0
+        link.call(T_ZB_LINK, struct.pack("<BH", 1, int(args[2]) if len(args) > 2 else 5))
+        for t, pl in link.pump(secs):
+            if t == T_ZB_LINK and len(pl) >= 9:
+                short, lqi, rssi, fresh, up = struct.unpack_from("<HBbBI", pl, 0)
+                print("0x%04x lqi %d rssi %d fresh %d at %d ms" % (short, lqi, rssi, fresh, up))
+        link.call(T_ZB_LINK, struct.pack("<BH", 0, 0))
+    else:
+        raise RadioError("zb: state, stats, nbr, route, scan [beacon|energy] [CHANNELS] [dwell-ms] or link [seconds [interval]]")
+
+
 # ---- BLE mode (srp_ble.h): GATT central and Bluetooth Mesh provisioner ----
 T_BLE_SCAN, T_BLE_CONNECT, T_BLE_DISCONNECT, T_BLE_DISCOVER = 0x30, 0x31, 0x32, 0x33
 T_BLE_READ, T_BLE_WRITE, T_BLE_NOTIFY, T_BLE_INFO = 0x34, 0x35, 0x36, 0x37
@@ -1571,6 +1687,13 @@ def selftest():
     check(nrf_carrier_req(40, 20, 100, 50).hex() == "281400640032", "nrf carrier request")
     check(struct.calcsize("<BBBBBBIII") == 18, "nrf info size")
     check(struct.calcsize("<HHHH") == 8, "nrf txdone size")
+    # Zigbee payloads: the layouts that tests/host/test_srp_zigbee.c checks in C
+    check(build_zb_scan(2, 0x07FFF800, 250).hex() == "02" "00f8ff07" "fa00", "zigbee scan request")
+    check(build_zb_page(2, 8).hex() == "0200" "08", "zigbee page request")
+    check(parse_zb_scan_ev(bytes.fromhex("02" "00" "01" "0f" "3412" "0102030405060708" "7856" "5a" "ce" "05"))[2][0]["pan"] == "0x1234",
+          "zigbee beacon event")
+    check(parse_zb_stats(bytes.fromhex("01000000" "ffffffff" "ffffffff" "ffffffff" "ffffffff" "00100000" "00080000"))["heap_free"] == 4096,
+          "zigbee stats")
     # ESP-NOW payloads: the layouts that tests/host/test_srp_espnow.c checks in C
     check(build_espnow_config(149, 1, bytes([0xA5, 0, 0x7F])).hex() == "9501" "03" "a5007f", "espnow config request")
     check(build_espnow_config(1).hex() == "010000", "espnow config request, no filter")
@@ -1683,7 +1806,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="serial port of the C5 (bench build: its USB port)")
     ap.add_argument("--baud", type=int, default=115200)
-    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "nrf", "espnow", "ble", "mesh", "selftest",
+    ap.add_argument("cmd", choices=["hello", "ping", "stat", "region", "mode", "reboot", "cc", "nrf", "espnow", "zb", "ble", "mesh", "selftest",
                                     "154-config", "154-scan", "154-rx", "154-tx", "154-stats",
                                     "wifi-scan", "wifi-connect", "wifi-state", "wifi-ping", "wifi-ftm", "wifi-csi",
                                     "wifi-config", "wifi-disconnect"])
@@ -1761,6 +1884,8 @@ def main():
             nrf_command(link, a.args)
         elif a.cmd == "espnow":
             espnow_command(link, a.args)
+        elif a.cmd == "zb":
+            zb_command(link, a.args)
         elif a.cmd == "ble":
             ble_command(link, a.args)
         elif a.cmd == "mesh":

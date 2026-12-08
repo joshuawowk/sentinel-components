@@ -259,3 +259,94 @@ jobs:
           set -euo pipefail
           # Every image the build made (the mesh pair only for a tag that has it) and the checksums.
           gh release upload "$TAG" out/c5-radio-*.bin out/c5-radio-SHA256SUMS.txt --clobber --repo "$GITHUB_REPOSITORY"
+
+  # The C5 Zigbee image (firmware/c5_zigbee) as its own pair of assets, picked and attached apart from the
+  # radio images (a tag may have one set and not the other): c5-zigbee-uart.bin (link on UART0),
+  # c5-zigbee-usb.bin (link on the C5's own USB port, sdkconfig.bench), c5-zigbee-SHA256SUMS.txt, and
+  # c5-zigbee-NOTICES.md (the repository's third-party notices, the image's NOTICE and the esp-zigbee-lib
+  # license text and version from the build). Merged images are written at offset 0.
+  zigbee-pick:
+    name: Find a release without Zigbee images
+    needs: publish
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT: ${{ github.event.inputs.c5_tag }}
+        run: |
+          set -euo pipefail
+          tag="${WANT:-}"
+          if [ -z "$tag" ]; then
+            tag=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          fi
+          if [ -z "$tag" ] || ! git cat-file -e "$tag:firmware/c5_zigbee/CMakeLists.txt" 2>/dev/null; then
+            echo "no release with a Zigbee image"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ -z "${WANT:-}" ] && gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx 'c5-zigbee-uart.bin'; then
+            echo "$tag already has its Zigbee images"; echo "tag=" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  zigbee-build:
+    name: Build the Zigbee images (ESP-IDF v6.1, esp32c5)
+    needs: zigbee-pick
+    if: needs.zigbee-pick.outputs.tag != ''
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.zigbee-pick.outputs.tag }}
+      - name: Build both links, merge each into one image, check the layout, write the notices
+        shell: bash
+        working-directory: firmware/c5_zigbee
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          idf.py -B build-uart build
+          idf.py -B build-uart merge-bin -o c5-zigbee-uart.bin
+          idf.py -B build-usb -D SDKCONFIG=build-usb/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
+          idf.py -B build-usb merge-bin -o c5-zigbee-usb.bin
+          for d in build-uart build-usb; do
+            n=$(stat -c %s "$d/sentinel-c5-zigbee.bin")
+            echo "$d: app $n bytes of $((0x180000)), free $((0x180000 - n))"
+          done
+          mkdir -p out
+          cp build-uart/c5-zigbee-uart.bin build-usb/c5-zigbee-usb.bin out/
+          python3 ../../tools/c5img_check.py out/c5-zigbee-uart.bin out/c5-zigbee-usb.bin
+          lib=managed_components/espressif__esp-zigbee-lib
+          {
+            cat ../../THIRD-PARTY-NOTICES.md
+            printf '\n\n# C5 Zigbee image\n\n## Origin of parts of the image: NOTICE\n\n```text\n'; cat NOTICE; printf '\n```\n'
+            printf '\n## esp-zigbee-lib: LICENSE\n\nVersion %s, from the ESP Component Registry (dependencies.lock).\n\n```text\n' \
+              "$(sed -n 's/^version: *//p' "$lib/idf_component.yml" | head -1)"
+            cat "$lib/LICENSE"; printf '\n```\n'
+          } > out/c5-zigbee-NOTICES.md
+          (cd out && sha256sum c5-zigbee-uart.bin c5-zigbee-usb.bin > c5-zigbee-SHA256SUMS.txt && cat c5-zigbee-SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zigbee-images
+          path: firmware/c5_zigbee/out/
+
+  zigbee-attach:
+    name: Attach the Zigbee images
+    needs: [zigbee-pick, zigbee-build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zigbee-images
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.zigbee-pick.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" out/c5-zigbee-uart.bin out/c5-zigbee-usb.bin out/c5-zigbee-SHA256SUMS.txt out/c5-zigbee-NOTICES.md --clobber --repo "$GITHUB_REPOSITORY"

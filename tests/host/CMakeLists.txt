@@ -167,6 +167,11 @@ add_executable(test_srp_ble test_srp_ble.c ${SRP}/srp_ble.c ${CMAKE_CURRENT_LIST
 target_include_directories(test_srp_ble PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_srp_ble COMMAND test_srp_ble)
 
+# Zigbee mode: the shared codecs and the Tab5's typed calls (radio_zigbee.c, over a fake radio_call()).
+add_executable(test_srp_zigbee test_srp_zigbee.c ${SRP}/srp_zigbee.c ${SRP}/srp_msg.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_zigbee.c)
+target_include_directories(test_srp_zigbee PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_srp_zigbee COMMAND test_srp_zigbee)
+
 # sapp_scan: the C API over zxing-cpp, reading codes drawn from scan/scan_vectors.h (made by
 # scan/scan_vectors.py). zxing-cpp builds as on the Tab5: readers only, C++20; its own warnings
 # are not errors here either.
