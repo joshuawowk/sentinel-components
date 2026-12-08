@@ -179,9 +179,14 @@ and, since v0.25.0, the same two with the Bluetooth Mesh provisioner built in
 them to an earlier release, the mesh pair only if that tag's source has `SRP_CAP_BLE_MESH`). CI builds the same
 four images on every pull request and uploads them as the workflow artifact `c5-radio` (the same
 five file names, kept 14 days), so a bench can take them without building.
-State on 2026-12-04: host-tested, and the
-802.15.4 and Wi-Fi modes bench-tested on a XIAO ESP32-C5 from a PC over its USB port; not yet run
-with a Tab5.
+Hardware status, newest test 2026-12-08 (re-derive with `grep -n -i tested docs/releases/*.md`): the
+release notes record a Tab5 with the Waveshare C5 kit on USB-A (`uart` images) running the FPV, BLE,
+Bluetooth Mesh, Thread RCP and Zigbee images between 2026-12-06 and 2026-12-08
+([v0.22.0](docs/releases/v0.22.0.md), [v0.23.0](docs/releases/v0.23.0.md),
+[v0.25.0](docs/releases/v0.25.0.md), [v0.27.0](docs/releases/v0.27.0.md) and the v0.27.1 notes), and a
+XIAO ESP32-C5 over USB running the Wi-Fi, 802.15.4, BLE and ESP-NOW modes from a PC on 2026-12-07
+([v0.23.0](docs/releases/v0.23.0.md)). Not recorded as run: a `usb` image on a Tab5's USB-A port, the
+M-Bus wiring (GPIO 37 and 38) from a Tab5, and the CC1101 and nRF24 modules.
 
 - **Two C5 images.** `sentinel-radio` is the stock service, the default for an app that builds
   `sapp_radio`. `sentinel-radio-mesh` is the same service with the mesh provisioner
@@ -242,7 +247,10 @@ with a Tab5.
   the C5 (16, least recently used dropped); whatever encryption a protocol needs is its own, so
   the C5 never holds keys (the field probes encrypt each frame). US/Canada: 2.4 GHz channels
   1 to 11 and 5 GHz 36 to 48 and 149 to 165, at the driver's default power. PC bench
-  `tools/srp.py espnow`. Not yet run on hardware.
+  `tools/srp.py espnow`. Recorded on 2026-12-07 ([v0.23.0](docs/releases/v0.23.0.md)): the mode started on a Tab5
+  with the Waveshare kit (`uart` image, from an app's console), and a XIAO on the `usb` image sent a broadcast
+  from a PC. No frame received from another device is recorded; the mesh image's ESP-NOW mode was not run
+  ([v0.25.0](docs/releases/v0.25.0.md)).
 - **FPV video mode** (`shared/srp_fpv.h`, `shared/fpv_air.h`, `include/sapp_radio_fpv.h`, the
   C5's `mode_fpv.c`; `SRP_MODE_FPV`, `SRP_CAP_FPV`): receives an ESP32 camera FPV air unit
   (hx-esp32-cam-fpv raw broadcast, packet version 5) on one channel and transmits nothing. The C5
@@ -250,8 +258,11 @@ with a Tab5.
   zfec's output in `tests/host/test_fpv_air.c`), follows one air unit, and sends JPEG frames on part
   by part, dropping whole frames when the link is busy so the Tab5 always gets the newest one. Also
   the air unit's own settings and statistics, and a passive channel search (2.4 GHz 1-11, 5 GHz
-  36-64, 100-144, 149-165). On in the shipped C5 images since v0.22.0 (`CONFIG_C5R_MODE_FPV=y` in `sdkconfig.defaults`). Not yet run
-  on hardware.
+  36-64, 100-144, 149-165). On in the shipped C5 images since v0.22.0 (`CONFIG_C5R_MODE_FPV=y` in `sdkconfig.defaults`). Run on 2026-12-07 on a Tab5 with the
+  Waveshare kit (`uart` image): FPV Receiver locked to an ESP32-C5 test transmitter on 2.4 GHz channel 7 and
+  showed live video for 2.5 minutes at 6 to 10 frames a second ([v0.23.0](docs/releases/v0.23.0.md); first run
+  2026-12-06, [v0.22.0](docs/releases/v0.22.0.md)). Not run: a real FPV air unit, 5 GHz, longer video, and live
+  video on the mesh image.
 - **BLE mode** (`shared/srp_ble.h`, `include/sapp_radio_ble.h`, the C5's `mode_ble.c`): the
   C5's own radio as a Bluetooth LE central on NimBLE (`SRP_MODE_BLE`, `SRP_CAP_BLE`): scan with
   advertising data passed on raw, one connection with an MTU exchange, discovery of services,
@@ -266,12 +277,12 @@ with a Tab5.
   `sentinel-radio-mesh` (`c5-radio-mesh-uart.bin` and `c5-radio-mesh-usb.bin`, built with
   `sdkconfig.mesh`), which an app asks for with `CONFIG_SAPP_RADIO_IMAGE="sentinel-radio-mesh"` and
   whose hello sets `SRP_CAP_BLE_MESH`; on the stock image the bit is clear and the mesh requests answer
-  `SRP_ERR_UNSUPPORTED`. As of 2026-12-07 the mesh network's write to the C5's NVS while the BLE mode runs, with the Bluetooth controller's code in flash, has not been run on a device. Run on a XIAO ESP32-C5 over its USB port: scan, enter and leave and
-  the mesh stack on 2026-12-05, and on 2026-12-07 `ble connect` to a Tab5 acting as a BLE HID
-  peripheral (3 of 3 cycles of connect with MTU 247, two reads and disconnect; service discovery
-  listed five services, then the peripheral's own disconnect cut it short). On 2026-12-07 the
-  v0.23.0 UART image also entered and left the mode on a Waveshare kit from a Tab5 app's console.
-  No scan or connect from a Tab5 app yet; no provisioned mesh node is on record.
+  `SRP_ERR_UNSUPPORTED`. Run on 2026-12-07 on a Tab5 with the Waveshare kit (`uart` image), from IoT Setup v0.2.1: a scan that
+  heard 10 to 11 advertisers, and Improv Wi-Fi setup and Espressif provisioning over GATT with a test peer
+  ([v0.23.0](docs/releases/v0.23.0.md)); on the mesh image, provisioning of an ESP32-C5 test node, still in the
+  provisioner's list after a C5 restart ([v0.25.0](docs/releases/v0.25.0.md)). The XIAO on the `usb` image
+  connected to a PC's Bluetooth adapter in 8 of 8 tries (v0.23.0). Not run: GATT with a device other than the
+  test peer, `c5-radio-mesh-usb.bin`, and a scan during provisioning.
 - **CC1101 module** (`shared/srp_cc1101.h`, `include/sapp_radio_cc1101.h`, the C5's
   `mod_cc1101.c`): an Ebyte E07-433M20S on the C5's SPI bus, probed at boot (`SRP_CAP_CC1101`).
   Sweeps (RSSI against frequency), packet receive and transmit with the app's settings (2-FSK,
@@ -282,7 +293,7 @@ with a Tab5.
   15.231(e) limit of about -22.4 dBm EIRP), at most 1 s per transmission with 30 times that (at least 10 s) of quiet
   (FCC 15.231(e), ISED RSS-210); Licensed Laboratory lifts these. Wiring on today's board: CS
   GPIO3, GDO0 GPIO4 (the nRF24's lines too, so one module at a time), GDO2 not wired. Console
-  `cc1101`; PC bench `tools/srp.py cc`. Not yet run on hardware.
+  `cc1101`; PC bench `tools/srp.py cc`. Not run on hardware: no release note through v0.27.1 records a run.
 - **nRF24 module** (`shared/srp_nrf24.h`, `include/sapp_radio_nrf24.h`, the C5's `mod_nrf24.c`):
   an Ebyte E01-2G4M27SX (nRF24L01+ with a PA and an LNA) on the C5's SPI bus, probed at boot
   (`SRP_CAP_NRF24`). Channels 0 to 125 (2400 to 2525 MHz) at 250 kbit/s, 1 and 2 Mbit/s. A channel
@@ -298,7 +309,8 @@ with a Tab5.
   acknowledge. Licensed Laboratory lifts these. Wiring on today's board: CSN GPIO3,
   CE GPIO4 (the CC1101's lines too, so one module at a time: the C5 skips the nRF24 probe when
   the CC1101 answered), IRQ not wired, so the C5 polls the chip. Console `nrf24`; PC bench
-  `tools/srp.py nrf`. Not yet run on hardware.
+  `tools/srp.py nrf`. Not run on hardware: no release note through v0.27.1 records a run, and
+  [v0.21.0](docs/releases/v0.21.0.md) says no nRF24 module is fitted on a bench C5.
 - **Wi-Fi bridge as a network interface** (`include/sapp_radio_wifi_netif.h`): in bridge mode the
   C5 joins a 2.4 or 5 GHz network and passes Ethernet frames, and `radio_wifi_netif_start()` turns
   that into an esp_netif on the Tab5 (DHCP, route priority 90, below the ESP32-C6's Wi-Fi at 100,

@@ -8,7 +8,7 @@ IEEE 802.15.4 radio co-processor (RCP), talking Spinel to the C5's
 Tab5 whose C5 is the Waveshare kit (CH343 bridge, the `uart` image at 460800, put on the C5 by launcher v0.1.26).
 It passed the start check, scanned, formed a network alone, joined a second node's network (a XIAO ESP32-C5
 running OpenThread's `ot_cli`) as child and then router, read the tables, ran Network Diagnostic, pinged 5 of 5,
-stopped and started again, and forgot its dataset. See "Not proven" at the end for what is still open.
+stopped and started again, and forgot its dataset ([v0.27.0 notes](../docs/releases/v0.27.0.md)). See "Not proven" at the end for what is still open.
 
 ## What it does (v0)
 
@@ -132,8 +132,11 @@ Still open, in order:
 3. The native UART route on GPIO 37/38.
 
 The `sth_stop` panic in the lwIP `tcpip` task (lwIP sending after ESP-IDF's netif glue deleted its packet queue, see the
-v0.27.0 release notes) is fixed: `sth_stop` now calls `esp_netif_action_stop` (lwIP netif down and removed, in the tcpip
-thread) before `esp_openthread_stop`. The fix is in, but not yet run on a device.
+[v0.27.0 release notes](../docs/releases/v0.27.0.md)) is fixed: `sth_stop` now calls `esp_netif_action_stop` (lwIP netif down and removed, in the tcpip
+thread) before `esp_openthread_stop`. Run on 2026-12-08 on a Tab5 with
+Thread Bench and the C5 on the `thread-rcp` image (v0.27.1 notes): the sequence that hit the assert (a lone leader, Network
+Diagnostic, a ping to itself, then a stop) ran without a crash, and 22 stops in all left no crash kept. A stop with children
+or routers attached, and a stop while a ping is in flight, were not tried.
 
 Also open: unplugging the C5 while Thread runs (OpenThread's RCP restoration, then its own stop), and the
 heap use at run time.

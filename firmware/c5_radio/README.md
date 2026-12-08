@@ -4,13 +4,22 @@ Sentinel's own firmware for the ESP32-C5 (ClickUp "C5 radio service"). Tab5 apps
 `sapp_radio` over the Sentinel radio protocol (`../../sapp_radio/shared/srp.h`); the repository
 README's "C5 radio service" section describes the protocol and the link.
 
-State on 2026-12-03, version 0.1.0: the service core answers hello, ping, status, link rate,
-restart, region and mode. Later (2026-12-03 and 2026-12-04) the 802.15.4, Wi-Fi and ESP-NOW modes and the CC1101 and
-nRF24 modules were added; the 802.15.4 mode and the core were run on a XIAO ESP32-C5, the ESP-NOW mode not yet.
-Later on 2026-12-04 the FPV video mode (receive only) was added (in the shipped images since v0.22.0), and on 2026-12-05 the BLE mode.
-The BLE mode was run on the XIAO on 2026-12-05 (scan, enter and leave, mesh) and 2026-12-07 (GATT connect, read and disconnect, 3 of 3 cycles
-with a Tab5 as the peripheral, on the USB image); it is in the shipped images since v0.23.0, without the mesh provisioner
-(`sdkconfig.mesh` adds it; since v0.25.0 a second image, `sentinel-radio-mesh`, ships it, and its hello sets `SRP_CAP_BLE_MESH`) and with the Bluetooth controller's code in flash, so that the FPV mode still has its heap on the UART image.
+Version 0.1.0 began on 2026-12-03 with the service core (hello, ping, status, link rate, restart, region and mode). The
+802.15.4, Wi-Fi and ESP-NOW modes and the CC1101 and nRF24 modules followed (2026-12-03 and 2026-12-04), then on 2026-12-04 the FPV video mode
+(receive only, in the shipped images since v0.22.0) and on 2026-12-05 the BLE mode. The BLE mode is in the shipped images since
+v0.23.0, without the mesh provisioner (`sdkconfig.mesh` adds it; since v0.25.0 a second image, `sentinel-radio-mesh`, ships it,
+and its hello sets `SRP_CAP_BLE_MESH`) and with the Bluetooth controller's code in flash, so that the FPV mode still has its
+heap on the UART image.
+
+Hardware status, from the release notes (newest test of the radio image 2026-12-07; re-derive with
+`grep -n -i tested ../../docs/releases/*.md`): on a Tab5 with the Waveshare C5 kit on USB-A (`uart` image) the FPV, BLE and
+Bluetooth Mesh modes ran from apps, and the Wi-Fi, 802.15.4 and ESP-NOW modes each started, on 2026-12-06 and 2026-12-07
+([v0.22.0](../../docs/releases/v0.22.0.md), [v0.23.0](../../docs/releases/v0.23.0.md),
+[v0.25.0](../../docs/releases/v0.25.0.md)); the Wi-Fi bridge ran as sapp_net's second radio on 2026-12-05
+([v0.21.0](../../docs/releases/v0.21.0.md)). On a XIAO ESP32-C5 over USB, driven from a PC, the core and the 802.15.4 mode
+ran on 2026-12-03 ([v0.14.0](../../docs/releases/v0.14.0.md)), and the Wi-Fi, 802.15.4, BLE and ESP-NOW modes each started
+and did one action on 2026-12-07 (v0.23.0). Not recorded as run: ESP-NOW with another device, the CC1101 and nRF24 modules,
+a `usb` image on a Tab5's USB-A port, and the M-Bus wiring from a Tab5.
 
 ## Layout
 
