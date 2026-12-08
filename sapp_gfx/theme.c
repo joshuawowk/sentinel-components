@@ -74,7 +74,9 @@ static void set_init(btn_set_t *b, uint32_t bg, uint32_t fg, uint32_t bg_pr, uin
     bgfg(&b->pressed, bg_pr, fg);
     bgfg(&b->checked, bg_on, fg_on);
     bgfg(&b->checked_pressed, bg_on_pr, fg_on);
-    bgfg(&b->disabled, GFX_C_CARD, GFX_C_MUTED);
+    /* Disabled: the raised fill with MUTED text, so it still reads as a button on a CARD (a CARD fill
+     * there showed only its grey label). MUTED on CARD_HI is 4.6:1. */
+    bgfg(&b->disabled, GFX_C_CARD_HI, GFX_C_MUTED);
 }
 
 static void set_add(lv_obj_t *o, const btn_set_t *b, lv_style_selector_t part)
