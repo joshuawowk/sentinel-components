@@ -101,8 +101,19 @@ void app_main(void)
         e = nvs_flash_init();
     }
     ESP_ERROR_CHECK(e);
+    /* A bool Kconfig option that is off is not defined at all, so print 0 or 1 from #ifdef (lane A, 2026-12-08). */
+#ifdef CONFIG_STRESS_RUN_JPEG
+    const int run_jpeg = 1;
+#else
+    const int run_jpeg = 0;
+#endif
+#ifdef CONFIG_STRESS_RUN_NVS
+    const int run_nvs = 1;
+#else
+    const int run_nvs = 0;
+#endif
     printf("stress: jpeg=%d nvs=%d period=%d ms blob=%d B picture=%dx%d\n",
-           CONFIG_STRESS_RUN_JPEG, CONFIG_STRESS_RUN_NVS, CONFIG_STRESS_NVS_PERIOD_MS,
+           run_jpeg, run_nvs, CONFIG_STRESS_NVS_PERIOD_MS,
            CONFIG_STRESS_NVS_BLOB_BYTES, CONFIG_STRESS_JPEG_WIDTH, CONFIG_STRESS_JPEG_HEIGHT);
 #if CONFIG_STRESS_RUN_JPEG
     xTaskCreatePinnedToCore(jpeg_task, "jpeg", 6144, NULL, 5, NULL, 1);
