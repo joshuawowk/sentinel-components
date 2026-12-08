@@ -320,7 +320,7 @@ jobs:
           done
           mkdir -p out
           cp build-uart/c5-zigbee-uart.bin build-usb/c5-zigbee-usb.bin out/
-          python3 ../../tools/check_c5_image.py out/c5-zigbee-uart.bin out/c5-zigbee-usb.bin
+          python3 ../../tools/c5img_check.py out/c5-zigbee-uart.bin out/c5-zigbee-usb.bin
           lib=managed_components/espressif__esp-zigbee-lib
           {
             cat ../../THIRD-PARTY-NOTICES.md

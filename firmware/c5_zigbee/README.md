@@ -30,7 +30,7 @@ idf.py -B build-uart build && idf.py -B build-uart merge-bin -o c5-zigbee-uart.b
 idf.py -B build-usb -D SDKCONFIG=build-usb/sdkconfig \
     -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
 idf.py -B build-usb merge-bin -o c5-zigbee-usb.bin
-../../tools/check_c5_image.py build-uart/c5-zigbee-uart.bin build-usb/c5-zigbee-usb.bin
+../../tools/c5img_check.py build-uart/c5-zigbee-uart.bin build-usb/c5-zigbee-usb.bin
 idf.py -B build-uart size        # static RAM; the free heap at run time is ZB_STATS (tools/srp.py zb stats)
 ```
 

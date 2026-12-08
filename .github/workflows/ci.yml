@@ -261,9 +261,9 @@ jobs:
           idf.py -B build-usb merge-bin -o c5-zigbee-usb.bin
           mkdir -p out
           cp build-uart/c5-zigbee-uart.bin build-usb/c5-zigbee-usb.bin out/
-          python3 ../../tools/check_c5_image.py out/c5-zigbee-uart.bin out/c5-zigbee-usb.bin
+          python3 ../../tools/c5img_check.py out/c5-zigbee-uart.bin out/c5-zigbee-usb.bin
           # a bare app image must fail the check
-          if python3 ../../tools/check_c5_image.py build-uart/sentinel-c5-zigbee.bin; then echo "the checker passed a bare app"; exit 1; fi
+          if python3 ../../tools/c5img_check.py build-uart/sentinel-c5-zigbee.bin; then echo "the checker passed a bare app"; exit 1; fi
           (cd out && sha256sum c5-zigbee-uart.bin c5-zigbee-usb.bin > c5-zigbee-SHA256SUMS.txt && cat c5-zigbee-SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
