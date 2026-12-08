@@ -840,9 +840,35 @@ static bool repeats(uint8_t code)
     return code == K_BKSP || code == K_DEL || (code >= K_RIGHT && code <= K_UP) || ascii(code, false);
 }
 
+/* A dropdown has no child label: it is known by its text (lv_dropdown_set_text) if it has one, else by
+ * the chosen option. NULL for anything else. The text is valid until the next call. */
+static const char *dropdown_name(lv_obj_t *o)
+{
+#if LV_USE_DROPDOWN
+    static char buf[64];
+    if (!lv_obj_check_type(o, &lv_dropdown_class)) {
+        return NULL;
+    }
+    const char *t = lv_dropdown_get_text(o);
+    if (t && *t) {
+        return t;
+    }
+    buf[0] = 0;
+    lv_dropdown_get_selected_str(o, buf, sizeof(buf));
+    return buf[0] ? buf : NULL;
+#else
+    (void)o;
+    return NULL;
+#endif
+}
+
 /* What a control is known by: its first label that is a word, not an icon or initials. */
 static const char *known_as(lv_obj_t *o, int depth)
 {
+    const char *dd = dropdown_name(o);
+    if (dd) {
+        return strlen(dd) > 0 && isalnum((unsigned char)dd[0]) ? dd : NULL;
+    }
     if (lv_obj_check_type(o, &lv_label_class)) {
         const char *t = lv_label_get_text(o);
         return t && strlen(t) > 2 && isalnum((unsigned char)t[0]) ? t : NULL;
@@ -967,8 +993,18 @@ static uint32_t handle(board_kbd_event_t ev)
         return 0;
     }
     bool raw = r >= 0;
-    /* These may open, close or rebuild what is on screen. */
-    s_dirty |= k == K_ENTER || k == K_KP_ENTER || k == K_SPACE || k == K_ESC;
+    /* These may open, close or rebuild what is on screen, so the group is rebuilt at the next sync.
+     * Not for a dropdown that takes them itself: Enter or Space opens its list or picks from it, Esc
+     * closes the open list. Rebuilding sends the dropdown DEFOCUSED, and LVGL closes the list on it,
+     * so the list Enter had just opened shut at the next tick. (A pick that changes the page still
+     * changes the controls, and a sync rebuilds the group whenever they change.) */
+    bool dd_takes = false;
+#if LV_USE_DROPDOWN
+    if (f && lv_obj_check_type(f, &lv_dropdown_class)) {
+        dd_takes = k != K_ESC || lv_dropdown_is_open(f);
+    }
+#endif
+    s_dirty |= (k == K_ENTER || k == K_KP_ENTER || k == K_SPACE || k == K_ESC) && !dd_takes;
     bool shift = ev.modifier & MOD_SHIFT;
     bool chord = ev.modifier & (MOD_CTRL | MOD_ALT);
 
@@ -1269,6 +1305,10 @@ static const char *key_name(const board_kbd_event_t *e, char *buf, size_t n)
 /* The text of the first label with words in it, after any icon in front of them. */
 static const char *first_words(lv_obj_t *o, int depth)
 {
+    const char *dd = dropdown_name(o);
+    if (dd) {
+        return dd;
+    }
     if (lv_obj_check_type(o, &lv_label_class)) {
         for (const char *t = lv_label_get_text(o); t && *t; t++) {
             if ((*t >= 'A' && *t <= 'Z') || (*t >= 'a' && *t <= 'z') || (*t >= '0' && *t <= '9')) {

@@ -511,6 +511,60 @@ static void test_esc_page_field(void)
     CHECK(exits == 2);
 }
 
+/* A dropdown from the keyboard (Modbus's Port and Baud): Enter opens the list and it stays open through
+ * kbd.c's tick, Down moves the choice, Enter picks it and closes, Esc closes the list without leaving.
+ * Its name is its text, else the chosen option, so a typed digit or letter jumps to it. */
+static void test_dropdown(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *exit = button(scr, 20, 16);
+    gfx_kbd_mark_escape(exit);
+    int exits = 0, changed = 0;
+    lv_obj_add_event_cb(exit, count, LV_EVENT_CLICKED, &exits);
+    lv_obj_t *other = button(scr, 20, 300);
+    lv_obj_t *dd = lv_dropdown_create(scr);
+    lv_obj_set_pos(dd, 400, 300);
+    lv_dropdown_set_options(dd, "9600\n19200\n115200");
+    lv_obj_add_event_cb(dd, count, LV_EVENT_VALUE_CHANGED, &changed);
+    attach();
+    gfx_kbd_focus(dd);
+    tick(NULL);
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd));
+    CHECK(focused() == dd);
+    key(K_DOWN);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd) && focused() == dd);
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(!lv_dropdown_is_open(dd));
+    CHECK(lv_dropdown_get_selected(dd) == 1 && changed == 1);
+    CHECK(focused() == dd);
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd));
+    key(K_ESC);
+    tick(NULL);
+    CHECK(!lv_dropdown_is_open(dd) && exits == 0 && focused() == dd);
+    CHECK(lv_dropdown_get_selected(dd) == 1);
+    /* the name: the chosen option, or the dropdown's own text */
+    const char *name = first_words(dd, 0);
+    CHECK(name && !strcmp(name, "19200"));
+    gfx_kbd_focus(other);
+    key(0x1E);                                      /* '1' */
+    CHECK(focused() == dd);
+    lv_dropdown_set_text(dd, "Baud rate");
+    name = first_words(dd, 0);
+    CHECK(name && !strcmp(name, "Baud rate"));
+    gfx_kbd_focus(other);
+    key(0x05);                                      /* 'b' */
+    CHECK(focused() == dd);
+    /* with the list closed, Esc on the dropdown is the page's way out, as on any control */
+    key(K_ESC);
+    CHECK(exits == 1);
+}
+
 /* Timelapse's shape: the keyboard's CANCEL hides it when it shows, else closes; Cancel closes; an 80 ms
  * filter between the keyboard's CANCEL and the field's (left out here: it can only help). One close per
  * Esc, and none while the keyboard shows. */
@@ -811,7 +865,7 @@ int main(void)
 
     void (*cases[])(void) = {test_close_returns_to_page_focus, test_close_to_opener, test_opener_before_delete,
                              test_stale_app_focus_does_not_win, test_tap_moves_focus, test_tap_leaves_osk,
-                             test_tap_then_other_dialog, test_esc_contract, test_esc_page_field, test_esc_timelapse_shape,
+                             test_tap_then_other_dialog, test_esc_contract, test_esc_page_field, test_dropdown, test_esc_timelapse_shape,
                              test_one_ring_after_esc,
 #ifndef KBD_TEST_OLD_THEME
                              test_form_dialog,
