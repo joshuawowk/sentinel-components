@@ -237,6 +237,14 @@ target_compile_definitions(test_theme PRIVATE
 target_link_libraries(test_theme PRIVATE lvgl_host m)
 add_test(NAME test_theme COMMAND test_theme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
+# sapp_gfx's keyboard focus group (kbd.c, included to reach sync_group()) over LVGL and theme.c, with the
+# board, the console and FreeRTOS queues stubbed (kbd/stub, and fakes in the test).
+add_executable(test_kbd_sync test_kbd_sync.c ${GFX}/theme.c ${GFX}/kbd_nav.c)
+target_include_directories(test_kbd_sync PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/stub ${GFX} ${GFX}/include ${CORE}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_kbd_sync PRIVATE lvgl_host m)
+add_test(NAME test_kbd_sync COMMAND test_kbd_sync)
+
 # sapp_thread's plain-C layers: HDLC-lite and FCS, the Spinel start check, the dataset TLV codec.
 set(THREAD ${CMAKE_CURRENT_LIST_DIR}/../../sapp_thread)
 add_executable(test_thread test_thread.c ${THREAD}/spinel_link.c ${THREAD}/thread_codec.c)
