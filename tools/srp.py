@@ -228,6 +228,8 @@ def parse_status(pl):
     d = dict(zip(keys, vals[:7]))
     d.update(mode=MODES[vals[7]] if vals[7] < len(MODES) else "?", region=REGIONS.get(vals[8], "?"),
              reset_reason=vals[9])
+    if len(pl) >= 33:       # the FPV send queue in KB, 0 when FPV is not running; a C5 older than that sends 31 bytes
+        d["fpv_queue_kb"] = struct.unpack_from("<H", pl, 31)[0]
     return d
 
 

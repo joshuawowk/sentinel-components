@@ -801,6 +801,25 @@ static void teardown(void)
     s_queued = 0;
 }
 
+#if CONFIG_C5R_FPV_FAIL_STAGE
+/* Debug only (off unless CONFIG_C5R_FPV_FAIL_STAGE is set): fail the start after stage n, to
+ * exercise the unwind from there. */
+#define FORCE_FAIL(n) \
+    do { \
+        if (!why && CONFIG_C5R_FPV_FAIL_STAGE == (n)) { \
+            why = "forced failure (C5R_FPV_FAIL_STAGE)"; \
+        } \
+    } while (0)
+#else
+#define FORCE_FAIL(n) ((void)0)
+#endif
+
+/* The send queue's size in KB for stat; 0 when the mode is not running (free_all() clears it). */
+uint16_t c5r_fpv_queue_kb(void)
+{
+    return (uint16_t)(s_txq_size / 1024);
+}
+
 static int start(svc_t *s)
 {
     s_svc = s;
@@ -817,9 +836,17 @@ static int start(svc_t *s)
         if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
             return fail(s, "the event loop would not start");
         }
-        s_mx = xSemaphoreCreateMutex();
-        s_rx_done = xSemaphoreCreateBinary();
-        s_tx_done = xSemaphoreCreateBinary();
+        /* Each is made only if a failed earlier try has not made it already, so a retry does not
+         * leak the ones that worked. */
+        if (!s_mx) {
+            s_mx = xSemaphoreCreateMutex();
+        }
+        if (!s_rx_done) {
+            s_rx_done = xSemaphoreCreateBinary();
+        }
+        if (!s_tx_done) {
+            s_tx_done = xSemaphoreCreateBinary();
+        }
         if (!s_mx || !s_rx_done || !s_tx_done) {
             return fail(s, "no memory");
         }
@@ -843,6 +870,7 @@ static int start(svc_t *s)
     s_queued = 0;
     s_stop = false;
     s_k_over = 0;
+    const uint32_t heap_before = (uint32_t)esp_get_free_heap_size();
     xSemaphoreTake(s_rx_done, 0);
     xSemaphoreTake(s_tx_done, 0);
     fpv_seq_init(&s_seq);
@@ -863,7 +891,7 @@ static int start(svc_t *s)
     for (uint8_t i = 0; !why && i < s_nslots; i++) {
         xQueueSend(s_free_q, &i, 0);
     }
-    for (size_t kb = CONFIG_C5R_FPV_TXBUF_KB; !why && kb >= 8; kb -= 4) {
+    for (size_t kb = CONFIG_C5R_FPV_TXBUF_KB; !why && kb >= 8; kb = fpv_txq_next_kb(kb)) {
         s_txq = xRingbufferCreate(kb * 1024, RINGBUF_TYPE_NOSPLIT);
         if (s_txq) {
             s_txq_size = kb * 1024;
@@ -873,6 +901,7 @@ static int start(svc_t *s)
     if (!why && !s_txq) {
         why = "no memory for the send queue";
     }
+    FORCE_FAIL(1);
     if (!why && xTaskCreate(tx_task, "c5r_fpvtx", TX_STACK, NULL, TX_PRIO, NULL) == pdPASS) {
         s_tx_up = true;
     } else if (!why) {
@@ -883,6 +912,7 @@ static int start(svc_t *s)
     } else if (!why) {
         why = "no memory for the receive task";
     }
+    FORCE_FAIL(2);
 
     /* Wi-Fi with no interface: nothing to transmit, ever. Country US keeps the driver's channel
      * list to North America (it adds nothing to receiving). */
@@ -897,6 +927,7 @@ static int start(svc_t *s)
             s_wifi_inited = true;
         }
     }
+    FORCE_FAIL(3);
     if (!why && (esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK || esp_wifi_set_mode(WIFI_MODE_NULL) != ESP_OK ||
                  esp_wifi_set_country_code("US", false) != ESP_OK)) {
         why = "the Wi-Fi driver refused its settings";
@@ -910,6 +941,7 @@ static int start(svc_t *s)
             s_wifi_started = true;
         }
     }
+    FORCE_FAIL(4);
 #if CONFIG_SOC_WIFI_SUPPORT_5G
     if (!why) {
         esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
@@ -924,12 +956,18 @@ static int start(svc_t *s)
             s_prom_on = true;
         }
     }
+    FORCE_FAIL(5);
     if (!why && esp_wifi_set_channel(SRP_FPV_CHANNEL_DEFAULT, WIFI_SECOND_CHAN_NONE) != ESP_OK) {
         why = "the Wi-Fi driver would not take the channel";
     }
     if (why) {
         ESP_LOGE(TAG, "start failed: %s", why);
         teardown();
+        /* Nothing start() took is held now, so the heap is back to heap_before except what the
+         * netif layer, event loop and Wi-Fi driver keep once made. A figure that falls on every
+         * failed start is a leak: see the device check in the PR that added this line. */
+        ESP_LOGE(TAG, "after the failed start: heap %u, before it %u", (unsigned)esp_get_free_heap_size(),
+                 (unsigned)heap_before);
         return fail(s, why);
     }
     ESP_LOGI(TAG, "FPV receive on channel %u, send queue %u KB, %u slots, heap %u", (unsigned)SRP_FPV_CHANNEL_DEFAULT,

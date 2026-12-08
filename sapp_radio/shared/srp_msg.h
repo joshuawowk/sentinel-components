@@ -41,7 +41,7 @@ enum {
     SRP_T_HELLO      = 0x01,
     /* request: any bytes. reply: the same bytes. */
     SRP_T_PING       = 0x02,
-    /* request: empty. reply: srp_status_t. */
+    /* request: empty. reply: srp_status_t, 33 bytes (31 from a C5 older than the fpv_queue_kb field). */
     SRP_T_STATUS     = 0x03,
     /* request: u32 baud, u8 flags (SRP_BAUD_RTSCTS). reply: empty, at the old rate; both ends
      * then switch, and the C5 reverts unless a good frame arrives within SRP_BAUD_CONFIRM_MS. */
@@ -381,8 +381,13 @@ typedef struct {
     uint8_t mode;
     uint8_t region;
     uint8_t reset_reason;       /* ESP-IDF esp_reset_reason_t */
+    /* Added after v0.27.1, at the end so older clients ignore it: the FPV mode's send queue in KB
+     * (it steps down from C5R_FPV_TXBUF_KB when the heap is short), 0 when FPV is not running. A
+     * 31-byte reply from an older C5 reads as 0. */
+    uint16_t fpv_queue_kb;
 } srp_status_t;
-#define SRP_STATUS_LEN 31u
+#define SRP_STATUS_LEN 31u          /* the smallest reply a client accepts (the original layout) */
+#define SRP_STATUS_LEN_FULL 33u     /* what the C5 sends now */
 
 size_t srp_hello_put(uint8_t *out, size_t cap, const srp_hello_t *h);
 bool srp_hello_get(const uint8_t *in, size_t len, srp_hello_t *h);

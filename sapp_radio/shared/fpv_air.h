@@ -304,6 +304,11 @@ bool fpv_airstats_get(const uint8_t *raw, size_t len, fpv_airstats_t *out);
 /* Names of the air unit's Wi-Fi rates (fpv_rate_t values 0-29): "MCS3", "54M"... */
 const char *fpv_rate_name(uint8_t rate);
 
+/* The send queue sizes the C5 tries, largest first: `kb` is the first (the configured size), then 4 KB
+ * less each time down to 8 KB. Returns the next size to try after `kb` failed to allocate, or 0 when
+ * 8 KB was the last. Also 0 for a `kb` below 8, so a loop on it ends. */
+size_t fpv_txq_next_kb(size_t kb);
+
 #ifdef __cplusplus
 }
 #endif
