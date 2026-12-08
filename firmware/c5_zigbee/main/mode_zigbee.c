@@ -567,7 +567,10 @@ static esp_err_t register_device(void)
         .app_device_id = EZB_ZHA_RANGE_EXTENDER_DEVICE_ID,
         .app_device_version = 0,
     };
-    ezb_af_ep_desc_t ep = ezb_af_create_endpoint_desc(&ep_cfg);
+    /* A gateway endpoint: the library's ZCL command send (zcl_cmd_to_packet) otherwise insists the source endpoint
+     * holds a client-side cluster of the one being read, and fails with NOT_FOUND before anything goes on air. The
+     * gateway flag exempts the endpoint from that check, so ZCL_READ can address any cluster of a remote device. */
+    ezb_af_ep_desc_t ep = ezb_af_create_gateway_endpoint(&ep_cfg);
     ESP_RETURN_ON_FALSE(ep, ESP_ERR_NO_MEM, TAG, "endpoint");
     ezb_zcl_basic_cluster_server_config_t basic_cfg = {
         .zcl_version = EZB_ZCL_BASIC_ZCL_VERSION_DEFAULT_VALUE,
