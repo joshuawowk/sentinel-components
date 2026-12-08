@@ -421,12 +421,12 @@ static void page_buttons(void)
     /* Assertions on the live objects, before the page is saved. */
     static const uint32_t want_bg[6][NSTATES] = {
         /* normal, pressed, checked, checked+pressed, disabled, focused */
-        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD, GFX_C_CARD_HI},
-        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD, GFX_C_CARD_HI},
-        {GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD, GFX_C_ACCENT},
-        {GFX_C_BAD, 0xE24A50, GFX_C_BAD, 0xE24A50, GFX_C_CARD, GFX_C_BAD},
+        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_CARD_HI},
+        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_CARD_HI},
+        {GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_ACCENT},
+        {GFX_C_BAD, 0xE24A50, GFX_C_BAD, 0xE24A50, GFX_C_CARD_HI, GFX_C_BAD},
         {0, GFX_C_CARD_HI, GFX_C_ACCENT, GFX_C_ACCENT_PR, 0, 0},      /* 0: transparent, checked below */
-        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD, GFX_C_CARD_HI},
+        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_CARD_HI},
     };
     for (int k = 0; k < 6; k++) {
         for (int s = 0; s < NSTATES; s++) {
@@ -478,12 +478,12 @@ static void page_buttons(void)
 
     /* Pixels: a spot inside the button, left of its label. */
     static const uint32_t pix[6][NSTATES] = {
-        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD, GFX_C_CARD_HI},
-        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD, GFX_C_CARD_HI},
-        {GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD, GFX_C_ACCENT},
-        {GFX_C_BAD, 0xE24A50, GFX_C_BAD, 0xE24A50, GFX_C_CARD, GFX_C_BAD},
+        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_CARD_HI},
+        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_CARD_HI},
+        {GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_ACCENT},
+        {GFX_C_BAD, 0xE24A50, GFX_C_BAD, 0xE24A50, GFX_C_CARD_HI, GFX_C_BAD},
         {0, 0, 0, 0, 0, 0},
-        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD, GFX_C_CARD_HI},
+        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_CARD_HI},
     };
     for (int k = 0; k < 6; k++) {
         for (int s = 0; s < NSTATES; s++) {

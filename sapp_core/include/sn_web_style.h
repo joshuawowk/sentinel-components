@@ -36,7 +36,7 @@
     ".ghost{background:transparent;border:1px solid var(--line)}\n" \
     ".ghost:hover{background:var(--card);filter:none}\n" \
     ".ghost:active{background:var(--card-hi)}\n" \
-    "button:disabled,.primary:disabled,.danger:disabled,.ghost:disabled{background:var(--card);color:var(--muted);filter:none;cursor:default}\n" \
+    "button:disabled,.primary:disabled,.danger:disabled,.ghost:disabled{background:var(--card-hi);color:var(--muted);filter:none;cursor:default}\n" \
     ":focus-visible{outline:3px solid var(--text);outline-offset:2px}\n" \
     "input,select,textarea{min-height:44px;padding:8px 12px;border:2px solid var(--edge);border-radius:12px;background:var(--card);color:var(--text);font:inherit}\n" \
     "input:focus,select:focus,textarea:focus{border-color:var(--accent)}\n" \

@@ -60,7 +60,7 @@ text on `--bg` or `--card` (`.bad`); never text on `--card-hi` (4.22:1) or `--li
 | `.primary` | `--accent` with `--accent-fg` text; active `--accent-pr` |
 | `.danger` | `--bad` with `--accent-fg` text |
 | `.ghost` | transparent, 1px `--line` border |
-| `:disabled` | `--card` with `--muted` text (buttons) |
+| `:disabled` | `--card-hi` with `--muted` text (buttons), so a disabled button still shows its shape on a `.card` |
 | `:focus-visible` | 3px `--text` outline, offset 2 |
 | `input`, `select`, `textarea` | `--card`, 2px `--edge` border, radius 12, min-height 44; focus border `--accent`; placeholder `--muted` |
 | checkbox, radio, range, `progress` | `accent-color: var(--accent)` |
