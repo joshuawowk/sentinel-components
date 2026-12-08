@@ -1,0 +1,4 @@
+dependencies:
+  # The OpenThread host part needs 6.1 (its Spinel interface is built against ESP-IDF 6.1's
+  # private headers); on older versions only the codecs build.
+  idf: ">=5.4"
