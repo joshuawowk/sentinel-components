@@ -236,3 +236,9 @@ target_compile_definitions(test_theme PRIVATE
     WEB_MIRROR_HTML="${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror/page.html")
 target_link_libraries(test_theme PRIVATE lvgl_host m)
 add_test(NAME test_theme COMMAND test_theme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# sapp_thread's plain-C layers: HDLC-lite and FCS, the Spinel start check, the dataset TLV codec.
+set(THREAD ${CMAKE_CURRENT_LIST_DIR}/../../sapp_thread)
+add_executable(test_thread test_thread.c ${THREAD}/spinel_link.c ${THREAD}/thread_codec.c)
+target_include_directories(test_thread PRIVATE ${THREAD})
+add_test(NAME test_thread COMMAND test_thread)
