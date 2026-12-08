@@ -101,18 +101,20 @@ in the image header is 8 MB, as in the C5 radio service's images.
 (`c5img_check()` and `c5_regions()` in sentinel-bootloader's `c5img.c`): 0xFF before 0x2000; 0xE9
 at 0x2000; chip id 0x0017 (ESP32-C5) at 0x200C; the partition table magic AA50 at 0x8000; the
 factory app at 0x10000 with 0xE9 at its start and no bigger than its partition; under 16 MB. It
-is a reimplementation, not the launcher's code: the images have not been through `c5fw`. The
-launcher's "is it running" check reads the C5's console for a few seconds after the switch and
+is a reimplementation, not the launcher's code. On 2026-12-08 launcher v0.1.26 downloaded the
+v0.26.0 `uart` image, wrote it and started it on a Tab5's C5 ([v0.27.0](../../docs/releases/v0.27.0.md)).
+The launcher's "is it running" check reads the C5's console for a few seconds after the switch and
 fails the image only on a crash or boot-loop banner, so an RCP with a quiet console passes it
-(read from the source, not run).
+(read from the source; that switch went through).
 
 ## Reset
 
 The Tab5 has no wire to the C5's reset or boot pins: `c5fw` resets and flashes the C5 over its USB
 port. So the P4's OpenThread host cannot reset the RCP with a pin. The way left is in band: the
 host sends Spinel's reset command, and the RCP restarts and answers with a reset notification.
-The OpenThread host driver is expected to send it when it starts (not checked in its source), and
-none of this has been tried against this image.
+The OpenThread host driver is expected to send it when it starts (not checked in its source).
+`sapp_thread`'s start resets the RCP in band, and on 2026-12-08 Thread Bench's start went through
+to the RCP's version string and "Ready" on the `uart` image; the `usb` image has not been tried.
 
 ## Tested
 
@@ -128,21 +130,30 @@ from the backup and the read-back hash matched:
   (`ESP-ROM:esp32c5-eco2-...`), which the chip writes before any image code runs. A host sees
   those bytes ahead of the first frame.
 
-No network was scanned, joined or formed. The `uart` image has not been run.
+No network was scanned, joined or formed in that test, and the `uart` image was not run.
+
+On 2026-12-08, on a Tab5 whose C5 is the Waveshare kit (CH343 bridge on USB-A), the v0.26.0 `uart` image ran at 460800
+baud under Thread Bench v0.1.0 (`sapp_thread`): it scanned, formed a network as leader, joined a XIAO ESP32-C5's network as
+child and then router, and pinged it 5 of 5 ([v0.27.0](../../docs/releases/v0.27.0.md)). Thread Bench then ran 22 stops on
+the C5's `thread-rcp` image the same day (v0.27.1 notes).
 
 ## Not tested yet
 
-- The `uart` image: boot, and Spinel over UART0, from a PC and from the Tab5's P4.
-- The `usb` image on a Tab5's USB-A port, and with a real host (`ot-daemon`, `pyspinel`) rather than
-  one hand-made request.
-- The in-band reset, from a cold start and while the RCP is running.
-- 460800 baud through a CH34x and a CP210x bridge, and the XIAO's wiring to the Tab5.
+- The `uart` image from a PC, and over the Tab5's own UART2 wiring (GPIO 37 and 38); the Tab5's P4 ran it through the
+  Waveshare kit's CH343 bridge on 2026-12-08.
+- The `usb` image on a Tab5's USB-A port, and either image with a real host (`ot-daemon`, `pyspinel`): the Tab5's
+  OpenThread host ran only the `uart` image.
+- The in-band reset on the `usb` image (on the `uart` image Thread Bench's start went through it on 2026-12-08).
+- 460800 baud through a CP210x bridge, and the XIAO's wiring to the Tab5 (a CH343 bridge ran at 460800 on 2026-12-08).
 - What UART0 carries at reset on the `usb` image (its ROM banner on UART0, if any).
-- That `c5fw` writes, restores and starts the image: only its checks were reproduced.
-- The release workflow's `thread-pick`, `thread-build` and `thread-attach` jobs, which run for a
-  release and have not run yet. CI runs `build.sh`, which is what `thread-build` runs.
+- That `c5fw` writes, restores and starts the `usb` image: on 2026-12-08 launcher v0.1.26 wrote and started the `uart`
+  image and then put the C5 back on its earlier radio image.
+- The release workflow's `thread-pick`, `thread-build` and `thread-attach` jobs: the launcher downloaded the v0.26.0
+  `uart` image on 2026-12-08, and the notes record no result for the jobs themselves. CI runs `build.sh`, which is what
+  `thread-build` runs.
 - Flash sizes other than 8 MB, and the C5's other boards.
-- Any Thread network, border router or Matter use: this directory is only the C5's half.
+- Border router or Matter use: this directory is only the C5's half. Thread Bench formed and joined a network on
+  2026-12-08 (above).
 
 ## Releases
 

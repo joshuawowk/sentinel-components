@@ -73,6 +73,11 @@ private network of your own `zb form CHANNEL`, `zb permit 60`, `zb devices`, `zb
 `srp.py` header). Always name the channel; never run `zb join` or `zb form` near a network you do not own on that channel.
 `zb join CHANNELS SECONDS EXTPAN` limits a join to one extended PAN ID; `zb stop factory` forgets a held network.
 
-Not run on a device as of this version (they need a second Zigbee device): a join that finds a network, `MGMT_LQI`,
-`DISCOVER` and `ZCL_READ` against another device, `PERMIT` via `ezb_bdb_open_network` with a device joining, a ZCL
-read answer with a malformed string length, a leave-with-rejoin. The pull request lists what was run.
+Hardware status: the release notes record 2026-12-08 runs on a XIAO ESP32-C5 alone from a PC over USB
+([v0.26.0](../../docs/releases/v0.26.0.md), [v0.27.0](../../docs/releases/v0.27.0.md)) and, in the v0.27.1 notes, on a Tab5
+with the Waveshare kit on USB-A (`c5-zigbee-uart.bin`), a XIAO as the second Zigbee node and Zigbee Doctor as the client:
+join, form, leave, permit-join, Active_EP, ZCL reads as router and as coordinator, and a C5 restart from the app. Not recorded as run (the
+v0.27.0 notes list them as untested and the v0.27.1 notes do not name them): `MGMT_LQI` and `DEVICES` against real
+devices, simple descriptors requested from another device, leave with rejoin, `PERMIT` to another target, `FACTORY_NEW`
+on a held network, and a ZCL read answer with a malformed string length (host tests only). Also not run: Active_EP sent by
+the Tab5 as a router (the v0.27.1 notes).
