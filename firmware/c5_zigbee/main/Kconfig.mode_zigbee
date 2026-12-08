@@ -5,8 +5,8 @@ config C5R_MODE_ZIGBEE
     depends on ZB_ENABLED && SOC_IEEE802154_SUPPORTED
     default y
     help
-        Lets the Tab5 read a Zigbee network through the stack: its state, the neighbour and route
-        tables, live link quality, and beacon and energy scans. The stack starts when the Tab5
+        Lets the Tab5 read and drive a Zigbee network through the stack: form or join one, permit-join, leave, its state, the neighbour and route
+        tables, live link quality, remote neighbour tables, endpoints, descriptors and attributes, and beacon and energy scans. The stack starts when the Tab5
         asks for the mode and cannot be stopped again, so leaving the mode restarts the C5.
 
 config C5R_ZB_MAX_TX_DBM

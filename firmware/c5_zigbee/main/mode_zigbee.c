@@ -1,11 +1,15 @@
 /*
- * Zigbee radio mode (SRP_MODE_ZIGBEE): the stack's own view of a Zigbee network, read side. Message
- * types 0x90-0x9F and their payloads: srp_msg.h and sapp_radio/shared/srp_zigbee.h.
+ * Zigbee radio mode (SRP_MODE_ZIGBEE): a Zigbee network seen and driven through the stack. Message types
+ * 0x90-0x9F and their payloads: srp_msg.h and sapp_radio/shared/srp_zigbee.h.
  *
- * Answered here: NET, STATE, NBR, ROUTE, LINK, SCAN and STATS (and the RESULT event). The other types in
- * the range answer SRP_ERR_UNSUPPORTED. The mode only reads, with two exceptions the Tab5 must ask for:
- * a beacon scan sends beacon requests, and NET (join, form) takes part in a network. Starting the mode
+ * Answered here: NET (join as a router, form as the coordinator), STATE, PERMIT, LEAVE (this C5 only), NBR,
+ * ROUTE, MGMT_LQI, LINK, DEVICES, DISCOVER, ZCL_READ, SCAN and STATS (and the RESULT event). ZCL_WRITE and
+ * OTA answer SRP_ERR_UNSUPPORTED. Nothing transmits until the Tab5 asks: a beacon scan sends beacon requests,
+ * NET takes part in a network, and the rest talk to a device of the network this C5 is on. Starting the mode
  * starts the stack with no commissioning, so on a factory-new C5 nothing is sent until a request says so.
+ * One request that waits on air (PERMIT or MGMT_LQI to another device, LEAVE, DISCOVER, ZCL_READ) runs at a
+ * time. The network key of a network this C5 forms is made here from the hardware random generator, handed to
+ * the stack, and never read back, logged or sent.
  *
  * The stack cannot be stopped and started again in this process (leaks, and the trust centre link key is
  * lost: esp-zigbee-sdk issue 917), so start() works once and stop() restarts the C5 a moment after the
@@ -24,6 +28,7 @@
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_zigbee.h"
@@ -48,6 +53,8 @@ static const char *TAG = "c5r_zb";
 #define SCAN_STUCK_MS        30000             /* a scan that never reported its end is forgotten after this */
 #define LINK_TRACK_MAX             48                /* neighbours the sampler tracks */
 #define ENERGY_MAX           16
+#define REQ_STUCK_MS         20000             /* a request that never got its answer is given up after this */
+#define DEV_MAX              32                /* devices learnt from announcements */
 
 static svc_t *s_svc;
 static SemaphoreHandle_t s_up;              /* given by the stack task once the stack is started or has failed */
@@ -84,6 +91,24 @@ typedef struct {
 } link_prev_t;
 static link_prev_t s_prev[LINK_TRACK_MAX];
 static volatile bool s_link_on;
+
+/* The one request that waits on air. Slot taken by a handler, released by the stack's callback or the timer. */
+enum { REQ_NONE, REQ_PERMIT, REQ_LEAVE, REQ_LQI, REQ_DISC, REQ_READ };
+static uint8_t s_req;
+static uint16_t s_req_token, s_req_short, s_req_cluster;
+static uint8_t s_req_what, s_req_ep;
+static esp_timer_handle_t s_req_timer;
+
+/* Devices learnt from device announcements (the neighbour table does not hold a router's children). */
+typedef struct {
+    bool used;
+    uint16_t short_addr;
+    uint8_t ieee[SRP_ZB_ADDR_LEN];
+    uint8_t node_type;
+    uint32_t seen_ms;
+} dev_t_;
+static dev_t_ s_devs[DEV_MAX];
+static srp_zb_dev_t s_dev_all[SRP_ZB_LIST_MAX + DEV_MAX];
 
 static int bad(svc_t *s, const char *why)
 {
@@ -183,14 +208,51 @@ static void set_state(uint8_t state)
     }
 }
 
-static void send_result(uint8_t cls, uint8_t status, const char *text)
+static void send_result_tok(uint16_t token, uint8_t cls, uint8_t status, const char *text)
 {
     uint8_t buf[SRP_ZB_RESULT_HDR_LEN + SRP_ZB_RESULT_TEXT_MAX];
-    srp_zb_result_t r = {.token = 0, .cls = cls, .status = status, .text = text, .text_len = text ? (uint8_t)strlen(text) : 0};
+    srp_zb_result_t r = {.token = token, .cls = cls, .status = status, .text = text, .text_len = text ? (uint8_t)strlen(text) : 0};
     size_t n = srp_zb_result_put(buf, sizeof(buf), &r);
     if (s_svc && n) {
         svc_event(s_svc, SRP_T_ZB_RESULT, buf, n);
     }
+}
+
+static void send_result(uint8_t cls, uint8_t status, const char *text)
+{
+    send_result_tok(0, cls, status, text);
+}
+
+static bool req_take(uint8_t kind, uint16_t token)
+{
+    uint8_t none = REQ_NONE;
+    if (!__atomic_compare_exchange_n(&s_req, &none, kind, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        return false;
+    }
+    s_req_token = token;
+    esp_timer_start_once(s_req_timer, (uint64_t)REQ_STUCK_MS * 1000);
+    return true;
+}
+
+static void req_done(void)
+{
+    esp_timer_stop(s_req_timer);
+    __atomic_store_n(&s_req, REQ_NONE, __ATOMIC_SEQ_CST);
+}
+
+static void req_timeout(void *arg)
+{
+    (void)arg;
+    if (s_req != REQ_NONE) {
+        ESP_LOGW(TAG, "request %u got no answer", (unsigned)s_req);
+        send_result_tok(s_req_token, SRP_ZB_RES_STACK, 1, "no answer");
+        __atomic_store_n(&s_req, REQ_NONE, __ATOMIC_SEQ_CST);
+    }
+}
+
+static bool on_network(void)
+{
+    return s_state == SRP_ZB_ST_JOINED || s_state == SRP_ZB_ST_FORMED;
 }
 
 /* --- commissioning, which only a NET request starts --- */
@@ -255,6 +317,8 @@ static bool app_signal_handler(const ezb_app_signal_t *sig)
     case EZB_BDB_SIGNAL_FORMATION: {
         ezb_bdb_comm_status_t status = *(const ezb_bdb_comm_status_t *)ezb_app_signal_get_params(sig);
         s_want = SRP_ZB_NET_STOP;
+        ESP_LOGI(TAG, "formation signal: status %d, channel %u, PAN 0x%04x", (int)status, (unsigned)ezb_nwk_get_current_channel(),
+                 (unsigned)ezb_nwk_get_panid());
         if (status == EZB_BDB_STATUS_SUCCESS) {
             set_state(SRP_ZB_ST_FORMED);
         } else {
@@ -263,10 +327,99 @@ static bool app_signal_handler(const ezb_app_signal_t *sig)
         }
         break;
     }
+    case EZB_NWK_SIGNAL_PERMIT_JOIN_STATUS: {
+        uint8_t secs = ((const ezb_nwk_signal_permit_join_status_params_t *)ezb_app_signal_get_params(sig))->duration;
+        uint8_t buf[SRP_ZB_PERMIT_EV_LEN];
+        ESP_LOGI(TAG, "permit join: %u s", (unsigned)secs);
+        if (s_svc && srp_zb_permit_ev_put(buf, sizeof(buf), secs)) {
+            svc_event(s_svc, SRP_T_ZB_PERMIT, buf, sizeof(buf));
+        }
+        break;
+    }
+    case EZB_ZDO_SIGNAL_DEVICE_ANNCE: {
+        const ezb_zdo_signal_device_annce_params_t *p = ezb_app_signal_get_params(sig);
+        int slot = -1;
+        for (int i = 0; i < DEV_MAX; i++) {
+            if (s_devs[i].used && s_devs[i].short_addr == p->short_addr) {
+                slot = i;
+                break;
+            }
+            if (slot < 0 && !s_devs[i].used) {
+                slot = i;
+            }
+        }
+        if (slot < 0) {         /* full: the one heard from longest ago makes room */
+            slot = 0;
+            for (int i = 1; i < DEV_MAX; i++) {
+                if ((int32_t)(s_devs[slot].seen_ms - s_devs[i].seen_ms) > 0) {
+                    slot = i;
+                }
+            }
+        }
+        s_devs[slot].used = true;
+        s_devs[slot].short_addr = p->short_addr;
+        memcpy(s_devs[slot].ieee, &p->device_addr, SRP_ZB_ADDR_LEN);
+        s_devs[slot].node_type = (p->capability & 0x02) ? SRP_ZB_ROLE_ROUTER : SRP_ZB_ROLE_END_DEVICE;   /* MAC capability bit 1: full function device */
+        s_devs[slot].seen_ms = now_ms();
+        break;
+    }
+    case EZB_ZDO_SIGNAL_LEAVE: {
+        ESP_LOGI(TAG, "left the network (type %u)", (unsigned)((const ezb_zdo_signal_leave_params_t *)ezb_app_signal_get_params(sig))->leave_type);
+        memset(s_devs, 0, sizeof(s_devs));
+        s_want = SRP_ZB_NET_STOP;
+        set_state(SRP_ZB_ST_IDLE);
+        if (s_req == REQ_LEAVE) {
+            send_result_tok(s_req_token, SRP_ZB_RES_OK, 0, "left the network");
+            req_done();
+        } else {
+            send_result(SRP_ZB_RES_STACK, 2, "left the network");
+        }
+        break;
+    }
     default:
         break;
     }
     return true;
+}
+
+/* ZCL read responses arrive here, on the stack's task. */
+static void zcl_action(ezb_zcl_core_action_callback_id_t id, void *message)
+{
+    if (id != EZB_ZCL_CORE_READ_ATTR_RSP_CB_ID || !message) {
+        return;
+    }
+    ezb_zcl_cmd_read_attr_rsp_message_t *m = message;
+    m->out.result = EZB_ZCL_STATUS_SUCCESS;
+    if (s_req != REQ_READ || m->info.cluster_id != s_req_cluster) {
+        return;
+    }
+    static uint8_t ev[SRP_ZB_READ_EV_HDR_LEN + SRP_ZB_READ_MAX * (SRP_ZB_READ_REC_HDR_LEN + SRP_ZB_VALUE_MAX)];
+    size_t len = 0;
+    if (!srp_zb_read_ev_begin(ev, sizeof(ev), &len, s_req_token, s_req_short, s_req_ep, s_req_cluster)) {
+        return;
+    }
+    for (const ezb_zcl_read_attr_rsp_variable_t *v = m->in.variables; v; v = v->next) {
+        size_t vl = 0;
+        if (v->status == EZB_ZCL_STATUS_SUCCESS && v->attr_value) {
+            vl = srp_zb_zcl_value_len(v->attr_type, v->attr_value, SRP_ZB_VALUE_MAX * 4u);
+        }
+        if (!srp_zb_read_ev_add(ev, sizeof(ev), &len, v->attr_id, v->status, v->attr_type, v->attr_value, vl)) {
+            break;
+        }
+    }
+    req_done();
+    if (s_svc) {
+        svc_event(s_svc, SRP_T_ZB_ZCL_READ, ev, len);
+    }
+}
+
+static void zcl_cnf(ezb_af_user_cnf_t *cnf, void *ctx)
+{
+    (void)ctx;
+    if (cnf && cnf->status != 0 && s_req == REQ_READ) {
+        send_result_tok(s_req_token, SRP_ZB_RES_APS, cnf->status, "the read was not delivered");
+        req_done();
+    }
 }
 
 /* A router that answers as a range extender: Basic server only. Adapted from the router's zb_model.c. */
@@ -317,6 +470,7 @@ static void stack_task(void *arg)
         ezb_nwk_set_max_children(CONFIG_C5R_ZB_MAX_CHILDREN);
         ezb_set_tx_power(cap);
         ezb_app_signal_add_handler(app_signal_handler);
+        ezb_zcl_core_action_handler_register(zcl_action);
         err = register_device();
     }
     if (err == ESP_OK) {
@@ -410,29 +564,57 @@ static int h_net(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, siz
     if (!zb_lock()) {
         return busy(s, "the stack is busy");
     }
-    s_net_mask = n.channel_mask ? n.channel_mask : SRP_ZB_CH_ALL;
+    s_net_mask = n.channel_mask ? n.channel_mask : (n.op == SRP_ZB_NET_FORM ? SRP_ZB_FORM_DEFAULT_MASK : SRP_ZB_CH_ALL);
     s_tx_req = n.tx_dbm;
     apply_power(s);
     ezb_bdb_set_primary_channel_set(s_net_mask);
     ezb_bdb_set_secondary_channel_set(s_net_mask);
     ezb_err_t err = EZB_ERR_NONE;
+    const char *what = "the stack refused";
     if (n.op == SRP_ZB_NET_JOIN) {
-        s_want = SRP_ZB_NET_JOIN;
-        set_state(SRP_ZB_ST_SEARCHING);
-        err = ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
+        err = ezb_nwk_set_device_type(EZB_NWK_DEVICE_TYPE_ROUTER);      /* it may have been the coordinator before a leave */
+        if (err == EZB_ERR_NONE) {
+            s_want = SRP_ZB_NET_JOIN;
+            set_state(SRP_ZB_ST_SEARCHING);
+            err = ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_STEERING);
+        }
     } else {
         err = ezb_nwk_set_device_type(EZB_NWK_DEVICE_TYPE_COORDINATOR);
-        if (err == EZB_ERR_NONE) {
-            s_want = SRP_ZB_NET_FORM;
-            set_state(SRP_ZB_ST_FORMING);
-            err = ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_FORMATION);
+        if (err != EZB_ERR_NONE) {
+            what = "the stack would not become the coordinator";
+        } else {
+            /* A private network: its own PAN ID, extended PAN ID and network key, none of them from a table. The key
+             * is handed to the stack and wiped; nothing reads it back or logs it. */
+            uint8_t key[16];
+            ezb_extpanid_t epid;
+            uint16_t pan;
+            do {
+                esp_fill_random(&epid, sizeof(epid));
+            } while (epid.u64 == 0);
+            do {
+                esp_fill_random(&pan, sizeof(pan));
+            } while (pan == 0 || pan >= 0xFFF8);
+            ezb_nwk_set_extended_panid(&epid);
+            ezb_nwk_set_panid(pan);
+            esp_fill_random(key, sizeof(key));
+            err = ezb_secur_set_network_key(key);
+            memset((void *)key, 0, sizeof(key));
+            __asm__ volatile("" : : "r"(key) : "memory");     /* keep the wipe */
+            if (err != EZB_ERR_NONE) {
+                what = "the stack would not take a network key";
+            } else {
+                s_want = SRP_ZB_NET_FORM;
+                set_state(SRP_ZB_ST_FORMING);
+                err = ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_FORMATION);
+            }
         }
     }
     zb_unlock();
     if (err != EZB_ERR_NONE) {
+        ESP_LOGW(TAG, "NET op %u: error %d (%s)", (unsigned)n.op, (int)err, what);
         s_want = SRP_ZB_NET_STOP;
         set_state(SRP_ZB_ST_IDLE);
-        svc_err_text(s, "the stack refused");
+        svc_err_text(s, what);
         return SRP_ERR_INTERNAL;
     }
     return SRP_OK;
@@ -722,6 +904,403 @@ static int h_link(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, si
     return SRP_OK;
 }
 
+/* --- the write side: one request that waits on air at a time --- */
+
+static uint8_t zdo_status_of(ezb_err_t err, uint8_t rsp_status)
+{
+    return err == EZB_ERR_NONE ? rsp_status : (uint8_t)EZB_ZDP_STATUS_TIMEOUT;
+}
+
+static void permit_cb(const ezb_zdo_nwk_mgmt_permit_joining_req_result_t *r, void *ctx)
+{
+    (void)ctx;
+    if (s_req != REQ_PERMIT) {
+        return;
+    }
+    if (r && r->error == EZB_ERR_NONE && (!r->rsp || r->rsp->status == EZB_ZDP_STATUS_SUCCESS)) {
+        send_result_tok(s_req_token, SRP_ZB_RES_OK, 0, NULL);
+    } else {
+        send_result_tok(s_req_token, SRP_ZB_RES_ZDO, r ? zdo_status_of(r->error, r->rsp ? r->rsp->status : 0) : (uint8_t)EZB_ZDP_STATUS_TIMEOUT, "permit join failed");
+    }
+    req_done();
+}
+
+static int h_permit(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
+{
+    (void)rsp;
+    (void)cap;
+    int rc = guard(s);
+    srp_zb_permit_t p;
+    if (rc != SRP_OK) {
+        return rc;
+    }
+    if (!srp_zb_permit_get(req->payload, req->len, &p)) {
+        return bad(s, "PERMIT: seconds, target short address and token");
+    }
+    if (!on_network()) {
+        return busy(s, "not on a network");
+    }
+    *rsp_len = 0;
+    if (p.target == SRP_ZB_TARGET_SELF) {
+        if (!zb_lock()) {
+            return busy(s, "the stack is busy");
+        }
+        ezb_err_t err = p.seconds == 0 ? ezb_bdb_close_network() : ezb_bdb_open_network(p.seconds);
+        zb_unlock();
+        if (err != EZB_ERR_NONE) {
+            svc_err_text(s, "the stack refused");
+            return SRP_ERR_INTERNAL;
+        }
+        return SRP_OK;
+    }
+    if (!req_take(REQ_PERMIT, p.token)) {
+        return busy(s, "another request is waiting for its answer");
+    }
+    ezb_zdo_nwk_mgmt_permit_joining_req_t q = {.dst_nwk_addr = p.target, .field = {.permit_duration = p.seconds, .tc_significance = 1},
+                                               .cb = permit_cb, .user_ctx = NULL};
+    if (!zb_lock()) {
+        req_done();
+        return busy(s, "the stack is busy");
+    }
+    ezb_err_t err = ezb_zdo_nwk_mgmt_permit_joining_req(&q);
+    zb_unlock();
+    if (err != EZB_ERR_NONE) {
+        req_done();
+        svc_err_text(s, "the stack refused the request");
+        return SRP_ERR_INTERNAL;
+    }
+    return SRP_OK;
+}
+
+static int h_leave(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
+{
+    (void)rsp;
+    (void)cap;
+    int rc = guard(s);
+    srp_zb_leave_t l;
+    if (rc != SRP_OK) {
+        return rc;
+    }
+    if (!srp_zb_leave_get(req->payload, req->len, &l)) {
+        return bad(s, "LEAVE: target, flags and token");
+    }
+    if (l.target != SRP_ZB_TARGET_SELF || l.flags != 0) {
+        svc_err_text(s, "only this C5 can leave; removing other devices is not built");
+        return SRP_ERR_DENIED;
+    }
+    if (!on_network()) {
+        return busy(s, "not on a network");
+    }
+    *rsp_len = 0;
+    if (!req_take(REQ_LEAVE, l.token)) {
+        return busy(s, "another request is waiting for its answer");
+    }
+    if (!zb_lock()) {
+        req_done();
+        return busy(s, "the stack is busy");
+    }
+    ezb_bdb_reset_via_local_action();           /* leaves and forgets the network; the LEAVE signal ends it */
+    zb_unlock();
+    return SRP_OK;
+}
+
+static void lqi_cb(const ezb_zdo_nwk_mgmt_lqi_req_result_t *r, void *ctx)
+{
+    (void)ctx;
+    static uint8_t ev[SRP_ZB_LQI_EV_HDR_LEN + SRP_ZB_LQI_MAX * SRP_ZB_LQI_REC_LEN];
+    srp_zb_lqi_rec_t rec[SRP_ZB_LQI_MAX];
+    if (s_req != REQ_LQI) {
+        return;
+    }
+    if (!r || r->error != EZB_ERR_NONE || !r->rsp) {
+        send_result_tok(s_req_token, SRP_ZB_RES_ZDO, (uint8_t)EZB_ZDP_STATUS_TIMEOUT, "mgmt_lqi: no answer");
+        req_done();
+        return;
+    }
+    const ezb_zdp_nwk_mgmt_lqi_rsp_field_t *f = r->rsp;
+    uint8_t n = 0;
+    for (; f->status == EZB_ZDP_STATUS_SUCCESS && f->neighbor_table_list && n < f->neighbor_table_list_count && n < SRP_ZB_LQI_MAX; n++) {
+        const ezb_zdp_nwk_mgmt_lqi_neighbor_table_entry_t *e = &f->neighbor_table_list[n];
+        memset(&rec[n], 0, sizeof(rec[n]));
+        rec[n].short_addr = e->nwk_addr;
+        memcpy(rec[n].ieee, &e->extended_addr, SRP_ZB_ADDR_LEN);
+        rec[n].dev_type = e->device_type;
+        rec[n].relationship = e->affinity <= 3 ? e->affinity : 3;
+        rec[n].flags = (e->rx_on_when_idle == 1 ? SRP_ZB_LQI_F_RX_ON : 0) | (e->permit_joining == 1 ? SRP_ZB_LQI_F_PERMIT : 0);
+        rec[n].depth = e->device_depth;
+        rec[n].lqi = e->lqa;
+    }
+    size_t len = srp_zb_lqi_ev_put(ev, sizeof(ev), s_req_token, f->status, s_req_short, f->neighbor_table_entries, f->start_index, rec, n);
+    req_done();
+    if (s_svc && len) {
+        svc_event(s_svc, SRP_T_ZB_MGMT_LQI, ev, len);
+    }
+}
+
+static int h_mgmt_lqi(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
+{
+    (void)rsp;
+    (void)cap;
+    int rc = guard(s);
+    srp_zb_lqi_req_t q;
+    if (rc != SRP_OK) {
+        return rc;
+    }
+    if (!srp_zb_lqi_req_get(req->payload, req->len, &q)) {
+        return bad(s, "MGMT_LQI: target short address, start index and token");
+    }
+    if (!on_network()) {
+        return busy(s, "not on a network");
+    }
+    *rsp_len = 0;
+    if (!req_take(REQ_LQI, q.token)) {
+        return busy(s, "another request is waiting for its answer");
+    }
+    s_req_short = q.target;
+    ezb_zdo_nwk_mgmt_lqi_req_t z = {.dst_nwk_addr = q.target, .field = {.start_index = q.start}, .cb = lqi_cb, .user_ctx = NULL};
+    if (!zb_lock()) {
+        req_done();
+        return busy(s, "the stack is busy");
+    }
+    ezb_err_t err = ezb_zdo_nwk_mgmt_lqi_req(&z);
+    zb_unlock();
+    if (err != EZB_ERR_NONE) {
+        req_done();
+        svc_err_text(s, "the stack refused the request");
+        return SRP_ERR_INTERNAL;
+    }
+    return SRP_OK;
+}
+
+static void disc_send(const srp_zb_disc_ev_t *e)
+{
+    static uint8_t ev[SRP_ZB_DISC_EV_HDR_LEN + 8 + 4 * SRP_ZB_CLUSTER_MAX];
+    size_t len = srp_zb_disc_ev_put(ev, sizeof(ev), e);
+    req_done();
+    if (s_svc && len) {
+        svc_event(s_svc, SRP_T_ZB_DISCOVER, ev, len);
+    }
+}
+
+static void active_ep_cb(const ezb_zdo_active_ep_req_result_t *r, void *ctx)
+{
+    (void)ctx;
+    if (s_req != REQ_DISC) {
+        return;
+    }
+    static srp_zb_disc_ev_t e;
+    memset(&e, 0, sizeof(e));
+    e.token = s_req_token;
+    e.what = SRP_ZB_DISC_ENDPOINTS;
+    e.short_addr = s_req_short;
+    if (!r || r->error != EZB_ERR_NONE || !r->rsp) {
+        e.status = (uint8_t)EZB_ZDP_STATUS_TIMEOUT;
+    } else {
+        e.status = r->rsp->status;
+        if (e.status == EZB_ZDP_STATUS_SUCCESS && r->rsp->active_ep_list) {
+            e.ep_count = r->rsp->active_ep_count > SRP_ZB_EP_MAX ? SRP_ZB_EP_MAX : r->rsp->active_ep_count;
+            memcpy(e.eps, r->rsp->active_ep_list, e.ep_count);
+        }
+    }
+    disc_send(&e);
+}
+
+static void simple_desc_cb(const ezb_zdo_simple_desc_req_result_t *r, void *ctx)
+{
+    (void)ctx;
+    if (s_req != REQ_DISC) {
+        return;
+    }
+    static srp_zb_disc_ev_t e;
+    memset(&e, 0, sizeof(e));
+    e.token = s_req_token;
+    e.what = SRP_ZB_DISC_SIMPLE;
+    e.short_addr = s_req_short;
+    if (!r || r->error != EZB_ERR_NONE || !r->rsp) {
+        e.status = (uint8_t)EZB_ZDP_STATUS_TIMEOUT;
+    } else {
+        e.status = r->rsp->status;
+        if (e.status == EZB_ZDP_STATUS_SUCCESS) {
+            const ezb_af_simple_desc_t *d = &r->rsp->desc;
+            e.endpoint = d->ep_id;
+            e.profile = d->app_profile_id;
+            e.device_id = d->app_device_id;
+            e.device_version = d->app_device_version;
+            e.n_in = d->app_input_cluster_count > SRP_ZB_CLUSTER_MAX ? SRP_ZB_CLUSTER_MAX : d->app_input_cluster_count;
+            e.n_out = d->app_output_cluster_count > SRP_ZB_CLUSTER_MAX ? SRP_ZB_CLUSTER_MAX : d->app_output_cluster_count;
+            for (unsigned i = 0; d->app_cluster_list && i < e.n_in; i++) {
+                e.clusters[i] = d->app_cluster_list[i];
+            }
+            for (unsigned i = 0; d->app_cluster_list && i < e.n_out; i++) {
+                e.clusters[e.n_in + i] = d->app_cluster_list[d->app_input_cluster_count + i];
+            }
+        }
+    }
+    disc_send(&e);
+}
+
+static int h_discover(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
+{
+    (void)rsp;
+    (void)cap;
+    int rc = guard(s);
+    srp_zb_discover_t d;
+    if (rc != SRP_OK) {
+        return rc;
+    }
+    if (!srp_zb_discover_get(req->payload, req->len, &d)) {
+        return bad(s, "DISCOVER: short address, what (1 or 2), endpoint 1-240 and token");
+    }
+    if (d.what == SRP_ZB_DISC_ATTRIBUTES) {
+        svc_err_text(s, "attribute discovery is not built into this image yet");
+        return SRP_ERR_UNSUPPORTED;
+    }
+    if (!on_network()) {
+        return busy(s, "not on a network");
+    }
+    *rsp_len = 0;
+    if (!req_take(REQ_DISC, d.token)) {
+        return busy(s, "another request is waiting for its answer");
+    }
+    s_req_short = d.short_addr;
+    if (!zb_lock()) {
+        req_done();
+        return busy(s, "the stack is busy");
+    }
+    ezb_err_t err;
+    if (d.what == SRP_ZB_DISC_ENDPOINTS) {
+        ezb_zdo_active_ep_req_t z = {.dst_nwk_addr = d.short_addr, .field = {.nwk_addr_of_interest = d.short_addr},
+                                     .cb = active_ep_cb, .user_ctx = NULL};
+        err = ezb_zdo_active_ep_req(&z);
+    } else {
+        ezb_zdo_simple_desc_req_t z = {.dst_nwk_addr = d.short_addr,
+                                       .field = {.nwk_addr_of_interest = d.short_addr, .endpoint = d.endpoint},
+                                       .cb = simple_desc_cb, .user_ctx = NULL};
+        err = ezb_zdo_simple_desc_req(&z);
+    }
+    zb_unlock();
+    if (err != EZB_ERR_NONE) {
+        req_done();
+        svc_err_text(s, "the stack refused the request");
+        return SRP_ERR_INTERNAL;
+    }
+    return SRP_OK;
+}
+
+static int h_zcl_read(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
+{
+    (void)rsp;
+    (void)cap;
+    int rc = guard(s);
+    srp_zb_read_t r;
+    if (rc != SRP_OK) {
+        return rc;
+    }
+    if (!srp_zb_read_get(req->payload, req->len, &r)) {
+        return bad(s, "ZCL_READ: short address, endpoint 1-240, cluster, 1-16 attributes, manufacturer code, token");
+    }
+    if (!on_network()) {
+        return busy(s, "not on a network");
+    }
+    *rsp_len = 0;
+    if (!req_take(REQ_READ, r.token)) {
+        return busy(s, "another request is waiting for its answer");
+    }
+    s_req_short = r.short_addr;
+    s_req_ep = r.endpoint;
+    s_req_cluster = r.cluster;
+    static uint16_t attrs[SRP_ZB_READ_MAX];
+    memcpy(attrs, r.attr, (size_t)r.n * sizeof(uint16_t));
+    ezb_zcl_read_attr_cmd_t c = {
+        .cmd_ctrl = {.dst_addr = EZB_ADDRESS_SHORT(r.short_addr), .dst_ep = r.endpoint, .src_ep = MAIN_EP,
+                     .cluster_id = r.cluster, .manuf_code = r.manuf,
+                     .fc = {.manuf_specific = r.manuf != 0, .direction = 0, .dis_default_rsp = 0},
+                     .cnf_ctx = {.cb = zcl_cnf, .user_ctx = NULL}},
+        .payload = {.attr_number = r.n, .attr_field = attrs},
+    };
+    if (!zb_lock()) {
+        req_done();
+        return busy(s, "the stack is busy");
+    }
+    ezb_err_t err = ezb_zcl_read_attr_cmd_req(&c);
+    zb_unlock();
+    if (err != EZB_ERR_NONE) {
+        req_done();
+        svc_err_text(s, "the stack refused the request");
+        return SRP_ERR_INTERNAL;
+    }
+    return SRP_OK;
+}
+
+static uint16_t secs_sat(uint32_t sec)
+{
+    return sec > 0xFFFE ? 0xFFFE : (uint16_t)sec;
+}
+
+static int h_devices(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
+{
+    int rc = guard(s);
+    srp_zb_page_t p;
+    if (rc != SRP_OK) {
+        return rc;
+    }
+    if (!srp_zb_page_get(req->payload, req->len, &p)) {
+        return bad(s, "DEVICES: first index and max");
+    }
+    uint8_t max = page_max(&p, cap, SRP_ZB_DEV_LEN);
+    uint32_t total = 0, t = now_ms();
+    if (!zb_lock()) {
+        return busy(s, "the stack is busy");
+    }
+    /* The neighbour table first, then the announced devices it does not hold. */
+    ezb_nwk_info_iterator_t it = EZB_NWK_INFO_ITERATOR_INIT;
+    ezb_nwk_neighbor_info_t ni;
+    uint32_t period = ezb_nwk_get_link_status_period();
+    while (total < SRP_ZB_LIST_MAX + DEV_MAX && ezb_nwk_get_next_neighbor(&it, &ni) == EZB_ERR_NONE) {
+        srp_zb_dev_t *d = &s_dev_all[total++];
+        memset(d, 0, sizeof(*d));
+        d->short_addr = ni.short_addr;
+        memcpy(d->ieee, &ni.ieee_addr, SRP_ZB_ADDR_LEN);
+        d->node_type = ni.device_type <= SRP_ZB_ROLE_END_DEVICE ? ni.device_type : SRP_ZB_ROLE_NONE;
+        d->lqi = ni.lqi;
+        d->last_seen_s = SRP_ZB_LAST_SEEN_NA;
+        if (ni.device_type == EZB_NWK_DEVICE_TYPE_ROUTER && ni.relationship != EZB_NWK_RELATIONSHIP_CHILD) {
+            d->last_seen_s = secs_sat((uint32_t)ni.age * period);       /* link status periods since its last link status */
+        }
+        for (int i = 0; i < DEV_MAX; i++) {
+            if (s_devs[i].used && s_devs[i].short_addr == ni.short_addr) {
+                uint16_t a = secs_sat((t - s_devs[i].seen_ms) / 1000);
+                d->last_seen_s = d->last_seen_s == SRP_ZB_LAST_SEEN_NA || a < d->last_seen_s ? a : d->last_seen_s;
+            }
+        }
+    }
+    uint32_t from_nbr = total;
+    for (int i = 0; i < DEV_MAX && total < SRP_ZB_LIST_MAX + DEV_MAX; i++) {
+        bool dup = false;
+        if (!s_devs[i].used) {
+            continue;
+        }
+        for (uint32_t j = 0; j < from_nbr; j++) {
+            dup = dup || s_dev_all[j].short_addr == s_devs[i].short_addr;
+        }
+        if (!dup) {
+            srp_zb_dev_t *d = &s_dev_all[total++];
+            d->short_addr = s_devs[i].short_addr;
+            memcpy(d->ieee, s_devs[i].ieee, SRP_ZB_ADDR_LEN);
+            d->node_type = s_devs[i].node_type;
+            d->lqi = 0;
+            d->last_seen_s = secs_sat((t - s_devs[i].seen_ms) / 1000);
+        }
+    }
+    zb_unlock();
+    uint8_t n = 0;
+    if (p.first < total) {
+        n = (uint8_t)(total - p.first > max ? max : total - p.first);
+    }
+    *rsp_len = srp_zb_dev_list_put(rsp, cap, (uint16_t)total, s_dev_all + (n ? p.first : 0), n);
+    return *rsp_len ? SRP_OK : SRP_ERR_INTERNAL;
+}
+
 static int h_unsupported(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
 {
     (void)req;
@@ -744,10 +1323,10 @@ static void init(svc_t *s)
         uint8_t type;
         svc_handler_t h;
     } table[] = {
-        {SRP_T_ZB_NET, h_net}, {SRP_T_ZB_STATE, h_state}, {SRP_T_ZB_PERMIT, h_unsupported},
-        {SRP_T_ZB_LEAVE, h_unsupported}, {SRP_T_ZB_NBR, h_nbr}, {SRP_T_ZB_ROUTE, h_route},
-        {SRP_T_ZB_MGMT_LQI, h_unsupported}, {SRP_T_ZB_LINK, h_link}, {SRP_T_ZB_DEVICES, h_unsupported},
-        {SRP_T_ZB_DISCOVER, h_unsupported}, {SRP_T_ZB_ZCL_READ, h_unsupported}, {SRP_T_ZB_ZCL_WRITE, h_unsupported},
+        {SRP_T_ZB_NET, h_net}, {SRP_T_ZB_STATE, h_state}, {SRP_T_ZB_PERMIT, h_permit},
+        {SRP_T_ZB_LEAVE, h_leave}, {SRP_T_ZB_NBR, h_nbr}, {SRP_T_ZB_ROUTE, h_route},
+        {SRP_T_ZB_MGMT_LQI, h_mgmt_lqi}, {SRP_T_ZB_LINK, h_link}, {SRP_T_ZB_DEVICES, h_devices},
+        {SRP_T_ZB_DISCOVER, h_discover}, {SRP_T_ZB_ZCL_READ, h_zcl_read}, {SRP_T_ZB_ZCL_WRITE, h_unsupported},
         {SRP_T_ZB_SCAN, h_scan}, {SRP_T_ZB_OTA, h_unsupported}, {SRP_T_ZB_STATS, h_stats},
         /* 0x9F ZB_RESULT is an event only: a request of that type gets SRP_ERR_UNKNOWN */
     };
@@ -763,6 +1342,8 @@ static void init(svc_t *s)
     esp_timer_create(&a_link, &s_link_timer);
     esp_timer_create(&a_kick, &s_kick_timer);
     esp_timer_create(&a_retry, &s_retry_timer);
+    const esp_timer_create_args_t a_req = {.callback = req_timeout, .name = "zb_req"};
+    esp_timer_create(&a_req, &s_req_timer);
 }
 
 static int start(svc_t *s)
@@ -796,7 +1377,7 @@ static int start(svc_t *s)
         arm_restart();
         return SRP_ERR_INTERNAL;
     }
-    ESP_LOGI(TAG, "Zigbee stack %s started as a router, free heap %u", esp_zigbee_get_version_string(),
+    ESP_LOGI(TAG, "Zigbee stack %s started as a router (it forms as the coordinator on request), free heap %u", esp_zigbee_get_version_string(),
              (unsigned)esp_get_free_heap_size());
     return SRP_OK;
 }
@@ -808,6 +1389,8 @@ static void stop(svc_t *s)
     esp_timer_stop(s_link_timer);
     esp_timer_stop(s_kick_timer);
     esp_timer_stop(s_retry_timer);
+    esp_timer_stop(s_req_timer);
+    s_req = REQ_NONE;
     s_want = SRP_ZB_NET_STOP;
     if (s_started) {
         arm_restart();      /* the stack cannot be unloaded: a fresh start is the only clean one */

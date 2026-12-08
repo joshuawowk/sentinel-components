@@ -35,9 +35,13 @@ which carries the protocol on the C5's own USB port, then
     tools/srp.py --port /dev/ttyACM0 mesh cfg comp|appkey-add|bind|pub-set|sub-add|sub-del|reset|ttl|pub-get DST [numbers]
     tools/srp.py --port /dev/ttyACM0 mesh msg onoff-get|onoff-set|onoff-set-unack|fault-get|attention DST [numbers]
     tools/srp.py --port /dev/ttyACM0 mesh keys | node-del UNICAST    # keys: fingerprints only
-    tools/srp.py --port /dev/ttyACM0 zb state | stats | nbr | route     # Zigbee mode (srp_zigbee.h; the zigbee C5 image)
-    tools/srp.py --port /dev/ttyACM0 zb scan [beacon|energy] [CHANNELS] [dwell-ms]    # reads only; nothing joins
+    tools/srp.py --port /dev/ttyACM0 zb state | stats | nbr | route | devices   # Zigbee mode (srp_zigbee.h; the zigbee C5 image)
+    tools/srp.py --port /dev/ttyACM0 zb scan [beacon|energy] [CHANNELS] [dwell-ms]    # sends beacon requests only; nothing joins
     tools/srp.py --port /dev/ttyACM0 zb link [seconds [interval]]
+    tools/srp.py --port /dev/ttyACM0 zb form CHANNELS [seconds]    # form a private network (random PAN, ext PAN, key); name the channel
+    tools/srp.py --port /dev/ttyACM0 zb join CHANNELS [seconds]    # join a network that permits joining (router); never on a network that is not yours
+    tools/srp.py --port /dev/ttyACM0 zb permit SECONDS|open [TARGET] | leave | stop
+    tools/srp.py --port /dev/ttyACM0 zb lqi SHORT [start] | discover SHORT ep|simple [EP] | read SHORT EP CLUSTER ATTR...   # to a device of the network
     tools/srp.py selftest            # codec checks against the C encoder's bytes; no device
 
 Wi-Fi mode (each command switches the C5 into Wi-Fi mode first when it is not in it; the C5 keeps
@@ -998,10 +1002,97 @@ def espnow_command(link, args):
 
 # --- Zigbee mode (sapp_radio/shared/srp_zigbee.h; the wire layout is in srp_msg.h) ---
 
-T_ZB_NET, T_ZB_STATE = 0x90, 0x91
+T_ZB_NET, T_ZB_STATE, T_ZB_PERMIT, T_ZB_LEAVE = 0x90, 0x91, 0x92, 0x93
+T_ZB_MGMT_LQI, T_ZB_DEVICES, T_ZB_DISCOVER, T_ZB_ZCL_READ = 0x96, 0x98, 0x99, 0x9A
 T_ZB_NBR, T_ZB_ROUTE, T_ZB_LINK, T_ZB_SCAN, T_ZB_STATS, T_ZB_RESULT = 0x94, 0x95, 0x97, 0x9C, 0x9E, 0x9F
 ZB_STATES = ["idle", "searching", "joined", "forming", "formed", "detached", "error"]
 ZB_REL = ["parent", "child", "sibling", "other"]
+ZB_NODE = ["coordinator", "router", "end device", "unknown"]
+ZB_RES_CLASS = ["ok", "zdo", "aps", "zcl", "stack"]
+ZB_TOKEN = 1
+
+
+def build_zb_net(op, mask, flags=0, dbm=0):
+    return struct.pack("<BIBb", op, mask, flags, dbm)
+
+
+def build_zb_permit(seconds, target=0, token=ZB_TOKEN):
+    return struct.pack("<BHH", seconds, target, token)
+
+
+def build_zb_leave(token=ZB_TOKEN):
+    """ZB_LEAVE: this C5 only (target 0, flags 0)."""
+    return struct.pack("<HBH", 0, 0, token)
+
+
+def build_zb_lqi(target, start=0, token=ZB_TOKEN):
+    return struct.pack("<HBH", target, start, token)
+
+
+def build_zb_discover(short, what, ep=0, cluster=0, token=ZB_TOKEN):
+    return struct.pack("<HBBHH", short, what, ep, cluster, token)
+
+
+def build_zb_read(short, ep, cluster, attrs, manuf=0, token=ZB_TOKEN):
+    return struct.pack("<HBHB", short, ep, cluster, len(attrs)) + b"".join(struct.pack("<H", a) for a in attrs) + struct.pack("<HH", manuf, token)
+
+
+def parse_zb_dev(r):
+    short, node, lqi, seen = struct.unpack_from("<H8xBBH", r, 0)
+    return dict(short="0x%04x" % short, ieee=r[2:10][::-1].hex(), node=ZB_NODE[node] if node < 4 else node, lqi=lqi,
+                last_seen_s="n/a" if seen == 0xFFFF else seen)
+
+
+def parse_zb_lqi_ev(pl):
+    if len(pl) < 8:
+        raise RadioError("zigbee mgmt_lqi event of %d bytes" % len(pl))
+    token, status, target, total, start, n = struct.unpack_from("<HBHBBB", pl, 0)
+    if len(pl) < 8 + 15 * n:
+        raise RadioError("zigbee mgmt_lqi event cut short")
+    recs = []
+    for i in range(n):
+        o = 8 + 15 * i
+        short, dtype, rel, flags, depth, lqi = struct.unpack_from("<H8xBBBBB", pl, o)
+        recs.append(dict(short="0x%04x" % short, ieee=pl[o + 2:o + 10][::-1].hex(), node=ZB_NODE[dtype] if dtype < 4 else dtype,
+                         rel=ZB_REL[rel] if rel < 4 else rel, rx_on=bool(flags & 1), permit=bool(flags & 2), depth=depth, lqi=lqi))
+    return dict(token=token, status=status, target="0x%04x" % target, total=total, start=start), recs
+
+
+def parse_zb_disc_ev(pl):
+    if len(pl) < 6:
+        raise RadioError("zigbee discover event of %d bytes" % len(pl))
+    token, what, status, short = struct.unpack_from("<HBBH", pl, 0)
+    out = dict(token=token, what=what, status=status, short="0x%04x" % short)
+    b = pl[6:]
+    if status == 0 and what == 1 and b:
+        out["endpoints"] = list(b[1:1 + b[0]])
+    elif status == 0 and what == 2 and len(b) >= 8:
+        ep, prof, dev, ver, n_in, n_out = struct.unpack_from("<BHHBBB", b, 0)
+        cl = [struct.unpack_from("<H", b, 8 + 2 * i)[0] for i in range(n_in + n_out)]
+        out.update(endpoint=ep, profile="0x%04x" % prof, device_id="0x%04x" % dev, version=ver,
+                   in_clusters=["0x%04x" % c for c in cl[:n_in]], out_clusters=["0x%04x" % c for c in cl[n_in:]])
+    return out
+
+
+def parse_zb_read_ev(pl):
+    if len(pl) < 8:
+        raise RadioError("zigbee read event of %d bytes" % len(pl))
+    token, short, ep, cluster, n = struct.unpack_from("<HHBHB", pl, 0)
+    pos, attrs = 8, []
+    for _ in range(n):
+        if len(pl) < pos + 5 or len(pl) < pos + 5 + pl[pos + 4]:
+            raise RadioError("zigbee read event cut short")
+        aid, st, typ, ln = struct.unpack_from("<HBBB", pl, pos)
+        attrs.append(dict(id="0x%04x" % aid, status=st, type="0x%02x" % typ, value=pl[pos + 5:pos + 5 + ln].hex()))
+        pos += 5 + ln
+    return dict(token=token, short="0x%04x" % short, endpoint=ep, cluster="0x%04x" % cluster), attrs
+
+
+def parse_zb_result(pl):
+    if len(pl) < 4:
+        raise RadioError("zigbee result event of %d bytes" % len(pl))
+    token, cls, status = struct.unpack_from("<HBB", pl, 0)
+    return dict(token=token, cls=ZB_RES_CLASS[cls] if cls < 5 else cls, status=status, text=pl[4:].decode(errors="replace"))
 
 
 def build_zb_scan(kind, mask, dwell=0):
@@ -1105,8 +1196,85 @@ def zb_command(link, args):
                 short, lqi, rssi, fresh, up = struct.unpack_from("<HBbBI", pl, 0)
                 print("0x%04x lqi %d rssi %d fresh %d at %d ms" % (short, lqi, rssi, fresh, up))
         link.call(T_ZB_LINK, struct.pack("<BH", 0, 0))
+    elif sub in ("form", "join"):
+        # Takes the C5 into a network. Always name the channels: a mask of 0 would let the C5 pick (form: 15, 20, 25).
+        if len(args) < 2:
+            raise RadioError("zb %s CHANNELS [seconds]: name the channel(s), for example 25" % sub)
+        mask = parse_channels(args[1])
+        secs = float(args[2]) if len(args) > 2 else 40.0
+        link.events = []
+        link.call(T_ZB_NET, build_zb_net(2 if sub == "form" else 1, mask))
+        end = time.monotonic() + secs
+        while time.monotonic() < end:
+            ev = link.wait_event({T_ZB_STATE, T_ZB_RESULT, T_ZB_PERMIT}, 1.0)
+            if not ev:
+                continue
+            if ev[0] == T_ZB_STATE:
+                st = parse_zb_state(ev[1])
+                print("state", st)
+                if st["state"] in ("formed", "joined", "error"):
+                    break
+            elif ev[0] == T_ZB_RESULT:
+                print("result", parse_zb_result(ev[1]))
+            else:
+                print("permit window", ev[1][0])
+    elif sub == "stop":
+        link.call(T_ZB_NET, build_zb_net(0, 0))
+    elif sub == "permit":
+        secs = 0xFF if args[1] == "open" else int(args[1])
+        target = int(args[2], 0) if len(args) > 2 else 0
+        link.events = []
+        link.call(T_ZB_PERMIT, build_zb_permit(secs, target))
+        for t, pl in link.pump(1.5):
+            print("permit window (s)" if t == T_ZB_PERMIT else "result", pl[0] if t == T_ZB_PERMIT else parse_zb_result(pl))
+    elif sub == "leave":
+        link.events = []
+        link.call(T_ZB_LEAVE, build_zb_leave())
+        end = time.monotonic() + 20.0
+        while time.monotonic() < end:
+            ev = link.wait_event({T_ZB_STATE, T_ZB_RESULT}, 1.0)
+            if ev:
+                print("state" if ev[0] == T_ZB_STATE else "result", parse_zb_state(ev[1]) if ev[0] == T_ZB_STATE else parse_zb_result(ev[1]))
+                if ev[0] == T_ZB_RESULT:
+                    break
+    elif sub == "devices":
+        total, recs = parse_zb_list(link.call(T_ZB_DEVICES, build_zb_page()), 14, parse_zb_dev)
+        print("%d devices" % total)
+        for r in recs:
+            print(r)
+    elif sub in ("lqi", "discover", "read"):
+        link.events = []
+        if sub == "lqi":
+            link.call(T_ZB_MGMT_LQI, build_zb_lqi(int(args[1], 0), int(args[2]) if len(args) > 2 else 0))
+            want = {T_ZB_MGMT_LQI, T_ZB_RESULT}
+        elif sub == "discover":
+            what = {"ep": 1, "simple": 2}[args[2]]
+            link.call(T_ZB_DISCOVER, build_zb_discover(int(args[1], 0), what, int(args[3]) if len(args) > 3 else 0))
+            want = {T_ZB_DISCOVER, T_ZB_RESULT}
+        else:
+            link.call(T_ZB_ZCL_READ, build_zb_read(int(args[1], 0), int(args[2], 0), int(args[3], 0), [int(a, 0) for a in args[4:]]))
+            want = {T_ZB_ZCL_READ, T_ZB_RESULT}
+        ev = link.wait_event(want, 25.0)
+        if not ev:
+            raise RadioError("no answer in 25 s")
+        if ev[0] == T_ZB_RESULT:
+            print("result", parse_zb_result(ev[1]))
+        elif sub == "lqi":
+            hdr, recs = parse_zb_lqi_ev(ev[1])
+            print(hdr)
+            for r in recs:
+                print(r)
+        elif sub == "discover":
+            print(parse_zb_disc_ev(ev[1]))
+        else:
+            hdr, attrs = parse_zb_read_ev(ev[1])
+            print(hdr)
+            for a in attrs:
+                print(a)
     else:
-        raise RadioError("zb: state, stats, nbr, route, scan [beacon|energy] [CHANNELS] [dwell-ms] or link [seconds [interval]]")
+        raise RadioError("zb: state, stats, nbr, route, devices, scan [beacon|energy] [CHANNELS] [dwell-ms], link [seconds [interval]], "
+                         "form|join CHANNELS [seconds], stop, permit SECONDS|open [TARGET], leave, lqi SHORT [start], "
+                         "discover SHORT ep|simple [EP] or read SHORT EP CLUSTER ATTR...")
 
 
 # ---- BLE mode (srp_ble.h): GATT central and Bluetooth Mesh provisioner ----
@@ -1692,6 +1860,20 @@ def selftest():
     check(build_zb_page(2, 8).hex() == "0200" "08", "zigbee page request")
     check(parse_zb_scan_ev(bytes.fromhex("02" "00" "01" "0f" "3412" "0102030405060708" "7856" "5a" "ce" "05"))[2][0]["pan"] == "0x1234",
           "zigbee beacon event")
+    check(build_zb_net(2, 1 << 25).hex() == "02" "00000002" "00" "00", "zigbee net request")
+    check(build_zb_permit(60, 0, 0x1234).hex() == "3c" "0000" "3412" and build_zb_permit(0xFF, 0xFFFC, 1).hex() == "ff" "fcff" "0100", "zigbee permit request")
+    check(build_zb_leave(0xBEEF).hex() == "0000" "00" "efbe", "zigbee leave request")
+    check(build_zb_lqi(0x1234, 3, 7).hex() == "3412" "03" "0700", "zigbee mgmt_lqi request")
+    check(build_zb_discover(0x1234, 2, 1, 0, 9).hex() == "3412" "02" "01" "0000" "0900", "zigbee discover request")
+    check(build_zb_read(0x1234, 1, 0, [4, 5], 0, 0x0102).hex() == "3412" "01" "0000" "02" "0400" "0500" "0000" "0201", "zigbee read request")
+    check(parse_zb_dev(bytes.fromhex("0100" "0102030405060708" "02" "50" "ffff"))["last_seen_s"] == "n/a", "zigbee device record")
+    hdr, recs = parse_zb_lqi_ev(bytes.fromhex("0700" "00" "3412" "05" "03" "01" "7856" "0102030405060708" "01" "01" "03" "02" "c8"))
+    check(hdr["total"] == 5 and recs[0]["lqi"] == 200 and recs[0]["permit"] and recs[0]["ieee"] == "0807060504030201", "zigbee mgmt_lqi event")
+    check(parse_zb_disc_ev(bytes.fromhex("0900" "02" "00" "3412" "01" "0401" "0800" "01" "02" "01" "0000" "0600" "1900"))["out_clusters"] == ["0x0019"],
+          "zigbee simple descriptor event")
+    check(parse_zb_disc_ev(bytes.fromhex("0900" "01" "00" "3412" "02" "01f2"))["endpoints"] == [1, 242], "zigbee endpoints event")
+    check(parse_zb_read_ev(bytes.fromhex("0201" "3412" "01" "0000" "02" "0400" "00" "42" "04" "0353656e" "0500" "86" "00" "00"))[1][0]["value"] == "0353656e",
+          "zigbee read event")
     check(parse_zb_stats(bytes.fromhex("01000000" "ffffffff" "ffffffff" "ffffffff" "ffffffff" "00100000" "00080000"))["heap_free"] == 4096,
           "zigbee stats")
     # ESP-NOW payloads: the layouts that tests/host/test_srp_espnow.c checks in C
