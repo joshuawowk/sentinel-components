@@ -135,7 +135,7 @@ No network was scanned, joined or formed in that test, and the `uart` image was 
 On 2026-12-08, on a Tab5 whose C5 is the Waveshare kit (CH343 bridge on USB-A), the v0.26.0 `uart` image ran at 460800
 baud under Thread Bench v0.1.0 (`sapp_thread`): it scanned, formed a network as leader, joined a XIAO ESP32-C5's network as
 child and then router, and pinged it 5 of 5 ([v0.27.0](../../docs/releases/v0.27.0.md)). Thread Bench then ran 22 stops on
-the C5's `thread-rcp` image the same day (v0.27.1 notes).
+the C5's `thread-rcp` image the same day ([v0.27.1 notes](../../docs/releases/v0.27.1.md)).
 
 ## Not tested yet
 
