@@ -4,8 +4,11 @@ The Tab5's ESP32-P4 runs the whole OpenThread stack (a full Thread device) and u
 IEEE 802.15.4 radio co-processor (RCP), talking Spinel to the C5's
 [`thread-rcp`](../firmware/c5_thread_rcp/README.md) image. API: [`include/sapp_thread.h`](include/sapp_thread.h).
 
-**Nothing in this component has run on a device yet.** It builds (ESP-IDF 6.1, esp32p4) and its
-plain-C layers pass host tests; every runtime claim below is untested. See "Not proven" at the end.
+**First run on a device on 2026-12-08:** Thread Bench v0.1.0, an app built on this component (7474dac), ran on a
+Tab5 whose C5 is the Waveshare kit (CH343 bridge, the `uart` image at 460800, put on the C5 by launcher v0.1.26).
+It passed the start check, scanned, formed a network alone, joined a second node's network (a XIAO ESP32-C5
+running OpenThread's `ot_cli`) as child and then router, read the tables, ran Network Diagnostic, pinged 5 of 5,
+stopped and started again, and forgot its dataset. See "Not proven" at the end for what is still open.
 
 ## What it does (v0)
 
@@ -116,16 +119,17 @@ so it is written again here and checked against the same vectors.
 
 ## Not proven (needs a bench)
 
-In order:
+Run on 2026-12-08 through Thread Bench on the Waveshare kit (see the top): the in-band reset and the
+six-property check over the CH343 at 460800; OpenThread's own start on the USB interface; active and energy
+scans; form; joining another node's network with its dataset (the role reached router); the tables,
+Network Diagnostic get to another node and ping; the app's stop and then start again (rejoined in 3 s).
 
-1. The in-band reset and the six-property check against the C5 on the USB-A port: the Waveshare kit
-   (CH343, `uart` image, 460800) and a XIAO (`usb` image).
-2. Whether the XIAO's USB port re-enumerates after `CMD_RESET`, and whether the reopen path copes.
-3. OpenThread's own start on the USB interface (its reset, version and capability reads, time sync).
-4. Active and energy scans; form; a second device joins with the dataset; the role reaches leader or router.
-5. Tables, Network Diagnostic get to another node, ping.
-6. `sth_stop` then `sth_start` again (whether ESP-IDF's `esp_openthread_stop` can be followed by a new start).
-7. The native UART route on GPIO 37/38.
+Still open, in order:
+
+1. The XIAO on the `usb` image: whether its USB port re-enumerates after `CMD_RESET`, and whether the reopen
+   path copes.
+2. A second device joining a network the Tab5 formed.
+3. The native UART route on GPIO 37/38.
 
 Also open: unplugging the C5 while Thread runs (OpenThread's RCP restoration, then its own stop), and the
 heap use at run time.
