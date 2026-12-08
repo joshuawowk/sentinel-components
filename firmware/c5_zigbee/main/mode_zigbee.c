@@ -578,8 +578,13 @@ static esp_err_t register_device(void)
     };
     ezb_zcl_cluster_desc_t basic = ezb_zcl_basic_create_cluster_desc(&basic_cfg, EZB_ZCL_CLUSTER_SERVER);
     ESP_RETURN_ON_FALSE(basic, ESP_ERR_NO_MEM, TAG, "basic");
-    static uint8_t manuf[] = {7, 'S', 'e', 'n', 't', 'i', 'n', 'e', 'l'};
-    static uint8_t model[] = {13, 'Z', 'i', 'g', 'b', 'e', 'e', ' ', 'd', 'o', 'c', 't', 'o', 'r'};
+    /* ZCL character strings: a length byte, then the characters (the literal's trailing NUL is not sent). The
+     * manufacturer name's length byte was 7 for its 8 characters, so reads returned "Sentine"; the asserts keep the
+     * length bytes in step with the text. */
+    static uint8_t manuf[] = "\x08" "Sentinel";
+    static uint8_t model[] = "\x0d" "Zigbee doctor";
+    _Static_assert(sizeof(manuf) - 2 == 0x08, "manufacturer name length byte");
+    _Static_assert(sizeof(model) - 2 == 0x0d, "model identifier length byte");
     ezb_zcl_basic_cluster_desc_add_attr(basic, EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, manuf);
     ezb_zcl_basic_cluster_desc_add_attr(basic, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID, model);
     ESP_RETURN_ON_ERROR(esp_zigbee_err_to_esp(ezb_af_endpoint_add_cluster_desc(ep, basic)), TAG, "add basic");
