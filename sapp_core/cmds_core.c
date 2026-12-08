@@ -71,10 +71,23 @@ static void cmd_logs(int argc, char **argv)
     console_ok("logs %s", tp && tp->logs ? "on" : "off");
 }
 
-static void cfg_print(const char *key, const char *val, void *arg)
+/* needed: the stored length including the NUL (0 when unknown); a value over the read buffer
+ * arrives as "" with needed > its size and prints as <N bytes>. */
+static void cfg_print_one(const char *key, const char *val, size_t needed, void *arg)
 {
-    console_line("%s %s%s", key, cfg_is_secret(key) ? (val[0] ? "<set>" : "<empty>") : val,
+    bool long_val = !val[0] && needed > 1;
+    char nb[24];
+    if (long_val) {
+        snprintf(nb, sizeof(nb), "<%u bytes>", (unsigned)(needed - 1));
+    }
+    console_line("%s %s%s", key,
+                 cfg_is_secret(key) ? ((val[0] || long_val) ? "<set>" : "<empty>") : (long_val ? nb : val),
                  arg ? " (launcher)" : "");
+}
+
+static void cfg_print_shared(const char *key, const char *val, void *arg)
+{
+    cfg_print_one(key, val, 0, arg);
 }
 
 /*
@@ -86,8 +99,8 @@ static void cfg_print(const char *key, const char *val, void *arg)
 static void cmd_cfg(int argc, char **argv)
 {
     if (argc == 1) {
-        cfg_foreach(cfg_print, NULL);
-        cfg_foreach_shared(cfg_print, (void *)1);
+        cfg_foreach_ex(cfg_print_one, NULL);
+        cfg_foreach_shared(cfg_print_shared, (void *)1);
         console_ok("cfg");
         return;
     }
