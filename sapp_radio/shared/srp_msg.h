@@ -205,22 +205,45 @@ enum {
  * launcher's image id `sentinel-zigbee`): the C5 runs Espressif's Zigbee stack, which cannot be stopped and started
  * again, so SET_MODE(ZIGBEE) works once per start, and leaving the mode (SET_MODE to another mode or to idle)
  * makes the C5 restart a moment after its reply, with a hello event. Before SET_MODE(ZIGBEE) every type here answers
- * SRP_ERR_MODE. Layouts and codecs of the types marked "codec" are in srp_zigbee.h; the others are listed so that
- * the range is settled, and the C5 image answers them SRP_ERR_UNSUPPORTED until they are built (their payloads are
- * fixed when they are: only the fields named here are decided). A scan, a discovery or a ZCL request answers at once
- * and its result comes later as an event; a 16-bit token in the request, echoed in the event, matches the two.
+ * SRP_ERR_MODE. Layouts and codecs of the types marked "codec" are in srp_zigbee.h; ZB_ZCL_WRITE and ZB_OTA are
+ * listed so that the range is settled, and the C5 image answers them SRP_ERR_UNSUPPORTED until they are built (their
+ * payloads are fixed when they are: only the fields named here are decided). A scan, a discovery or a ZCL request
+ * answers at once and its result comes later as an event; a 16-bit token in the request, echoed in the event,
+ * matches the two. One request that waits on air (PERMIT or MGMT_LQI to another device, LEAVE, DISCOVER, ZCL_READ)
+ * runs at a time: another gets SRP_ERR_BUSY. When no answer comes the C5 gives up after 20 s with a ZB_RESULT event
+ * (class stack, SRP_ZB_STK_NO_ANSWER) carrying the token. Tokens are not 0 (0 marks a result nobody asked for); a
+ * request that needs a network while the C5 is on none answers SRP_ERR_NO_NETWORK.
+ *
+ * The network key. No SRP message, log line or call returns the network key of a network the C5 forms or joins.
+ * It is not secret from everything, though: the stack keeps a copy in the C5's flash (its zb_storage partition, NVS,
+ * not encrypted) until the next mode start or leave erases it, and with install codes off (as here) the trust centre
+ * sends it to each joining device encrypted with the well-known default trust centre link key, so anyone listening
+ * on the channel while a permit-join window is open can read it.
  * Little-endian; IEEE addresses and extended PAN IDs are 8 bytes, the u64 in little-endian (srp_zigbee.h).
  *
  *   0x90 ZB_NET       codec. req: u8 op (0 stop, 1 join as router, 2 form as coordinator), u32 channel mask (0 =
  *                     all, 11 to 26), u8 flags (1 factory new first, 2 keep a stored network), i8 tx dBm (capped for the
- *                     region). reply: empty; progress comes as STATE events. The C5 never joins or forms a network
- *                     until it gets this request, and a mode start sends nothing but what a scan sends.
+ *                     region), optional ext PAN[8] (0 = any; all ones refused). reply: empty; progress comes as STATE
+ *                     events. Every mode start erases the stack's stored network, so the C5 is on no network until
+ *                     this request, and a mode start sends nothing but what a scan sends. Op 0 also cancels a join or
+ *                     form in progress. Flag 1 forgets a held network first (alone, with op 0, when there is one),
+ *                     flag 2 is reserved (SRP_ERR_UNSUPPORTED): srp_zigbee.h. Op 2 forms a network with a random
+ *                     PAN ID, the given or a random extended PAN ID and a fresh random network key (see "The network
+ *                     key" above) on the quietest channel of the mask (mask 0: 15, 20 and 25). Op 1 joins only a
+ *                     network that permits joining (steering, no install codes), with that extended PAN ID if given.
  *   0x91 ZB_STATE     codec. req: empty. reply and event (on every change), 26 bytes: u8 state (0 idle, 1 searching,
  *                     2 joined, 3 forming, 4 formed, 5 detached/healing, 6 error), u8 role (the stack's device type:
  *                     0 coordinator, 1 router, 2 end device, 3 none), u8 channel, u16 PAN, u16 short, ext PAN[8],
  *                     IEEE[8] (its own), u8 update id, u8 children, u8 fresh routers.
- *   0x92 ZB_PERMIT    no codec. req: u8 seconds (0 closes, 0xFF open), u16 target short (0xFFFC all routers, own = 0).
- *   0x93 ZB_LEAVE     no codec. req: u16 short or IEEE[8], u8 flags (1 rejoin, 2 remove children); result event 0x9F.
+ *   0x92 ZB_PERMIT    codec. req, 5 bytes: u8 seconds (0 closes, 1-254, 0xFF open until closed), u16 target short
+ *                     (0xFFFE = this C5, 0 the coordinator, 0xFFFC all routers), u16 token. Only on a network this C5
+ *                     formed, else SRP_ERR_DENIED. reply: empty (for this C5 the reply is the result). Another
+ *                     target: result event 0x9F with the token. event 0x92 (1 byte): u8 seconds left, sent
+ *                     when the stack reports the window of this C5's network opened or closed.
+ *   0x93 ZB_LEAVE     codec. req, 5 bytes: u16 target (0xFFFE = this C5; anything else, broadcasts included, answers
+ *                     SRP_ERR_DENIED: removing other devices is for later), u8 flags (must be 0 for now; 1 rejoin and 2 remove children are reserved),
+ *                     u16 token. This C5 leaves its network and forgets it (from the error state too); result event
+ *                     0x9F, then a STATE event.
  *   0x94 ZB_NBR       codec. req: u16 first index, u8 max (0: as many as fit, at most 64). reply: u16 total, u8 n, then n
  *                     18-byte records: u16 short, IEEE[8], u8 relationship (0 parent, 1 child, 2 sibling, 3 other), u8
  *                     flags (1 rx on when idle, 2 fresh link), u8 LQI, i8 RSSI, u8 outgoing cost, u8 age, u16 child
@@ -228,17 +251,27 @@ enum {
  *   0x95 ZB_ROUTE     codec. req: u16 first, u8 max. reply: u16 total, u8 n, then n 6-byte records: u16 destination,
  *                     u16 next hop, u8 status (0 active, 1 discovering, 2 failed, 3 inactive), u8 flags (1 many-to-one,
  *                     2 route record required, 4 no route cache).
- *   0x96 ZB_MGMT_LQI  no codec. req: u16 target short, u8 start index, u16 token; event: token, status, then the remote
- *                     device's neighbour records (short, IEEE, relationship, depth, LQI).
+ *   0x96 ZB_MGMT_LQI  codec. req, 5 bytes: u16 target short, u8 start index, u16 token; event: u16 token, u8 ZDO status,
+ *                     u16 target, u8 total, u8 start, u8 count, u8 record length (16), then the records of the remote
+ *                     device's neighbour table: u16 short, IEEE[8], then raw Zigbee values: u8 device type, u8 rx on
+ *                     when idle (0-2), u8 relationship (0-4), u8 permit joining (0-2), u8 depth, u8 LQI. One page per
+ *                     request.
  *   0x97 ZB_LINK      codec. req: u8 on, u16 interval s (5 to 60). reply: empty. event, one per neighbour whose
  *                     reading changed since the last sample (the first sample sends all): u16 short, u8 LQI, i8 RSSI,
  *                     u8 fresh, u32 C5 uptime ms.
- *   0x98 ZB_DEVICES   no codec. req: u16 first, u8 max; reply: the devices the C5 knows (short, IEEE, node type, parent
- *                     short, last seen).
- *   0x99 ZB_DISCOVER  no codec. req: u16 short, u8 what (1 active endpoints, 2 simple descriptor, 3 attributes of a
- *                     cluster), u8 endpoint, u16 cluster, u16 token; event with the descriptor or the attribute list.
- *   0x9A ZB_ZCL_READ  no codec. req: u16 short, u8 endpoint, u16 cluster, u8 n, u16 attribute ids[n], u16 manufacturer
- *                     code (0 none), u16 token; event: token, then per attribute u16 id, u8 status, u8 type, value.
+ *   0x98 ZB_DEVICES   codec. req: u16 first, u8 max (as ZB_NBR); reply: u16 total, u8 n, u8 record length (17), then n
+ *                     records of the devices the C5 knows: u16 short, IEEE[8], u8 node type (0 coordinator, 1 router,
+ *                     2 end device, 3 unknown), u8 flags (1 not a neighbour: no LQI), u8 LQI, u16 parent short
+ *                     (0xFFFF unknown), u16 last seen (seconds, saturating at 0xFFFE; 0xFFFF unknown; what counts is
+ *                     in srp_zigbee.h).
+ *   0x99 ZB_DISCOVER  codec. req, 8 bytes: u16 short, u8 what (1 active endpoints, 2 simple descriptor, 3 attributes of a
+ *                     cluster: reserved, SRP_ERR_UNSUPPORTED), u8 endpoint, u16 cluster, u16 token; event: u16 token, u8
+ *                     what, u8 ZDO status, u16 short, then the endpoint list or the simple descriptor, with a flag
+ *                     for a cluster list cut to 32 (srp_zigbee.h).
+ *   0x9A ZB_ZCL_READ  codec. req: u16 short, u8 endpoint, u16 cluster, u8 n (1-16), u16 attribute ids[n], u16 manufacturer
+ *                     code (0 none), u16 token; event: u16 token, u16 short, u8 endpoint, u16 cluster, u8 count, then per
+ *                     attribute u16 id, u8 ZCL status, u8 type, u8 flags (1 cut, 2 left out), u8 length,
+ *                     value[length] (ZCL wire form, cut to 64). A default response or no answer: a result event.
  *   0x9B ZB_ZCL_WRITE no codec. As ZB_ZCL_READ, with a type and a value per attribute; event: token, a status per attribute.
  *   0x9C ZB_SCAN      codec. req: u8 kind (1 energy, 2 beacon), u32 channel mask, u16 dwell ms per channel (0 for 250,
  *                     at most 1000; the stack rounds up to (2^n + 1) * 15.36 ms). reply: empty. event when done: u8 kind,
@@ -278,6 +311,7 @@ typedef enum {
     SRP_ERR_NO_MODULE   = 6,    /* the module it needs is not fitted */
     SRP_ERR_INTERNAL    = 7,
     SRP_ERR_MODE        = 8,    /* needs a radio mode that is not running (SRP_T_SET_MODE) */
+    SRP_ERR_NO_NETWORK  = 9,    /* the mode runs but is on no network (Zigbee: join or form first) */
 } srp_err_t;
 
 /* Failures on the Tab5's side of the link (negative, never sent). */

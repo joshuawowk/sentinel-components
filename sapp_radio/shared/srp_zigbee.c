@@ -29,13 +29,28 @@ size_t srp_zb_net_put(uint8_t *out, size_t cap, const srp_zb_net_t *n)
     srp_put32(out + 1, n->channel_mask);
     out[5] = n->flags;
     out[6] = (uint8_t)n->tx_dbm;
+    memcpy(out + 7, n->ext_pan, SRP_ZB_ADDR_LEN);
     return SRP_ZB_NET_LEN;
+}
+
+static bool all_ones(const uint8_t *b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (b[i] != 0xFF) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool srp_zb_net_get(const uint8_t *in, size_t len, srp_zb_net_t *n)
 {
-    if (len < SRP_ZB_NET_LEN || in[0] > SRP_ZB_NET_FORM || (in[5] & ~(SRP_ZB_NET_F_FACTORY_NEW | SRP_ZB_NET_F_KEEP))) {
+    if ((len != SRP_ZB_NET_MIN_LEN && len < SRP_ZB_NET_LEN) || in[0] > SRP_ZB_NET_FORM ||
+        (in[5] & ~(SRP_ZB_NET_F_FACTORY_NEW | SRP_ZB_NET_F_KEEP))) {
         return false;
+    }
+    if (len >= SRP_ZB_NET_LEN && all_ones(in + 7, SRP_ZB_ADDR_LEN)) {
+        return false;           /* all ones is no extended PAN ID */
     }
     uint32_t mask = srp_get32(in + 1);
     if (mask != 0 && !srp_zb_mask_ok(mask)) {
@@ -45,6 +60,11 @@ bool srp_zb_net_get(const uint8_t *in, size_t len, srp_zb_net_t *n)
     n->channel_mask = mask;
     n->flags = in[5];
     n->tx_dbm = (int8_t)in[6];
+    if (len >= SRP_ZB_NET_LEN) {
+        memcpy(n->ext_pan, in + 7, SRP_ZB_ADDR_LEN);
+    } else {
+        memset(n->ext_pan, 0, SRP_ZB_ADDR_LEN);
+    }
     return true;
 }
 
@@ -390,7 +410,7 @@ bool srp_zb_stats_get(const uint8_t *in, size_t len, srp_zb_stats_t *s)
 size_t srp_zb_result_put(uint8_t *out, size_t cap, const srp_zb_result_t *r)
 {
     size_t tl = r->text ? r->text_len : 0;
-    if (r->cls > SRP_ZB_RES_STACK || tl > SRP_ZB_RESULT_TEXT_MAX || cap < SRP_ZB_RESULT_HDR_LEN + tl) {
+    if (r->cls > SRP_ZB_RES_BDB || tl > SRP_ZB_RESULT_TEXT_MAX || cap < SRP_ZB_RESULT_HDR_LEN + tl) {
         return 0;
     }
     srp_put16(out, r->token);
@@ -404,7 +424,7 @@ size_t srp_zb_result_put(uint8_t *out, size_t cap, const srp_zb_result_t *r)
 
 bool srp_zb_result_get(const uint8_t *in, size_t len, srp_zb_result_t *r)
 {
-    if (len < SRP_ZB_RESULT_HDR_LEN || in[2] > SRP_ZB_RES_STACK) {
+    if (len < SRP_ZB_RESULT_HDR_LEN || in[2] > SRP_ZB_RES_BDB) {
         return false;
     }
     size_t tl = len - SRP_ZB_RESULT_HDR_LEN;
@@ -414,4 +434,473 @@ bool srp_zb_result_get(const uint8_t *in, size_t len, srp_zb_result_t *r)
     r->text = (const char *)in + SRP_ZB_RESULT_HDR_LEN;
     r->text_len = (uint8_t)(tl > SRP_ZB_RESULT_TEXT_MAX ? SRP_ZB_RESULT_TEXT_MAX : tl);
     return true;
+}
+
+/* ---- the write side ---- */
+
+static bool target_ok(uint16_t t)
+{
+    /* this C5 (0xFFFE), the routers broadcast, or a unicast short address, the coordinator 0 included (0xFFF8 and up
+     * are broadcasts or reserved) */
+    return t == SRP_ZB_TARGET_SELF || t == SRP_ZB_TARGET_ROUTERS || (t < 0xFFF8u);
+}
+
+size_t srp_zb_permit_put(uint8_t *out, size_t cap, const srp_zb_permit_t *p)
+{
+    if (cap < SRP_ZB_PERMIT_LEN) {
+        return 0;
+    }
+    out[0] = p->seconds;
+    srp_put16(out + 1, p->target);
+    srp_put16(out + 3, p->token);
+    return SRP_ZB_PERMIT_LEN;
+}
+
+bool srp_zb_permit_get(const uint8_t *in, size_t len, srp_zb_permit_t *p)
+{
+    if (len < SRP_ZB_PERMIT_LEN || !target_ok(srp_get16(in + 1)) || srp_get16(in + 3) == 0) {
+        return false;
+    }
+    p->seconds = in[0];
+    p->target = srp_get16(in + 1);
+    p->token = srp_get16(in + 3);
+    return true;
+}
+
+size_t srp_zb_permit_ev_put(uint8_t *out, size_t cap, uint8_t seconds)
+{
+    if (cap < SRP_ZB_PERMIT_EV_LEN) {
+        return 0;
+    }
+    out[0] = seconds;
+    return SRP_ZB_PERMIT_EV_LEN;
+}
+
+bool srp_zb_permit_ev_get(const uint8_t *in, size_t len, uint8_t *seconds)
+{
+    if (len < SRP_ZB_PERMIT_EV_LEN) {
+        return false;
+    }
+    *seconds = in[0];
+    return true;
+}
+
+size_t srp_zb_leave_put(uint8_t *out, size_t cap, const srp_zb_leave_t *l)
+{
+    if (cap < SRP_ZB_LEAVE_LEN) {
+        return 0;
+    }
+    srp_put16(out, l->target);
+    out[2] = l->flags;
+    srp_put16(out + 3, l->token);
+    return SRP_ZB_LEAVE_LEN;
+}
+
+bool srp_zb_leave_get(const uint8_t *in, size_t len, srp_zb_leave_t *l)
+{
+    /* any target is a well-formed request, a broadcast included: whether it is allowed is the image's call
+     * (SRP_ERR_DENIED) */
+    if (len < SRP_ZB_LEAVE_LEN || (in[2] & ~(SRP_ZB_LEAVE_F_REJOIN | SRP_ZB_LEAVE_F_REMOVE_CHILDREN)) ||
+        srp_get16(in + 3) == 0) {
+        return false;
+    }
+    l->target = srp_get16(in);
+    l->flags = in[2];
+    l->token = srp_get16(in + 3);
+    return true;
+}
+
+size_t srp_zb_lqi_req_put(uint8_t *out, size_t cap, const srp_zb_lqi_req_t *r)
+{
+    if (cap < SRP_ZB_LQI_REQ_LEN) {
+        return 0;
+    }
+    srp_put16(out, r->target);
+    out[2] = r->start;
+    srp_put16(out + 3, r->token);
+    return SRP_ZB_LQI_REQ_LEN;
+}
+
+bool srp_zb_lqi_req_get(const uint8_t *in, size_t len, srp_zb_lqi_req_t *r)
+{
+    if (len < SRP_ZB_LQI_REQ_LEN || srp_get16(in) >= 0xFFF8u || srp_get16(in + 3) == 0) {
+        return false;
+    }
+    r->target = srp_get16(in);
+    r->start = in[2];
+    r->token = srp_get16(in + 3);
+    return true;
+}
+
+size_t srp_zb_lqi_ev_put(uint8_t *out, size_t cap, uint16_t token, uint8_t status, uint16_t target, uint8_t total,
+                         uint8_t start, const srp_zb_lqi_rec_t *rec, uint8_t count)
+{
+    if (count > SRP_ZB_LQI_MAX || (count && !rec) || cap < SRP_ZB_LQI_EV_HDR_LEN + (size_t)count * SRP_ZB_LQI_REC_LEN) {
+        return 0;
+    }
+    srp_put16(out, token);
+    out[2] = status;
+    srp_put16(out + 3, target);
+    out[5] = total;
+    out[6] = start;
+    out[7] = count;
+    out[8] = SRP_ZB_LQI_REC_LEN;
+    for (unsigned i = 0; i < count; i++) {
+        uint8_t *o = out + SRP_ZB_LQI_EV_HDR_LEN + i * SRP_ZB_LQI_REC_LEN;
+        srp_put16(o, rec[i].short_addr);
+        memcpy(o + 2, rec[i].ieee, SRP_ZB_ADDR_LEN);
+        o[10] = rec[i].dev_type;
+        o[11] = rec[i].rx_on;
+        o[12] = rec[i].relationship;
+        o[13] = rec[i].permit;
+        o[14] = rec[i].depth;
+        o[15] = rec[i].lqi;
+    }
+    return SRP_ZB_LQI_EV_HDR_LEN + (size_t)count * SRP_ZB_LQI_REC_LEN;
+}
+
+bool srp_zb_lqi_ev_get(const uint8_t *in, size_t len, srp_zb_lqi_ev_t *e)
+{
+    if (len < SRP_ZB_LQI_EV_HDR_LEN || in[7] > SRP_ZB_LQI_MAX || in[8] < SRP_ZB_LQI_REC_LEN ||
+        len < SRP_ZB_LQI_EV_HDR_LEN + (size_t)in[7] * in[8]) {
+        return false;
+    }
+    e->token = srp_get16(in);
+    e->status = in[2];
+    e->target = srp_get16(in + 3);
+    e->total = in[5];
+    e->start = in[6];
+    e->count = in[7];
+    e->rec_len = in[8];
+    e->rec = in + SRP_ZB_LQI_EV_HDR_LEN;
+    return true;
+}
+
+bool srp_zb_lqi_rec(const srp_zb_lqi_ev_t *e, unsigned i, srp_zb_lqi_rec_t *r)
+{
+    if (i >= e->count) {
+        return false;
+    }
+    const uint8_t *o = e->rec + (size_t)i * e->rec_len;
+    r->short_addr = srp_get16(o);
+    memcpy(r->ieee, o + 2, SRP_ZB_ADDR_LEN);
+    r->dev_type = o[10];
+    r->rx_on = o[11];
+    r->relationship = o[12];
+    r->permit = o[13];
+    r->depth = o[14];
+    r->lqi = o[15];
+    return true;
+}
+
+size_t srp_zb_dev_list_put(uint8_t *out, size_t cap, uint16_t total, const srp_zb_dev_t *rec, uint8_t n)
+{
+    if (n > SRP_ZB_LIST_MAX || (n && !rec) || cap < SRP_ZB_DEV_HDR_LEN + (size_t)n * SRP_ZB_DEV_LEN) {
+        return 0;
+    }
+    srp_put16(out, total);
+    out[2] = n;
+    out[3] = SRP_ZB_DEV_LEN;
+    for (unsigned i = 0; i < n; i++) {
+        uint8_t *o = out + SRP_ZB_DEV_HDR_LEN + i * SRP_ZB_DEV_LEN;
+        srp_put16(o, rec[i].short_addr);
+        memcpy(o + 2, rec[i].ieee, SRP_ZB_ADDR_LEN);
+        o[10] = rec[i].node_type;
+        o[11] = rec[i].flags;
+        o[12] = rec[i].lqi;
+        srp_put16(o + 13, rec[i].parent);
+        srp_put16(o + 15, rec[i].last_seen_s);
+    }
+    return SRP_ZB_DEV_HDR_LEN + (size_t)n * SRP_ZB_DEV_LEN;
+}
+
+bool srp_zb_dev_list_get(const uint8_t *in, size_t len, uint16_t *total, srp_zb_dev_t *rec, uint8_t max, uint8_t *n)
+{
+    if (len < SRP_ZB_DEV_HDR_LEN || in[2] > SRP_ZB_LIST_MAX || in[2] > max || in[3] < SRP_ZB_DEV_LEN ||
+        len < SRP_ZB_DEV_HDR_LEN + (size_t)in[2] * in[3]) {
+        return false;
+    }
+    *total = srp_get16(in);
+    *n = in[2];
+    for (unsigned i = 0; i < in[2]; i++) {
+        const uint8_t *o = in + SRP_ZB_DEV_HDR_LEN + (size_t)i * in[3];
+        rec[i].short_addr = srp_get16(o);
+        memcpy(rec[i].ieee, o + 2, SRP_ZB_ADDR_LEN);
+        rec[i].node_type = o[10];
+        rec[i].flags = o[11];
+        rec[i].lqi = o[12];
+        rec[i].parent = srp_get16(o + 13);
+        rec[i].last_seen_s = srp_get16(o + 15);
+    }
+    return true;
+}
+
+size_t srp_zb_discover_put(uint8_t *out, size_t cap, const srp_zb_discover_t *d)
+{
+    if (cap < SRP_ZB_DISCOVER_LEN) {
+        return 0;
+    }
+    srp_put16(out, d->short_addr);
+    out[2] = d->what;
+    out[3] = d->endpoint;
+    srp_put16(out + 4, d->cluster);
+    srp_put16(out + 6, d->token);
+    return SRP_ZB_DISCOVER_LEN;
+}
+
+bool srp_zb_discover_get(const uint8_t *in, size_t len, srp_zb_discover_t *d)
+{
+    if (len < SRP_ZB_DISCOVER_LEN || srp_get16(in) >= 0xFFF8u || in[2] < SRP_ZB_DISC_ENDPOINTS ||
+        in[2] > SRP_ZB_DISC_ATTRIBUTES || srp_get16(in + 6) == 0) {
+        return false;
+    }
+    if (in[2] != SRP_ZB_DISC_ENDPOINTS && (in[3] < 1 || in[3] > 240)) {
+        return false;           /* an endpoint is 1-240 */
+    }
+    d->short_addr = srp_get16(in);
+    d->what = in[2];
+    d->endpoint = in[3];
+    d->cluster = srp_get16(in + 4);
+    d->token = srp_get16(in + 6);
+    return true;
+}
+
+size_t srp_zb_disc_ev_put(uint8_t *out, size_t cap, const srp_zb_disc_ev_t *e)
+{
+    size_t n = SRP_ZB_DISC_EV_HDR_LEN;
+    if ((e->what != SRP_ZB_DISC_ENDPOINTS && e->what != SRP_ZB_DISC_SIMPLE) || cap < SRP_ZB_DISC_EV_HDR_LEN) {
+        return 0;
+    }
+    srp_put16(out, e->token);
+    out[2] = e->what;
+    out[3] = e->status;
+    srp_put16(out + 4, e->short_addr);
+    if (e->status != 0) {
+        return n;
+    }
+    if (e->what == SRP_ZB_DISC_ENDPOINTS) {
+        if (e->ep_count > SRP_ZB_EP_MAX || cap < n + 1u + e->ep_count) {
+            return 0;
+        }
+        out[n++] = e->ep_count;
+        memcpy(out + n, e->eps, e->ep_count);
+        return n + e->ep_count;
+    }
+    if (e->n_in > SRP_ZB_CLUSTER_MAX || e->n_out > SRP_ZB_CLUSTER_MAX ||
+        cap < n + SRP_ZB_DISC_SIMPLE_LEN + 2u * ((size_t)e->n_in + e->n_out)) {
+        return 0;
+    }
+    out[n] = e->endpoint;
+    srp_put16(out + n + 1, e->profile);
+    srp_put16(out + n + 3, e->device_id);
+    out[n + 5] = e->device_version;
+    out[n + 6] = e->n_in;
+    out[n + 7] = e->n_out;
+    out[n + 8] = e->cut;
+    n += SRP_ZB_DISC_SIMPLE_LEN;
+    for (unsigned i = 0; i < (unsigned)e->n_in + e->n_out; i++) {
+        srp_put16(out + n + 2 * i, e->clusters[i]);
+    }
+    return n + 2u * ((size_t)e->n_in + e->n_out);
+}
+
+bool srp_zb_disc_ev_get(const uint8_t *in, size_t len, srp_zb_disc_ev_t *e)
+{
+    if (len < SRP_ZB_DISC_EV_HDR_LEN || (in[2] != SRP_ZB_DISC_ENDPOINTS && in[2] != SRP_ZB_DISC_SIMPLE)) {
+        return false;
+    }
+    memset(e, 0, sizeof(*e));
+    e->token = srp_get16(in);
+    e->what = in[2];
+    e->status = in[3];
+    e->short_addr = srp_get16(in + 4);
+    const uint8_t *b = in + SRP_ZB_DISC_EV_HDR_LEN;
+    size_t bl = len - SRP_ZB_DISC_EV_HDR_LEN;
+    if (e->status != 0) {
+        return true;
+    }
+    if (e->what == SRP_ZB_DISC_ENDPOINTS) {
+        if (bl < 1 || b[0] > SRP_ZB_EP_MAX || bl < 1u + b[0]) {
+            return false;
+        }
+        e->ep_count = b[0];
+        memcpy(e->eps, b + 1, b[0]);
+        return true;
+    }
+    if (bl < SRP_ZB_DISC_SIMPLE_LEN || b[6] > SRP_ZB_CLUSTER_MAX || b[7] > SRP_ZB_CLUSTER_MAX ||
+        bl < SRP_ZB_DISC_SIMPLE_LEN + 2u * ((size_t)b[6] + b[7])) {
+        return false;
+    }
+    e->endpoint = b[0];
+    e->profile = srp_get16(b + 1);
+    e->device_id = srp_get16(b + 3);
+    e->device_version = b[5];
+    e->n_in = b[6];
+    e->n_out = b[7];
+    e->cut = b[8];
+    for (unsigned i = 0; i < (unsigned)e->n_in + e->n_out; i++) {
+        e->clusters[i] = srp_get16(b + SRP_ZB_DISC_SIMPLE_LEN + 2 * i);
+    }
+    return true;
+}
+
+size_t srp_zb_read_put(uint8_t *out, size_t cap, const srp_zb_read_t *r)
+{
+    size_t len = SRP_ZB_READ_FIXED_LEN + 2u * r->n;
+    if (r->n < 1 || r->n > SRP_ZB_READ_MAX || cap < len) {
+        return 0;
+    }
+    srp_put16(out, r->short_addr);
+    out[2] = r->endpoint;
+    srp_put16(out + 3, r->cluster);
+    out[5] = r->n;
+    for (unsigned i = 0; i < r->n; i++) {
+        srp_put16(out + 6 + 2 * i, r->attr[i]);
+    }
+    srp_put16(out + 6 + 2 * r->n, r->manuf);
+    srp_put16(out + 8 + 2 * r->n, r->token);
+    return len;
+}
+
+bool srp_zb_read_get(const uint8_t *in, size_t len, srp_zb_read_t *r)
+{
+    if (len < SRP_ZB_READ_FIXED_LEN || in[5] < 1 || in[5] > SRP_ZB_READ_MAX || len < SRP_ZB_READ_FIXED_LEN + 2u * in[5] ||
+        srp_get16(in) >= 0xFFF8u || in[2] < 1 || in[2] > 240 || srp_get16(in + 8 + 2 * in[5]) == 0) {
+        return false;
+    }
+    r->short_addr = srp_get16(in);
+    r->endpoint = in[2];
+    r->cluster = srp_get16(in + 3);
+    r->n = in[5];
+    for (unsigned i = 0; i < r->n; i++) {
+        r->attr[i] = srp_get16(in + 6 + 2 * i);
+    }
+    r->manuf = srp_get16(in + 6 + 2 * r->n);
+    r->token = srp_get16(in + 8 + 2 * r->n);
+    return true;
+}
+
+bool srp_zb_read_ev_begin(uint8_t *out, size_t cap, size_t *len, uint16_t token, uint16_t short_addr, uint8_t endpoint,
+                          uint16_t cluster)
+{
+    if (cap < SRP_ZB_READ_EV_HDR_LEN) {
+        return false;
+    }
+    srp_put16(out, token);
+    srp_put16(out + 2, short_addr);
+    out[4] = endpoint;
+    srp_put16(out + 5, cluster);
+    out[7] = 0;
+    *len = SRP_ZB_READ_EV_HDR_LEN;
+    return true;
+}
+
+bool srp_zb_read_ev_add(uint8_t *out, size_t cap, size_t *len, uint16_t id, uint8_t status, uint8_t type, uint8_t flags,
+                        const uint8_t *value, size_t value_len)
+{
+    size_t vl = 0;
+    flags &= SRP_ZB_ATTR_F_LEFT_OUT;
+    if (status != 0 || (flags & SRP_ZB_ATTR_F_LEFT_OUT)) {
+        flags = status != 0 ? 0 : flags;
+    } else if (value_len > SRP_ZB_VALUE_MAX) {
+        vl = SRP_ZB_VALUE_MAX;              /* never read more than the cut, whatever the length says */
+        flags |= SRP_ZB_ATTR_F_CUT;
+    } else {
+        vl = value_len;
+    }
+    if (out[7] >= SRP_ZB_READ_MAX || (vl && !value) || *len + SRP_ZB_READ_REC_HDR_LEN + vl > cap) {
+        return false;
+    }
+    uint8_t *o = out + *len;
+    srp_put16(o, id);
+    o[2] = status;
+    o[3] = status == 0 ? type : 0;
+    o[4] = flags;
+    o[5] = (uint8_t)vl;
+    if (vl) {
+        memcpy(o + SRP_ZB_READ_REC_HDR_LEN, value, vl);
+    }
+    *len += SRP_ZB_READ_REC_HDR_LEN + vl;
+    out[7]++;
+    return true;
+}
+
+bool srp_zb_read_ev_get(const uint8_t *in, size_t len, srp_zb_read_ev_t *e)
+{
+    if (len < SRP_ZB_READ_EV_HDR_LEN || in[7] > SRP_ZB_READ_MAX) {
+        return false;
+    }
+    size_t pos = SRP_ZB_READ_EV_HDR_LEN;
+    for (unsigned i = 0; i < in[7]; i++) {          /* every record must fit */
+        if (len < pos + SRP_ZB_READ_REC_HDR_LEN || len < pos + SRP_ZB_READ_REC_HDR_LEN + in[pos + 5] ||
+            in[pos + 5] > SRP_ZB_VALUE_MAX) {
+            return false;
+        }
+        pos += SRP_ZB_READ_REC_HDR_LEN + in[pos + 5];
+    }
+    e->token = srp_get16(in);
+    e->short_addr = srp_get16(in + 2);
+    e->endpoint = in[4];
+    e->cluster = srp_get16(in + 5);
+    e->count = in[7];
+    e->rec = in + SRP_ZB_READ_EV_HDR_LEN;
+    e->rec_len = pos - SRP_ZB_READ_EV_HDR_LEN;
+    return true;
+}
+
+bool srp_zb_read_ev_next(const srp_zb_read_ev_t *e, size_t *pos, srp_zb_attr_t *a)
+{
+    if (*pos + SRP_ZB_READ_REC_HDR_LEN > e->rec_len) {
+        return false;
+    }
+    const uint8_t *o = e->rec + *pos;
+    if (*pos + SRP_ZB_READ_REC_HDR_LEN + o[5] > e->rec_len) {
+        return false;
+    }
+    a->id = srp_get16(o);
+    a->status = o[2];
+    a->type = o[3];
+    a->flags = o[4];
+    a->len = o[5];
+    a->value = o + SRP_ZB_READ_REC_HDR_LEN;
+    *pos += SRP_ZB_READ_REC_HDR_LEN + o[5];
+    return true;
+}
+
+size_t srp_zb_zcl_value_len(uint8_t type, const uint8_t *v, size_t avail)
+{
+    size_t n = 0;
+    switch (type) {
+    case 0x08: case 0x10: case 0x18: case 0x20: case 0x28: case 0x30:
+        n = 1; break;
+    case 0x09: case 0x19: case 0x21: case 0x29: case 0x31: case 0x38: case 0xE8: case 0xE9:
+        n = 2; break;
+    case 0x0A: case 0x1A: case 0x22: case 0x2A:
+        n = 3; break;
+    case 0x0B: case 0x1B: case 0x23: case 0x2B: case 0x39: case 0xE0: case 0xE1: case 0xE2: case 0xEA:
+        n = 4; break;
+    case 0x1C: case 0x24: case 0x2C:
+        n = 5; break;
+    case 0x1D: case 0x25: case 0x2D:
+        n = 6; break;
+    case 0x1E: case 0x26: case 0x2E:
+        n = 7; break;
+    case 0x1F: case 0x27: case 0x2F: case 0x3A: case 0xF0:
+        n = 8; break;
+    case 0xF1:
+        n = 16; break;
+    case 0x41: case 0x42:       /* octet and character string: a length byte first; 0xFF is the invalid value, alone */
+        if (avail < 1) {
+            return 0;
+        }
+        return v[0] == 0xFF ? 1u : 1u + v[0];
+    case 0x43: case 0x44:       /* long strings: u16 length first; 0xFFFF is the invalid value, alone */
+        if (avail < 2) {
+            return 0;
+        }
+        return srp_get16(v) == 0xFFFFu ? 2u : 2u + srp_get16(v);
+    default:                    /* data40-64 (0x0C-0x0F), array, structure, set, bag, and types not in the list */
+        return 0;
+    }
+    return n;
 }
