@@ -8,6 +8,12 @@
  * wifi_auto), the time zone (tz_h, whole hours from UTC) and the screen brightness (bright,
  * percent). The app's own value always wins; cfg_erase() goes back to the launcher's. To turn
  * a shared setting off in one app, store an empty value (wifi_ssid "" joins no network).
+ *
+ * Every cfg_set_*() and cfg_erase() is an NVS flash erase or write, which switches the flash cache
+ * off for its duration. Do not call them from a capture or encode path (camera frames, hardware
+ * JPEG, or any DMA through PSRAM): such an overlap has reset a Tab5 silently with a watchdog reset
+ * (reset reason 7, no panic, no core dump; sentinel-components issue #83). Batch the writes for
+ * when capture and encoding are idle (on stop, or on leaving the screen).
  */
 #pragma once
 #include <stdbool.h>

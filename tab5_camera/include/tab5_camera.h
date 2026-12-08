@@ -14,6 +14,11 @@
  *   CONFIG_CAMERA_SC202CS_MIPI_RAW8_1280X720_30FPS=y, CONFIG_ESP_VIDEO_ENABLE_MIPI_CSI_VIDEO_DEVICE=y,
  *   CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y.
  *
+ * Do not write settings (cfg_set_*, NVS, any flash write) while frames are being captured or
+ * JPEG-encoded: the flash cache is off during the write, and an overlap with camera or JPEG DMA
+ * through PSRAM has caused a silent whole-chip watchdog reset (reset reason 7; issue #83). Batch
+ * the writes for when capture is idle.
+ *
  * Needs board_init() first. The frames are in PSRAM, DMA capable, cache-line aligned.
  */
 #pragma once
