@@ -1,6 +1,7 @@
 /* sapp_radio: typed calls for the FPV video mode (sapp_radio_fpv.h). */
 #include <string.h>
 #include "sapp_radio_fpv.h"
+#include "radio_priv.h"
 
 #define CALL_TIMEOUT_MS 500
 
@@ -17,7 +18,7 @@ int radio_fpv_config(uint8_t channel, uint8_t flags, uint16_t air_id, uint8_t ma
     uint8_t rsp[SRP_FPV_CONFIG_LEN + 8];
     size_t n = 0;
     if (!srp_fpv_channel_ok(channel) || (flags & (uint8_t)~SRP_FPV_F_ALL)) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     srp_fpv_config_t c = {.channel = channel, .flags = flags, .air_id = air_id, .max_fps = max_fps};
     size_t len = srp_fpv_config_put(req, sizeof(req), &c);
@@ -40,7 +41,7 @@ int radio_fpv_stat(srp_fpv_stat_t *out)
     uint8_t rsp[SRP_FPV_STAT_LEN + 8];
     size_t n = 0;
     if (!out) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     int rc = radio_call(SRP_T_FPV_STAT, NULL, 0, rsp, sizeof(rsp), &n, CALL_TIMEOUT_MS);
     if (rc == SRP_OK && !srp_fpv_stat_get(rsp, n, out)) {
@@ -58,7 +59,7 @@ int radio_fpv_scan(uint8_t bands, uint16_t dwell_ms, uint8_t *channels)
     size_t len = srp_fpv_scan_put(req, sizeof(req), &sc);
     srp_fpv_scan_t check;
     if (!srp_fpv_scan_get(req, len, &check)) {
-        return SRP_ERR_BAD_PAYLOAD;
+        return radio_refused_here();
     }
     int rc = radio_call(SRP_T_FPV_SCAN, req, len, rsp, sizeof(rsp), &n, CALL_TIMEOUT_MS);
     if (rc != SRP_OK) {

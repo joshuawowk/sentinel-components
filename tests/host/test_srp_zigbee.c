@@ -270,6 +270,14 @@ static struct {
     size_t rsp_len;
 } fake;
 
+/* radio_refused_here(): the real one is in radio.c; this counts the calls. */
+static int g_refused;
+int radio_refused_here(void)
+{
+    g_refused++;
+    return SRP_ERR_BAD_PAYLOAD;
+}
+
 int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t rsp_cap, size_t *rsp_len,
                uint32_t timeout_ms)
 {
@@ -692,6 +700,12 @@ static void test_write_calls(void)
     CHECK(radio_zb_discover(0x1234, SRP_ZB_DISC_ENDPOINTS, 0, 2) == SRP_OK && fake.type == 0x99 && is(fake.req, fake.req_len, "3412010000000200"));
     CHECK(radio_zb_discover(0x1234, SRP_ZB_DISC_SIMPLE, 0, 2) == SRP_ERR_BAD_PAYLOAD &&
           radio_zb_discover(0x1234, SRP_ZB_DISC_ENDPOINTS, 0, 0) == SRP_ERR_BAD_PAYLOAD && fake.calls == 4);
+    /* A refusal on this side goes through radio_refused_here() once, and radio_call() is not reached. */
+    g_refused = 0;
+    int calls_before = fake.calls;
+    CHECK(radio_zb_discover(0x1234, 2, 0, 2) == SRP_ERR_BAD_PAYLOAD && g_refused == 1 && fake.calls == calls_before);
+    CHECK(radio_zb_discover(0x1234, SRP_ZB_DISC_ENDPOINTS, 0, 0) == SRP_ERR_BAD_PAYLOAD && g_refused == 2 &&
+          fake.calls == calls_before);
     const uint16_t at[2] = {4, 5};
     CHECK(radio_zb_zcl_read(0x1234, 1, 0, at, 2, 0, 3) == SRP_OK && fake.type == 0x9A && fake.req_len == 14 &&
           is(fake.req, fake.req_len, "3412010000020400050000000300"));
