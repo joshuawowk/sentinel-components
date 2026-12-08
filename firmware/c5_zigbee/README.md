@@ -15,6 +15,15 @@ this C5's `0xFFFE`) answers `SRP_ERR_DENIED`. Built with ESP-IDF 6.1 (the spike 
 build with 6.1" note is about 5.5.4 builds). Whether the stack runs well on 6.1 is checked on a device, not by CI: see the
 pull request for what was run.
 
+Scans (2026-12-08, #103): a scan's end event echoes the request's token (a u16 after the dwell; none from
+`radio_zb_scan()`, a token from `radio_zb_scan_tok()`) and channel mask, with the C5's scan generation, after the
+records, so the Tab5 can tell its scan's end from a late end of a scan it gave up on (`srp_zb_scan_ev_match()`; an event
+from an older image has no tail and matches as unknown). The busy flag is cleared only after the end event is sent.
+A scan with no end after 30 s is forgotten: the generation is counted up and the stack's later callbacks for it are
+dropped. esp-zigbee-lib 2.1.0's scan callbacks carry no per-channel status, so a channel whose beacon request failed
+reads as a channel with no beacons. The C5 does not send `SRP_ZB_SCAN_FAILED`: a scan the stack refuses is answered
+`SRP_ERR_BUSY` in the reply, and no end event follows.
+
 No silent resume: every start of the mode erases the stack's storage (`zb_storage`, sector by sector, only the sectors
 that hold anything) before the stack starts, so the C5 is on no network until a `NET` request in that session. `NET`'s
 factory-new flag forgets a held network (a local reset; a restart of the C5 when the stack cannot reset in place, as

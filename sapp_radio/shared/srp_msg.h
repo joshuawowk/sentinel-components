@@ -274,12 +274,18 @@ enum {
  *                     value[length] (ZCL wire form, cut to 64). A default response or no answer: a result event.
  *   0x9B ZB_ZCL_WRITE no codec. As ZB_ZCL_READ, with a type and a value per attribute; event: token, a status per attribute.
  *   0x9C ZB_SCAN      codec. req: u8 kind (1 energy, 2 beacon), u32 channel mask, u16 dwell ms per channel (0 for 250,
- *                     at most 1000; the stack rounds up to (2^n + 1) * 15.36 ms). reply: empty. event when done: u8 kind,
+ *                     at most 1000; the stack rounds up to (2^n + 1) * 15.36 ms), optional u16 token (0 or left out:
+ *                     none). reply: empty. event when done: u8 kind,
  *                     u8 status (0 done, 1 failed, 2 done but cut: more beacons than fit), u8 count, then count records:
  *                     energy 2 bytes (u8 channel, i8 highest dBm); beacon 16 bytes (u8 channel, u16 PAN, ext PAN[8], u16
  *                     short, u8 LQI, i8 RSSI, u8 flags: 1 permits joining, 2 room for routers, 4 room for end devices),
- *                     at most 64. The C5 sends a beacon request on each channel and nothing else. SRP_ERR_BUSY while a
- *                     scan runs.
+ *                     at most 64, then a tail: u16 token and u32 channel mask (the request's, echoed), u16 generation
+ *                     (the C5's scan number). A client takes an end event only when the tail names its request
+ *                     (srp_zb_scan_ev_match); an event without the tail is from an image built before 2026-12-08 (#103).
+ *                     The C5 sends a beacon request on each channel and nothing else. SRP_ERR_BUSY while a scan runs,
+ *                     until its end event has been sent; a scan with no end after 30 s is forgotten, and anything
+ *                     its stack callbacks report later is dropped. The stack reports no per-channel failure: a channel
+ *                     whose beacon request could not go out reads as one with no beacons.
  *   0x9D ZB_OTA       no codec. req: u8 op (1 begin, 2 data, 3 abort), begin: u16 target, u8 endpoint, image header
  *                     fields, u16 token; the C5 asks the Tab5 for the bytes with OTA_NEED events (offset, length).
  *   0x9E ZB_STATS     codec. req: empty. reply, 28 bytes, u32 each: tx, rx, retries, no-ack, route discoveries, heap
