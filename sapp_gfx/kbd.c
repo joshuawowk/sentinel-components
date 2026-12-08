@@ -82,6 +82,9 @@ static void focus_watch(lv_event_t *e)
     if (s_group && lv_event_get_target(e) == lv_group_get_focused(s_group)) {
         s_focus_lost = true;
     }
+    if (lv_event_get_target(e) == s_app_focus) {
+        s_app_focus = NULL;     /* gone: a later object at the same address must not inherit the focus */
+    }
 }
 
 static bool has_marker(lv_obj_t *o, lv_event_cb_t cb)
@@ -188,6 +191,17 @@ static bool usable(lv_obj_t *o)
 {
     for (lv_obj_t *p = o; p; p = lv_obj_get_parent(p)) {
         if (lv_obj_has_flag(p, LV_OBJ_FLAG_HIDDEN) || lv_obj_has_state(p, LV_STATE_DISABLED)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* On screen: neither it nor a parent is hidden. */
+static bool shown(lv_obj_t *o)
+{
+    for (lv_obj_t *p = o; p; p = lv_obj_get_parent(p)) {
+        if (lv_obj_has_flag(p, LV_OBJ_FLAG_HIDDEN)) {
             return false;
         }
     }
@@ -513,6 +527,16 @@ static void sync_group(void)
     if (f) {
         lv_group_focus_obj(f);
     }
+    /* One ring, on the focused control. A control can carry LV_STATE_FOCUSED from outside the group:
+     * LVGL focuses a tapped object by itself when it is in no group (the keyboard was absent, so the
+     * group was empty, and the control was not styled yet, so it was still click-focusable). The
+     * ring style it gets above would then draw beside the real one, and no focus move clears it
+     * (issue 91). */
+    for (int i = 0; i < n; i++) {
+        if (now[i] != f && lv_obj_has_state(now[i], LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY | LV_STATE_EDITED)) {
+            lv_obj_remove_state(now[i], LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY | LV_STATE_EDITED);
+        }
+    }
     memcpy(s_cands, now, sizeof(lv_obj_t *) * (size_t)n);
     s_ncands = n;
     s_scope = scope;
@@ -632,6 +656,51 @@ static void page_scroll(int sign)
 }
 
 #if LV_USE_KEYBOARD
+/* The first on-screen keyboard under `o` that shows, depth first. */
+static lv_obj_t *shown_keyboard_in(lv_obj_t *o, int depth)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) {
+        return NULL;
+    }
+    if (is_keyboard(o)) {
+        return o;
+    }
+    uint32_t n = depth < 16 ? lv_obj_get_child_count(o) : 0;
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *kb = shown_keyboard_in(lv_obj_get_child(o, i), depth + 1);
+        if (kb) {
+            return kb;
+        }
+    }
+    return NULL;
+}
+#endif
+
+/* An on-screen keyboard that shows, on the top layer or the screen. They are hidden while the keyboard
+ * is attached (tick), so this finds one only on the first key after it attaches. */
+static lv_obj_t *shown_keyboard(void)
+{
+#if LV_USE_KEYBOARD
+    lv_obj_t *kb = shown_keyboard_in(lv_layer_top(), 0);
+    return kb ? kb : shown_keyboard_in(lv_screen_active(), 0);
+#else
+    return NULL;
+#endif
+}
+
+static void show_onscreen_keyboards(lv_obj_t *o, bool show);
+
+/* Esc while an on-screen keyboard shows: what its close key does to it (LV_EVENT_CANCEL), to the
+ * keyboard only. The app's handler usually hides it; if it still shows, it is hidden as the attached
+ * keyboard hides them all (tick). The dialog stays. */
+static void cancel_keyboard(lv_obj_t *kb)
+{
+    if (lv_obj_send_event(kb, LV_EVENT_CANCEL, NULL) == LV_RESULT_OK && shown(kb)) {
+        show_onscreen_keyboards(kb, false);
+    }
+}
+
+#if LV_USE_KEYBOARD
 static lv_obj_t *keyboard_for(lv_obj_t *o, lv_obj_t *ta, int depth)
 {
     /* Hidden ones too: an attached A164 hides every on-screen keyboard (show_onscreen_keyboards). */
@@ -662,39 +731,72 @@ static lv_obj_t *bound_keyboard(lv_obj_t *ta)
 #endif
 }
 
+/* The control marked with gfx_kbd_mark_escape() in the dialog (or page) in front, if it can be pressed. */
+static lv_obj_t *escape_control(void)
+{
+    lv_obj_t *esc = find_marked(front_scope(), escape_marker);
+    return esc && usable(esc) ? esc : NULL;
+}
+
+/* Esc on anything but a field that takes it: hides an on-screen keyboard that shows, else presses the
+ * marked control. One event either way (gfx.h, "Esc"). */
+static void escape(void)
+{
+    lv_obj_t *kb = shown_keyboard();
+    if (kb) {
+        cancel_keyboard(kb);
+        return;
+    }
+    lv_obj_t *esc = escape_control();
+    if (esc) {
+        lv_obj_send_event(esc, LV_EVENT_CLICKED, NULL);
+    }
+}
+
 /*
- * Enter or Esc in a one-line field: what the on-screen keyboard's OK or close key does, so an
- * app sees the same events from the A164 as from a touch. LVGL sends READY (CANCEL) to the
- * keyboard, then, if the keyboard is still there, to the field it types into. Without an
- * on-screen keyboard the field alone gets it. False: Esc with no keyboard, which leaves.
+ * Enter in a one-line field: what the on-screen keyboard's OK key does, so an app sees the same events
+ * from the A164 as from a touch. LVGL sends READY to the keyboard, then, if the keyboard is still there,
+ * to the field it types into. The keyboard may be hidden: the attached A164 hides them all, and an app
+ * keeps its OK on the keyboard's READY. Without an on-screen keyboard the field alone gets it.
  */
-static bool field_key(lv_obj_t *field, lv_event_code_t code)
+static void field_enter(lv_obj_t *field)
 {
     lv_obj_t *kb = bound_keyboard(field);
     if (!kb) {
-        if (code == LV_EVENT_CANCEL) {
-            return false;
-        }
-        lv_obj_send_event(field, code, NULL);
-        return true;
+        lv_obj_send_event(field, LV_EVENT_READY, NULL);
+        return;
     }
 #if LV_USE_KEYBOARD
-    if (lv_obj_send_event(kb, code, NULL) != LV_RESULT_OK) {
-        return true;                    /* a handler deleted the keyboard */
+    if (lv_obj_send_event(kb, LV_EVENT_READY, NULL) != LV_RESULT_OK) {
+        return;                         /* a handler deleted the keyboard */
     }
     lv_obj_t *ta = lv_keyboard_get_textarea(kb);
     if (ta) {
-        lv_obj_send_event(ta, code, NULL);
+        lv_obj_send_event(ta, LV_EVENT_READY, NULL);
     }
 #endif
-    return true;
 }
 
-static void escape(void)
+/*
+ * Esc in a text field, one event for the app (gfx.h, "Esc"):
+ *   - its on-screen keyboard shows: CANCEL to that keyboard, which hides; the dialog stays;
+ *   - else the marked control is pressed, which closes the dialog;
+ *   - else (nothing marked) CANCEL to its keyboard, hidden as it is, or with no keyboard to the field.
+ * Until v0.28.0 a bound keyboard, shown or hidden, got CANCEL and then the field got it too, and the
+ * marked control was pressed only with no keyboard bound.
+ */
+static void field_escape(lv_obj_t *field)
 {
-    lv_obj_t *esc = find_marked(front_scope(), escape_marker);
-    if (esc && usable(esc)) {
+    lv_obj_t *kb = bound_keyboard(field);
+    if (kb && shown(kb)) {
+        cancel_keyboard(kb);
+        return;
+    }
+    lv_obj_t *esc = escape_control();
+    if (esc) {
         lv_obj_send_event(esc, LV_EVENT_CLICKED, NULL);
+    } else {
+        lv_obj_send_event(kb ? kb : field, LV_EVENT_CANCEL, NULL);
     }
 }
 
@@ -775,10 +877,32 @@ static void ring_show(bool show)
     lv_obj_report_style_change(&s_focus_style);
 }
 
+static bool inside(lv_obj_t *o, lv_obj_t *scope)
+{
+    for (; o; o = lv_obj_get_parent(o)) {
+        if (o == scope) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void app_focus(lv_obj_t *obj, bool scroll);
+
+/*
+ * A press on the screen. The ring hides, and a text field of the dialog or page in front takes the
+ * keyboard focus: what is typed goes where the user tapped (issue 93). It runs from the touch input
+ * device's PRESSED, which LVGL sends before the field's own PRESSED and CLICKED, so an app that shows
+ * its on-screen keyboard on CLICKED and hides it on DEFOCUSED sees the old field's DEFOCUSED first.
+ * Only the focus moves: no on-screen keyboard is shown or hidden here.
+ */
 static void on_touch(lv_event_t *e)
 {
-    (void)e;
     ring_show(false);
+    lv_obj_t *o = lv_event_get_param(e);
+    if (s_group && o && is_textarea(o) && usable(o) && inside(o, front_scope())) {
+        app_focus(o, false);        /* LVGL scrolls a focused field into view itself (SCROLL_ON_FOCUS) */
+    }
 }
 
 /*
@@ -838,12 +962,10 @@ static uint32_t handle(board_kbd_event_t ev)
             if (!one_line) {
                 return LV_KEY_ENTER;
             }
-            field_key(f, LV_EVENT_READY);      /* the dialog's OK, as the on-screen OK key */
+            field_enter(f);                    /* the dialog's OK, as the on-screen OK key */
             return 0;
         case K_ESC:
-            if (!field_key(f, LV_EVENT_CANCEL)) {
-                escape();
-            }
+            field_escape(f);
             return 0;
         case K_TAB: return shift ? LV_KEY_PREV : LV_KEY_NEXT;
         case K_BKSP: return LV_KEY_BACKSPACE;
@@ -1256,7 +1378,9 @@ static bool on_page(lv_obj_t *o)
     return false;
 }
 
-void gfx_kbd_focus(lv_obj_t *obj)
+/* gfx_kbd_focus(), and a tap on a text field (on_touch). Idempotent: focusing the focused control
+ * again sends no second FOCUSED. */
+static void app_focus(lv_obj_t *obj, bool scroll)
 {
     if (!s_group || !obj) {
         return;
@@ -1269,7 +1393,19 @@ void gfx_kbd_focus(lv_obj_t *obj)
     if (s_scope == lv_screen_active() && !s_page_focus && cur && !s_focus_lost && on_page(cur) && !on_page(obj)) {
         s_page_focus = cur;     /* into a dialog over the page: the way back, as sync_group() would note it */
     }
-    focus(obj);
+    if (scroll) {
+        focus(obj);
+    } else {
+        if (lv_obj_get_group(obj) != s_group) {
+            lv_group_add_obj(s_group, obj);
+        }
+        lv_group_focus_obj(obj);
+    }
+}
+
+void gfx_kbd_focus(lv_obj_t *obj)
+{
+    app_focus(obj, true);
 }
 
 bool gfx_kbd_inject(uint32_t lv_key)
