@@ -1022,6 +1022,197 @@ lv_obj_t *gfx_dialog_buttons(lv_obj_t *card)
     return bar;
 }
 
+/* ---- form dialogs: gfx_dialog_body() and gfx_dialog_keyboard() ---- */
+
+#define FORM_RING 8         /* room around the body's controls for the keyboard focus ring (2..5 px out) */
+#define FORM_MIN_H 120      /* the least a capped card is given, however tall the keyboard */
+
+typedef struct {
+    lv_obj_t *card, *body, *kb;
+    lv_display_t *disp;
+    bool up;                /* laid out for the keyboard showing */
+    bool capped;            /* the card is cut to the room and the body scrolls */
+    bool dirty;             /* lay out again at the next refresh */
+    bool busy;              /* laying out: size changes are our own */
+} form_t;
+
+static void form_card_deleted(lv_event_t *e);
+
+static form_t *form_of(lv_obj_t *card)
+{
+    uint32_t n = card ? lv_obj_get_event_count(card) : 0;
+    for (uint32_t i = 0; i < n; i++) {
+        lv_event_dsc_t *d = lv_obj_get_event_dsc(card, i);
+        if (lv_event_dsc_get_cb(d) == form_card_deleted) {
+            return lv_event_dsc_get_user_data(d);
+        }
+    }
+    return NULL;
+}
+
+static bool form_shown(lv_obj_t *o)
+{
+    for (lv_obj_t *p = o; p; p = lv_obj_get_parent(p)) {
+        if (lv_obj_has_flag(p, LV_OBJ_FLAG_HIDDEN)) {
+            return false;
+        }
+    }
+    return o != NULL;
+}
+
+static bool form_inside(lv_obj_t *o, lv_obj_t *outer)
+{
+    for (; o; o = lv_obj_get_parent(o)) {
+        if (o == outer) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Centred at its natural height, at most the screen less GFX_MARGIN above and below; or, while the
+ * keyboard shows, GFX_MARGIN from the top and ending GFX_MARGIN above the keyboard at the lowest. A card
+ * taller than that is cut to it and its body takes what is left and scrolls, so the title and the
+ * button row stay in view. */
+static void form_layout(form_t *st)
+{
+    lv_obj_t *card = st->card, *body = st->body, *area = lv_obj_get_parent(card);
+    bool up = form_shown(st->kb);
+    st->busy = true;
+    int32_t scroll = lv_obj_get_scroll_y(body);
+    lv_obj_scroll_to_y(body, 0, LV_ANIM_OFF);      /* a scrolled body measures short */
+    lv_obj_set_height(card, LV_SIZE_CONTENT);
+    lv_obj_set_height(body, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(body, 0);
+    lv_obj_update_layout(card);
+    lv_area_t a;
+    lv_obj_get_coords(area, &a);
+    int32_t limit = lv_area_get_height(&a) - 2 * GFX_MARGIN;
+    if (up) {
+        lv_area_t k;
+        lv_obj_update_layout(st->kb);
+        lv_obj_get_coords(st->kb, &k);
+        limit = k.y1 - a.y1 - 2 * GFX_MARGIN;
+    }
+    limit = limit < FORM_MIN_H ? FORM_MIN_H : limit;
+    st->capped = lv_obj_get_height(card) > limit;
+    if (st->capped) {
+        lv_obj_set_height(card, limit);
+        lv_obj_set_height(body, 0);
+        lv_obj_set_flex_grow(body, 1);
+    }
+    if (up) {
+        lv_obj_align(card, LV_ALIGN_TOP_MID, 0, GFX_MARGIN);
+    } else {
+        lv_obj_align(card, LV_ALIGN_CENTER, 0, 0);
+    }
+    lv_obj_update_layout(card);
+    if (st->capped) {
+        lv_obj_scroll_to_y(body, scroll, LV_ANIM_OFF);
+    }
+#if LV_USE_KEYBOARD
+    /* The field being typed into stays in view as the body shrinks. */
+    lv_obj_t *ta = up && lv_obj_check_type(st->kb, &lv_keyboard_class) ? lv_keyboard_get_textarea(st->kb) : NULL;
+    if (ta && form_inside(ta, body)) {
+        lv_obj_scroll_to_view_recursive(ta, LV_ANIM_OFF);
+    }
+#endif
+    st->up = up;
+    st->dirty = false;
+    st->busy = false;
+}
+
+/* Before each refresh, ahead of LVGL's own layout pass: whoever showed or hid the keyboard (the app,
+ * its close key, sapp_gfx's keyboard handling, a deletion), the card follows in that same frame. */
+static void form_refr_start(lv_event_t *e)
+{
+    form_t *st = lv_event_get_user_data(e);
+    if (st->dirty || form_shown(st->kb) != st->up) {
+        form_layout(st);
+    }
+}
+
+/* The card grew or shrank with its content (an error line, a field shown): fit it again, unless it is
+ * capped already, when the body just scrolls. */
+static void form_card_resized(lv_event_t *e)
+{
+    form_t *st = lv_event_get_user_data(e);
+    if (!st->busy && !st->capped) {
+        st->dirty = true;
+    }
+}
+
+static void form_kb_deleted(lv_event_t *e)
+{
+    form_t *st = lv_event_get_user_data(e);
+    st->kb = NULL;
+}
+
+static void form_card_deleted(lv_event_t *e)
+{
+    form_t *st = lv_event_get_user_data(e);
+    lv_display_remove_event_cb_with_user_data(st->disp, form_refr_start, st);
+    if (st->kb) {
+        lv_obj_remove_event_cb_with_user_data(st->kb, form_kb_deleted, st);
+    }
+    lv_free(st);
+}
+
+lv_obj_t *gfx_dialog_body(lv_obj_t *card)
+{
+    form_t *st = form_of(card);
+    if (st) {
+        return st->body;
+    }
+    st = lv_malloc_zeroed(sizeof(*st));
+    if (!st) {
+        return NULL;
+    }
+    lv_obj_t *body = plain(card);
+    /* As wide as the card's content and FORM_RING more each side, pulled out by as much, so the
+     * controls line up with the title and the buttons while the ring around them is not clipped. */
+    int32_t inner = lv_obj_get_style_width(card, LV_PART_MAIN) - lv_obj_get_style_pad_left(card, LV_PART_MAIN) -
+                    lv_obj_get_style_pad_right(card, LV_PART_MAIN) - 2 * lv_obj_get_style_border_width(card, LV_PART_MAIN);
+    lv_obj_set_size(body, inner + 2 * FORM_RING, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(body, FORM_RING, 0);
+    lv_obj_set_style_margin_left(body, -FORM_RING, 0);
+    lv_obj_set_style_margin_right(body, -FORM_RING, 0);
+    lv_obj_set_style_margin_top(body, -FORM_RING, 0);
+    lv_obj_set_style_margin_bottom(body, -FORM_RING, 0);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(body, lv_obj_get_style_pad_row(card, LV_PART_MAIN), 0);
+    lv_obj_add_flag(body, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(body, LV_DIR_VER);
+    add_scroll(body);
+
+    st->card = card;
+    st->body = body;
+    st->disp = lv_obj_get_display(card);
+    st->dirty = true;
+    lv_obj_add_event_cb(card, form_card_deleted, LV_EVENT_DELETE, st);
+    lv_obj_add_event_cb(card, form_card_resized, LV_EVENT_SIZE_CHANGED, st);
+    lv_display_add_event_cb(st->disp, form_refr_start, LV_EVENT_REFR_START, st);
+    return body;
+}
+
+bool gfx_dialog_keyboard(lv_obj_t *card, lv_obj_t *kb)
+{
+    form_t *st = form_of(card);
+    if (!st || (kb && form_inside(kb, card))) {
+        LV_LOG_WARN("gfx_dialog_keyboard: %s", st ? "the keyboard is inside the card" : "no gfx_dialog_body()");
+        return false;
+    }
+    if (st->kb) {
+        lv_obj_remove_event_cb_with_user_data(st->kb, form_kb_deleted, st);
+    }
+    st->kb = kb;
+    if (kb) {
+        lv_obj_add_event_cb(kb, form_kb_deleted, LV_EVENT_DELETE, st);
+    }
+    st->dirty = true;
+    return true;
+}
+
 uint32_t gfx_app_color(const char *name)
 {
     static const uint32_t pal[] = {0x4C9AFF, 0x3FCF8E, 0xF5A524, 0xE5679B, 0x9D7BFF, 0x38C6D9, 0xF2765A, 0x8BC34A};

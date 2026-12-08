@@ -169,13 +169,40 @@ void gfx_register_cmds(void);
  *     Enter or Space presses the focused one, Page Up / Down scroll, a letter or digit jumps
  *     to the next control whose label starts with it;
  *   - Esc presses the control marked with gfx_kbd_mark_escape() (a dialog's Cancel, a page's
- *     Back);
- *   - a text field takes the keys (held keys repeat); on a one-line field Enter and Esc do
- *     what its on-screen keyboard's OK and close keys do: LV_EVENT_READY (LV_EVENT_CANCEL) to
- *     the lv_keyboard bound to it, wherever on the screen that is, then to the field. With no
- *     keyboard Enter goes to the field and Esc leaves. A dialog opens with its first text
- *     field focused;
+ *     Back), as set out under "Esc" below;
+ *   - a text field takes the keys (held keys repeat); on a one-line field Enter does what its
+ *     on-screen keyboard's OK key does: LV_EVENT_READY to the lv_keyboard bound to it, wherever
+ *     on the screen that is and hidden or not, then to the field. With no keyboard Enter goes
+ *     to the field. A dialog opens with its first text field focused;
  *   - on-screen keyboards (lv_keyboard) are hidden while the keyboard is attached.
+ *
+ * Esc. One press is one event for the app:
+ *   - an on-screen keyboard shows (only on the first key after the A164 attaches, or a remote
+ *     keyboard's first key, since they are hidden while it is attached): LV_EVENT_CANCEL to that
+ *     keyboard alone, as its close key, and it is hidden if the app's handler left it showing.
+ *     The dialog stays;
+ *   - no on-screen keyboard shows (hidden, or none), in a dialog: the marked control gets
+ *     LV_EVENT_CLICKED, which closes the dialog. A keyboard bound to the focused field gets no
+ *     CANCEL, and the field gets none;
+ *   - no on-screen keyboard shows, a text field on a page (no dialog in front): LV_EVENT_CANCEL to
+ *     the keyboard bound to it, hidden as it is, or with none bound to the field. Then, if the
+ *     field still has the focus, the focus moves to the marked control without pressing it; the
+ *     next Esc presses it. A CANCEL handler that moves the focus itself (to a rail, say) keeps its
+ *     choice. One Esc while typing in a page field never leaves the app;
+ *   - any other control focused on a page, no on-screen keyboard showing: the marked control gets
+ *     LV_EVENT_CLICKED (Exit, Back);
+ *   - nothing marked, with a text field in a dialog focused: LV_EVENT_CANCEL to the keyboard bound
+ *     to it, hidden as it is; with no keyboard bound, to the field.
+ * Since v0.28.0. Before, a field with a bound keyboard, shown or hidden, sent CANCEL to the
+ * keyboard and then to the field, and nothing was pressed: an app could get two CANCELs for one
+ * Esc. Handlers that tell the two apart (a time filter) keep working: they now get one.
+ *
+ * A tap on a text field of the dialog (or page) in front gives it the keyboard focus, so what is
+ * typed goes there; an app need not call gfx_kbd_focus() from its CLICKED handler (it may: the call
+ * is idempotent). The focus moves before the field's own PRESSED and CLICKED, so the field that had
+ * it gets LV_EVENT_DEFOCUSED first. Nothing else changes: show the on-screen keyboard on CLICKED,
+ * never on FOCUSED (a dialog focuses its first field as it opens, and an attached keyboard types
+ * into it). Since v0.28.0.
  * An object with an LV_EVENT_KEY handler (a PIN pad, say) gets the keys as a text field does,
  * Esc included, and is focused first when nothing else takes keys; it may be the dialog
  * itself. Switches, checkboxes and dropdowns are pressed with Enter; button matrices, rollers
@@ -187,7 +214,8 @@ void gfx_kbd_mark_escape(lv_obj_t *obj);
 /* Any key presses `obj` (LV_EVENT_PRESSED) and is used up, e.g. to stop a countdown. */
 void gfx_kbd_mark_any_key(lv_obj_t *obj);
 /*
- * Give `obj` the keyboard focus (a text field the app has just opened, say). This also holds
+ * Give `obj` the keyboard focus (a text field the app has just opened, say). Calling it on the
+ * control that has the focus does nothing (no second LV_EVENT_FOCUSED). This also holds
  * across a dialog opening or closing: focus a dialog's control as it opens and Esc later comes
  * back to the page's focused control; focus a page control as the dialog closes and it keeps
  * the focus (by default the focus returns to where it was on the page).

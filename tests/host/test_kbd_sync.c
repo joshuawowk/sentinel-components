@@ -5,6 +5,11 @@
  * FreeRTOS queue are stubbed (kbd/stub and the fakes below); the rest is the real kbd.c, theme.c
  * and LVGL. Each case builds a page, opens and closes a dialog over it as an app does, and checks
  * where the focus is after each sync_group().
+ *
+ * The cases after those (issue 93, issue 91, gfx_dialog_body/gfx_dialog_keyboard) drive the real input
+ * path: taps through a pointer input device created before gfx_kbd_init() (as gfx_init() does), keys
+ * through a fake board_kbd_get() queue read by kbd.c's own read_cb, and the keyboard attached or not
+ * with board_kbd_present(). With KBD_SHOTS_DIR set, the form dialog is written there as PPM pictures.
  */
 #include <stdarg.h>
 #include "t.h"
@@ -12,9 +17,19 @@
 
 /* ---- what kbd.c calls outside LVGL, theme.c and itself ---- */
 int64_t esp_timer_get_time(void) { return 0; }
-bool board_kbd_present(void) { return false; }
+static bool s_t_present;            /* the A164 is attached */
+bool board_kbd_present(void) { return s_t_present; }
 esp_err_t board_kbd_start(void) { return ESP_OK; }
-bool board_kbd_get(board_kbd_event_t *ev) { (void)ev; return false; }
+static board_kbd_event_t s_q[32];
+static unsigned s_qh, s_qt;
+bool board_kbd_get(board_kbd_event_t *ev)
+{
+    if (s_qh == s_qt) {
+        return false;
+    }
+    *ev = s_q[s_qh++ % 32];
+    return true;
+}
 void board_kbd_inject(const board_kbd_event_t *ev) { (void)ev; }
 int board_kbd_scan(uint8_t *found, int max) { (void)found; (void)max; return 0; }
 int board_kbd_regs(uint8_t sys[4], uint8_t mode[2], uint8_t hid[2]) { (void)sys; (void)mode; (void)hid; return -1; }
@@ -157,6 +172,683 @@ static void test_stale_app_focus_does_not_win(void)
     CHECK(focused() == s_f);
 }
 
+/* ======================================================================== the input path */
+
+static struct {
+    int32_t x, y;
+    bool down;
+} s_ptr;
+static lv_indev_t *s_ptr_indev;
+
+static void ptr_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point.x = s_ptr.x;
+    data->point.y = s_ptr.y;
+    data->state = s_ptr.down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+/* A finger down and up in the middle of `o`. */
+static void tap(lv_obj_t *o)
+{
+    lv_obj_update_layout(o);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    s_ptr.x = (a.x1 + a.x2) / 2;
+    s_ptr.y = (a.y1 + a.y2) / 2;
+    s_ptr.down = true;
+    lv_indev_read(s_ptr_indev);
+    s_ptr.down = false;
+    lv_indev_read(s_ptr_indev);
+}
+
+/* A key pressed and released on the A164, read through kbd.c's read_cb. */
+static void key(uint8_t code)
+{
+    s_q[s_qt++ % 32] = (board_kbd_event_t){.modifier = 0, .keycode = code};
+    s_q[s_qt++ % 32] = (board_kbd_event_t){.modifier = 0, .keycode = 0};
+    for (int i = 0; i < 4; i++) {
+        lv_indev_read(s_indev);
+    }
+    lv_timer_handler();             /* deletions an app made with lv_obj_delete_async() */
+}
+
+/* The keyboard is attached and kbd.c's 100 ms tick has run (on-screen keyboards hidden, group synced). */
+static void attach(void)
+{
+    s_t_present = true;
+    tick(NULL);
+}
+
+static void count(lv_event_t *e) { (*(int *)lv_event_get_user_data(e))++; }
+
+static lv_obj_t *field(lv_obj_t *parent, int x, int y)
+{
+    lv_obj_t *ta = lv_textarea_create(parent);
+    lv_textarea_set_one_line(ta, true);
+    lv_obj_set_pos(ta, x, y);
+    lv_obj_set_size(ta, 300, 60);
+    return ta;
+}
+
+static bool has_state(lv_obj_t *o) { return lv_obj_has_state(o, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY); }
+
+/* Objects that draw the focus ring: kbd.c's style (on LV_STATE_FOCUSED) and one of the focus states. */
+static int rings_in(lv_obj_t *o)
+{
+    int n = has_marker(o, styled_marker) && has_state(o) && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) ? 1 : 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        n += rings_in(lv_obj_get_child(o, i));
+    }
+    return n;
+}
+static int rings(void) { return rings_in(lv_screen_active()) + rings_in(lv_layer_top()); }
+
+static int focused_in(lv_obj_t *o)
+{
+    int n = has_state(o) ? 1 : 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        n += focused_in(lv_obj_get_child(o, i));
+    }
+    return n;
+}
+
+/* ---- issue 93, part 1: a tap moves the keyboard focus */
+
+static lv_obj_t *s_osk;                 /* an app's on-screen keyboard */
+static int s_b_focused;
+
+/* Serial Console's shape: the keyboard shows on CLICKED and hides on DEFOCUSED. And the app's own
+ * gfx_kbd_focus() on CLICKED, as several apps added, which must stay harmless. */
+static void osk_field_cb(lv_event_t *e)
+{
+    lv_obj_t *ta = lv_event_get_target_obj(e);
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        gfx_kbd_focus(ta);
+        lv_keyboard_set_textarea(s_osk, ta);
+        lv_obj_remove_flag(s_osk, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_osk, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* The keyboard is absent (its group holds only what gfx_kbd_focus() put there): a dialog opens with
+ * field A focused, and the user taps B. B has the focus, A lost it, one field is focused; the
+ * keyboard the tap opened is still up; and once the A164 attaches it types into B. */
+static void test_tap_moves_focus(void)
+{
+    make_page();
+    lv_obj_t *d = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(d, 800, 400);
+    lv_obj_center(d);
+    lv_obj_t *a = field(d, 0, 0), *b = field(d, 0, 100);
+    s_osk = lv_keyboard_create(lv_layer_top());
+    lv_obj_add_flag(s_osk, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(b, osk_field_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(b, osk_field_cb, LV_EVENT_DEFOCUSED, NULL);
+    s_b_focused = 0;
+    lv_obj_add_event_cb(b, count, LV_EVENT_FOCUSED, &s_b_focused);
+    gfx_kbd_focus(a);
+    CHECK(focused() == a);
+    tap(b);
+    CHECK(focused() == b);
+    CHECK(!has_state(a));
+    CHECK(has_state(b));
+    CHECK(focused_in(d) == 1);
+    CHECK(s_b_focused == 1);                        /* the app's own gfx_kbd_focus() sent no second FOCUSED */
+    CHECK(!lv_obj_has_flag(s_osk, LV_OBJ_FLAG_HIDDEN));    /* DEFOCUSED came first, CLICKED showed it */
+    tap(b);                                         /* again: it keeps the focus */
+    CHECK(focused() == b && focused_in(d) == 1);
+    attach();
+    CHECK(focused() == b);
+    key(0x1B);                                      /* 'x' */
+    CHECK(!strcmp(lv_textarea_get_text(b), "x"));
+    CHECK(!strcmp(lv_textarea_get_text(a), ""));
+}
+
+/* A tap only moves the focus: an on-screen keyboard that nobody shows on CLICKED stays as it was. */
+static void test_tap_leaves_osk(void)
+{
+    lv_obj_t *d = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(d, 800, 400);
+    lv_obj_t *a = field(d, 0, 0), *b = field(d, 0, 100);
+    lv_obj_t *kb = lv_keyboard_create(lv_layer_top());
+    lv_keyboard_set_textarea(kb, a);
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    /* nothing in the group yet (no gfx_kbd_focus()): LVGL focuses the field outside it, and the
+     * first sync after the keyboard attaches puts the group's focus there */
+    tap(b);
+    CHECK(has_state(b) && s_app_focus == b && focused_in(d) == 1);
+    CHECK(lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN));
+    CHECK(lv_keyboard_get_textarea(kb) == a);
+    lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);     /* a keyboard on the top layer, in front of the dialog */
+    tap(a);
+    CHECK(has_state(a) && s_app_focus == a && focused_in(d) == 1);
+    CHECK(!lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN));
+    attach();
+    CHECK(focused() == a);
+}
+
+/* A field tapped in a dialog that is gone does not pull the focus when the keyboard attaches over
+ * the next dialog: that one starts on its first field. */
+static void test_tap_then_other_dialog(void)
+{
+    lv_obj_t *d = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(d, 800, 400);
+    field(d, 0, 0);
+    lv_obj_t *b = field(d, 0, 100);
+    tap(b);
+    CHECK(s_app_focus == b);
+    lv_obj_delete(d);
+    CHECK(s_app_focus == NULL);
+    d = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(d, 800, 400);
+    lv_obj_t *c = field(d, 0, 0);
+    field(d, 0, 100);
+    attach();
+    CHECK(focused() == c);
+}
+
+/* ---- issue 93, part 2: one event per Esc */
+
+static int s_kb_cancel, s_f_cancel, s_esc_clicked, s_kb_ready, s_f_ready;
+
+/* A dialog with a one-line field F, a button, Cancel (marked, unless `mark` is false) and an on-screen
+ * keyboard on the shade, bound to F when `bind`. Counts every CANCEL, READY and press of Cancel. */
+static lv_obj_t *esc_dialog(bool mark, bool bind, lv_obj_t **f, lv_obj_t **kb, lv_obj_t **cancel)
+{
+    s_kb_cancel = s_f_cancel = s_esc_clicked = s_kb_ready = s_f_ready = 0;
+    lv_obj_t *shade = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(shade, W, H);
+    lv_obj_t *d = lv_obj_create(shade);
+    lv_obj_set_size(d, 800, 360);
+    lv_obj_align(d, LV_ALIGN_TOP_MID, 0, 16);
+    *f = field(d, 0, 0);
+    button(d, 0, 100);
+    *cancel = button(d, 300, 100);
+    if (mark) {
+        gfx_kbd_mark_escape(*cancel);
+    }
+    lv_obj_add_event_cb(*cancel, count, LV_EVENT_CLICKED, &s_esc_clicked);
+    lv_obj_add_event_cb(*f, count, LV_EVENT_CANCEL, &s_f_cancel);
+    lv_obj_add_event_cb(*f, count, LV_EVENT_READY, &s_f_ready);
+    *kb = lv_keyboard_create(shade);
+    lv_obj_set_size(*kb, W, 300);
+    lv_keyboard_set_textarea(*kb, bind ? *f : NULL);
+    lv_obj_add_event_cb(*kb, count, LV_EVENT_CANCEL, &s_kb_cancel);
+    lv_obj_add_event_cb(*kb, count, LV_EVENT_READY, &s_kb_ready);
+    gfx_kbd_focus(*f);
+    return shade;
+}
+
+static void test_esc_contract(void)
+{
+    lv_obj_t *f, *kb, *cancel;
+    s_t_present = true;                 /* attached, but its tick has not hidden the keyboard yet */
+    s_connected = true;
+
+    /* the on-screen keyboard shows: it alone gets CANCEL, it is hidden, the dialog stays */
+    lv_obj_t *shade = esc_dialog(true, true, &f, &kb, &cancel);
+    key(K_ESC);
+    CHECK(s_kb_cancel == 1 && s_f_cancel == 0 && s_esc_clicked == 0);
+    CHECK(lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN));
+    /* now hidden: the marked control is pressed, and nothing gets CANCEL */
+    key(K_ESC);
+    CHECK(s_kb_cancel == 1 && s_f_cancel == 0 && s_esc_clicked == 1);
+    /* Enter is as before: READY to the hidden keyboard, then to its field */
+    key(K_ENTER);
+    CHECK(s_kb_ready == 1 && s_f_ready == 1);
+    lv_obj_delete(shade);
+
+    /* hidden by the tick, as with the A164 attached all along */
+    shade = esc_dialog(true, true, &f, &kb, &cancel);
+    tick(NULL);
+    CHECK(lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN));
+    key(K_ESC);
+    CHECK(s_kb_cancel == 0 && s_f_cancel == 0 && s_esc_clicked == 1);
+    lv_obj_delete(shade);
+
+    /* no keyboard bound: the marked control */
+    shade = esc_dialog(true, false, &f, &kb, &cancel);
+    tick(NULL);
+    key(K_ESC);
+    CHECK(s_kb_cancel == 0 && s_f_cancel == 0 && s_esc_clicked == 1);
+    lv_obj_delete(shade);
+
+    /* no keyboard bound and nothing marked: CANCEL to the field, so Esc is not lost */
+    shade = esc_dialog(false, false, &f, &kb, &cancel);
+    tick(NULL);
+    key(K_ESC);
+    CHECK(s_kb_cancel == 0 && s_f_cancel == 1 && s_esc_clicked == 0);
+    lv_obj_delete(shade);
+
+    /* a hidden keyboard bound and nothing marked: CANCEL to the keyboard only */
+    shade = esc_dialog(false, true, &f, &kb, &cancel);
+    tick(NULL);
+    key(K_ESC);
+    CHECK(s_kb_cancel == 1 && s_f_cancel == 0 && s_esc_clicked == 0);
+    lv_obj_delete(shade);
+
+    /* the focus on a button while a keyboard shows (the first key after the A164 attaches) */
+    shade = esc_dialog(true, true, &f, &kb, &cancel);
+    gfx_kbd_focus(cancel);
+    key(K_ESC);
+    CHECK(s_kb_cancel == 1 && s_esc_clicked == 0);
+    CHECK(lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN));
+    key(K_ESC);
+    CHECK(s_kb_cancel == 1 && s_esc_clicked == 1);
+    lv_obj_delete(shade);
+
+    /* MeshCore's shape: the keyboard on lv_layer_top() after the dialog, so it is the front child */
+    shade = esc_dialog(true, false, &f, &kb, &cancel);
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *top_kb = lv_keyboard_create(lv_layer_top());
+    lv_keyboard_set_textarea(top_kb, f);
+    int top_cancel = 0;
+    lv_obj_add_event_cb(top_kb, count, LV_EVENT_CANCEL, &top_cancel);
+    s_dirty = true;
+    key(K_ESC);
+    CHECK(top_cancel == 1 && s_esc_clicked == 0 && s_f_cancel == 0);
+    CHECK(front_scope() == shade);
+    key(K_ESC);
+    CHECK(top_cancel == 1 && s_esc_clicked == 1);
+    lv_obj_delete(top_kb);
+    lv_obj_delete(shade);
+}
+
+/* A text field on a page, no dialog in front, the keyboard attached: Esc never presses Exit at once. CANCEL
+ * goes to the field (or its bound, hidden keyboard), then the focus moves to Exit unpressed; the next Esc
+ * presses it. A CANCEL handler that moves the focus (Field Reference, to its rail) keeps its choice. */
+static lv_obj_t *s_rail;
+static void to_rail(lv_event_t *e)
+{
+    (void)e;
+    gfx_kbd_focus(s_rail);
+}
+
+static void test_esc_page_field(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *exit = button(scr, 20, 16);
+    gfx_kbd_mark_escape(exit);
+    s_rail = button(scr, 20, 200);
+    lv_obj_t *f = field(scr, 400, 200);
+    int exits = 0, f_cancel = 0, kb_cancel = 0;
+    lv_obj_add_event_cb(exit, count, LV_EVENT_CLICKED, &exits);
+    lv_obj_add_event_cb(f, count, LV_EVENT_CANCEL, &f_cancel);
+    attach();
+
+    /* no handler: CANCEL to the field, the focus on Exit, nothing pressed; the next Esc presses Exit */
+    gfx_kbd_focus(f);
+    key(K_ESC);
+    CHECK(f_cancel == 1 && exits == 0);
+    CHECK(focused() == exit);
+    key(K_ESC);
+    CHECK(exits == 1 && f_cancel == 1);
+
+    /* a handler that moves the focus to the rail: kept, nothing pressed */
+    lv_obj_add_event_cb(f, to_rail, LV_EVENT_CANCEL, NULL);
+    gfx_kbd_focus(f);
+    key(K_ESC);
+    CHECK(f_cancel == 2 && exits == 1);
+    CHECK(focused() == s_rail);
+    lv_obj_remove_event_cb(f, to_rail);
+
+    /* a bound keyboard, hidden by the tick: it alone gets CANCEL, then the focus goes to Exit */
+    lv_obj_t *kb = lv_keyboard_create(scr);
+    lv_keyboard_set_textarea(kb, f);
+    lv_obj_add_event_cb(kb, count, LV_EVENT_CANCEL, &kb_cancel);
+    tick(NULL);
+    CHECK(lv_obj_has_flag(kb, LV_OBJ_FLAG_HIDDEN));
+    gfx_kbd_focus(f);
+    key(K_ESC);
+    CHECK(kb_cancel == 1 && f_cancel == 2 && exits == 1);
+    CHECK(focused() == exit);
+
+    /* a button on the page: unchanged, Esc presses Exit */
+    gfx_kbd_focus(s_rail);
+    key(K_ESC);
+    CHECK(exits == 2);
+}
+
+/* A dropdown from the keyboard (Modbus's Port and Baud): Enter opens the list and it stays open through
+ * kbd.c's tick, Down moves the choice, Enter picks it and closes, Esc closes the list without leaving.
+ * Its name is its text, else the chosen option, so a typed digit or letter jumps to it. */
+static void test_dropdown(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *exit = button(scr, 20, 16);
+    gfx_kbd_mark_escape(exit);
+    int exits = 0, changed = 0;
+    lv_obj_add_event_cb(exit, count, LV_EVENT_CLICKED, &exits);
+    lv_obj_t *other = button(scr, 20, 300);
+    lv_obj_t *dd = lv_dropdown_create(scr);
+    lv_obj_set_pos(dd, 400, 300);
+    lv_dropdown_set_options(dd, "9600\n19200\n115200");
+    lv_obj_add_event_cb(dd, count, LV_EVENT_VALUE_CHANGED, &changed);
+    attach();
+    gfx_kbd_focus(dd);
+    tick(NULL);
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd));
+    CHECK(focused() == dd);
+    key(K_DOWN);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd) && focused() == dd);
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(!lv_dropdown_is_open(dd));
+    CHECK(lv_dropdown_get_selected(dd) == 1 && changed == 1);
+    CHECK(focused() == dd);
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd));
+    key(K_ESC);
+    tick(NULL);
+    CHECK(!lv_dropdown_is_open(dd) && exits == 0 && focused() == dd);
+    CHECK(lv_dropdown_get_selected(dd) == 1);
+    /* the name: the chosen option, or the dropdown's own text */
+    const char *name = first_words(dd, 0);
+    CHECK(name && !strcmp(name, "19200"));
+    gfx_kbd_focus(other);
+    key(0x1E);                                      /* '1' */
+    CHECK(focused() == dd);
+    lv_dropdown_set_text(dd, "Baud rate");
+    name = first_words(dd, 0);
+    CHECK(name && !strcmp(name, "Baud rate"));
+    gfx_kbd_focus(other);
+    key(0x05);                                      /* 'b' */
+    CHECK(focused() == dd);
+    /* with the list closed, Esc on the dropdown is the page's way out, as on any control */
+    key(K_ESC);
+    CHECK(exits == 1);
+}
+
+/* Timelapse's shape: the keyboard's CANCEL hides it when it shows, else closes; Cancel closes; an 80 ms
+ * filter between the keyboard's CANCEL and the field's (left out here: it can only help). One close per
+ * Esc, and none while the keyboard shows. */
+static lv_obj_t *s_tl_kb, *s_tl_dlg;
+static int s_tl_closes;
+static void tl_close(void)
+{
+    if (s_tl_dlg) {
+        s_tl_closes++;
+        lv_obj_delete_async(s_tl_dlg);
+        s_tl_dlg = NULL;
+    }
+}
+static void tl_kb_cancel(lv_event_t *e)
+{
+    (void)e;
+    if (!lv_obj_has_flag(s_tl_kb, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_add_flag(s_tl_kb, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        tl_close();
+    }
+}
+static void tl_on_close(lv_event_t *e)
+{
+    (void)e;
+    tl_close();
+}
+
+static void test_esc_timelapse_shape(void)
+{
+    s_t_present = true;
+    s_connected = true;
+    for (int hidden = 0; hidden < 2; hidden++) {
+        s_tl_closes = 0;
+        s_tl_dlg = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(s_tl_dlg, W, H);
+        lv_obj_t *d = lv_obj_create(s_tl_dlg);
+        lv_obj_set_size(d, 800, 300);
+        lv_obj_t *f = field(d, 0, 0);
+        lv_obj_t *c = button(d, 0, 100);
+        lv_obj_add_event_cb(c, tl_on_close, LV_EVENT_CLICKED, NULL);
+        gfx_kbd_mark_escape(c);
+        s_tl_kb = lv_keyboard_create(s_tl_dlg);
+        lv_keyboard_set_textarea(s_tl_kb, f);
+        lv_obj_add_event_cb(s_tl_kb, tl_kb_cancel, LV_EVENT_CANCEL, NULL);
+        lv_obj_add_event_cb(f, tl_kb_cancel, LV_EVENT_CANCEL, NULL);     /* closes from either CANCEL */
+        gfx_kbd_focus(f);
+        if (hidden) {
+            tick(NULL);
+        }
+        key(K_ESC);
+        CHECK(s_tl_closes == hidden);
+        if (!hidden && s_tl_dlg) {                  /* (before v0.28.0 the first Esc closed it already) */
+            CHECK(lv_obj_has_flag(s_tl_kb, LV_OBJ_FLAG_HIDDEN));
+            key(K_ESC);
+            CHECK(s_tl_closes == 1);
+        }
+        CHECK(lv_obj_get_child_count(lv_layer_top()) == 0);
+    }
+}
+
+/* ---- issue 91: one ring after Esc closes a dialog */
+
+static lv_obj_t *s_menu;
+static void menu_close(lv_event_t *e)
+{
+    (void)e;
+    lv_obj_delete_async(s_menu);
+    s_menu = NULL;
+}
+static void open_menu(lv_event_t *e)
+{
+    (void)e;
+    s_menu = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_menu, 400, 300);
+    lv_obj_center(s_menu);
+    lv_obj_t *close = button(s_menu, 0, 0);
+    lv_obj_add_event_cb(close, menu_close, LV_EVENT_CLICKED, NULL);
+    gfx_kbd_mark_escape(close);
+}
+
+/* Files' repro: Exit in the header (marked), a row's list button that opens a menu, sort chips. The list
+ * button is tapped while no keyboard counts as attached, so it is in no group and LVGL focuses it by
+ * itself. Esc from a keyboard (attached now) closes the menu: one ring, and still one after Tab. */
+static void test_one_ring_after_esc(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *exit = button(scr, 20, 16);
+    gfx_kbd_mark_escape(exit);
+    lv_obj_t *list_btn = button(scr, 20, 300);
+    lv_obj_add_event_cb(list_btn, open_menu, LV_EVENT_CLICKED, NULL);
+    button(scr, 400, 120);
+    button(scr, 700, 120);
+    tap(list_btn);
+    CHECK(s_menu != NULL);
+    s_t_present = true;                 /* `kbd key 0x29` */
+    key(K_ESC);
+    CHECK(s_menu == NULL);
+    tick(NULL);
+    CHECK(rings() == 1);
+    CHECK(!has_state(list_btn) || focused() == list_btn);
+    key(K_TAB);
+    CHECK(rings() == 1);
+    CHECK(!has_state(list_btn) || focused() == list_btn);
+}
+
+#ifndef KBD_TEST_OLD_THEME
+/* ---- gfx_dialog_body() and gfx_dialog_keyboard() */
+
+static lv_area_t coords(lv_obj_t *o)
+{
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    return a;
+}
+
+/* Renders the frame and, with KBD_SHOTS_DIR set, writes it there as <name>.ppm. */
+static void shot(lv_display_t *disp, const char *name)
+{
+    lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+    lv_refr_now(disp);
+    const char *dir = getenv("KBD_SHOTS_DIR");
+    if (!dir) {
+        return;
+    }
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s.ppm", dir, name);
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (!f) {
+        return;
+    }
+    fprintf(f, "P6\n%d %d\n255\n", W, H);
+    for (size_t i = 0; i < (size_t)W * H; i++) {
+        uint8_t px[3] = {s_fb[i * 4 + 2], s_fb[i * 4 + 1], s_fb[i * 4]};    /* XRGB8888 is B G R X in memory */
+        fwrite(px, 1, 3, f);
+    }
+    fclose(f);
+}
+
+static lv_obj_t *s_form_ta[8];
+static int s_form_n;
+
+/* "New server": six captioned fields in the body, Cancel and Save, an on-screen keyboard on the shade. */
+static lv_obj_t *form(int fields, lv_obj_t **body, lv_obj_t **bar, lv_obj_t **kb)
+{
+    static const char *const caps[] = {"Name", "Host", "Port", "User", "Password", "Key file", "Jump host", "Note"};
+    lv_obj_t *card = gfx_dialog("New server", 720);
+    *body = gfx_dialog_body(card);
+    CHECK(*body != NULL && gfx_dialog_body(card) == *body);
+    s_form_n = fields;
+    for (int i = 0; i < fields; i++) {
+        gfx_label(*body, caps[i], GFX_F_SM, GFX_C_MUTED);
+        lv_obj_t *ta = lv_textarea_create(*body);
+        lv_textarea_set_one_line(ta, true);
+        lv_obj_set_width(ta, lv_pct(100));
+        lv_textarea_set_placeholder_text(ta, caps[i]);
+        s_form_ta[i] = ta;
+    }
+    *bar = gfx_dialog_buttons(card);
+    gfx_kbd_mark_escape(gfx_button(*bar, "Cancel", GFX_BTN_NORMAL, on_click, NULL));
+    gfx_button(*bar, "Save", GFX_BTN_PRIMARY, on_click, NULL);
+    *kb = lv_keyboard_create(lv_obj_get_parent(card));
+    lv_obj_set_size(*kb, W, 300);
+    lv_obj_align(*kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_add_flag(*kb, LV_OBJ_FLAG_HIDDEN);
+    lv_keyboard_set_textarea(*kb, s_form_ta[1]);
+    CHECK(!gfx_dialog_keyboard(card, *body));       /* never a keyboard inside the card */
+    CHECK(gfx_dialog_keyboard(card, *kb));
+    return card;
+}
+
+static bool centred(lv_obj_t *card)
+{
+    lv_area_t c = coords(card);
+    int32_t mid = (c.y1 + c.y2) / 2;
+    return mid >= H / 2 - 1 && mid <= H / 2 + 1 && c.y1 >= GFX_MARGIN && c.y2 <= H - GFX_MARGIN;
+}
+
+/* While the keyboard shows: 16 px from the top, the button row's bottom at least 16 px above the keyboard,
+ * the body scrolling when it must. */
+static bool above_keyboard(lv_obj_t *card, lv_obj_t *bar, lv_obj_t *kb)
+{
+    return coords(card).y1 == GFX_MARGIN && coords(card).y2 <= coords(kb).y1 - GFX_MARGIN &&
+           coords(bar).y2 <= coords(kb).y1 - GFX_MARGIN;
+}
+
+static void test_form_dialog(void)
+{
+    lv_display_t *disp = lv_display_get_default();
+    lv_obj_t *body, *bar, *kb;
+
+    /* the plain card, no body: unchanged */
+    lv_obj_t *plain_card = gfx_dialog("Delete 3 files?", 640);
+    CHECK(!gfx_dialog_keyboard(plain_card, NULL));
+    lv_refr_now(disp);
+    CHECK(centred(plain_card));
+    lv_obj_delete(lv_obj_get_parent(plain_card));
+
+    /* a short form: centred at its natural height; with the keyboard up it moves, nothing is cut */
+    lv_obj_t *card = form(1, &body, &bar, &kb);
+    lv_refr_now(disp);
+    int32_t natural = lv_obj_get_height(card);
+    CHECK(centred(card));
+    lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    lv_refr_now(disp);
+    CHECK(above_keyboard(card, bar, kb));
+    CHECK(lv_obj_get_height(card) == natural);
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    lv_refr_now(disp);
+    CHECK(centred(card) && lv_obj_get_height(card) == natural);
+    lv_obj_delete(lv_obj_get_parent(card));
+
+    /* six fields: the body is cut and scrolls while the keyboard shows */
+    card = form(6, &body, &bar, &kb);
+    lv_refr_now(disp);
+    shot(disp, "form-keyboard-hidden");
+    natural = lv_obj_get_height(card);
+    CHECK(centred(card));
+    lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);     /* the app shows it, as on a tap */
+    shot(disp, "form-keyboard-up");
+    CHECK(above_keyboard(card, bar, kb));
+    CHECK(lv_obj_get_height(card) < natural);
+    CHECK(lv_obj_get_scroll_bottom(body) > 0 || lv_obj_get_scroll_top(body) > 0);
+    lv_area_t ta = coords(s_form_ta[1]), bd = coords(body);
+    CHECK(ta.y1 >= bd.y1 && ta.y2 <= bd.y2);        /* the field typed into is in view */
+
+    /* the keyboard focus ring on the first and the last field is not clipped by the body */
+    s_t_present = true;
+    s_connected = true;
+    s_dirty = true;
+    sync_group();
+    ring_show(true);
+    for (int i = 0; i < s_form_n; i += s_form_n - 1) {
+        gfx_kbd_focus(s_form_ta[i]);
+        lv_obj_scroll_to_view_recursive(s_form_ta[i], LV_ANIM_OFF);
+        lv_obj_update_layout(card);
+        ta = coords(s_form_ta[i]);
+        bd = coords(body);
+        CHECK(ta.x1 - 5 >= bd.x1 && ta.x2 + 5 <= bd.x2);
+        CHECK(ta.y1 - 5 >= bd.y1 && ta.y2 + 5 <= bd.y2);
+        shot(disp, i ? "form-keyboard-up-ring-last" : "form-keyboard-up-ring-first");
+    }
+    s_t_present = false;
+    s_connected = false;
+
+    /* hidden with a bare flag (sapp_gfx's tick, the A164 attaching): centred again at its natural height */
+    lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    lv_refr_now(disp);
+    CHECK(centred(card) && lv_obj_get_height(card) == natural);
+    /* shown with a bare flag (sapp_gfx when the A164 detaches) */
+    lv_obj_remove_flag(kb, LV_OBJ_FLAG_HIDDEN);
+    lv_refr_now(disp);
+    CHECK(above_keyboard(card, bar, kb));
+    /* the keyboard deleted: centred */
+    lv_obj_delete(kb);
+    lv_refr_now(disp);
+    CHECK(centred(card) && lv_obj_get_height(card) == natural);
+    /* the card grows (an error line) and still fits the screen */
+    lv_obj_t *err = gfx_label(card, "Host is required", GFX_F_MD, GFX_C_BAD);
+    lv_obj_move_to_index(err, 2);
+    lv_refr_now(disp);
+    lv_refr_now(disp);
+    CHECK(centred(card));
+    lv_obj_delete(lv_obj_get_parent(card));
+    lv_refr_now(disp);
+
+    /* the keyboard on lv_layer_top() (MeshCore), 220 px high: the room follows its real top edge */
+    card = form(6, &body, &bar, &kb);
+    lv_obj_t *top_kb = lv_keyboard_create(lv_layer_top());
+    lv_obj_set_size(top_kb, W, 220);
+    lv_obj_align(top_kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    CHECK(gfx_dialog_keyboard(card, top_kb));
+    lv_refr_now(disp);
+    CHECK(above_keyboard(card, bar, top_kb));
+    CHECK(coords(top_kb).y1 == H - 220);
+    lv_obj_delete(lv_obj_get_parent(card));         /* the card goes first; its keyboard stays */
+    lv_refr_now(disp);
+    lv_obj_delete(top_kb);
+    lv_refr_now(disp);
+}
+#endif
+
 int main(void)
 {
     lv_init();
@@ -164,10 +856,21 @@ int main(void)
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_XRGB8888);
     lv_display_set_buffers(disp, s_fb, NULL, sizeof(s_fb), LV_DISPLAY_RENDER_MODE_FULL);
     lv_display_set_flush_cb(disp, flush_cb);
+    gfx_theme_apply(disp);                      /* as gfx_init(): the Sentinel theme, for the pictures */
+    s_ptr_indev = lv_indev_create();            /* the touch screen, before gfx_kbd_init() as in gfx_init() */
+    lv_indev_set_type(s_ptr_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(s_ptr_indev, ptr_read);
+    lv_indev_set_display(s_ptr_indev, disp);
     gfx_kbd_init(disp);
 
     void (*cases[])(void) = {test_close_returns_to_page_focus, test_close_to_opener, test_opener_before_delete,
-                             test_stale_app_focus_does_not_win};
+                             test_stale_app_focus_does_not_win, test_tap_moves_focus, test_tap_leaves_osk,
+                             test_tap_then_other_dialog, test_esc_contract, test_esc_page_field, test_dropdown, test_esc_timelapse_shape,
+                             test_one_ring_after_esc,
+#ifndef KBD_TEST_OLD_THEME
+                             test_form_dialog,
+#endif
+    };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         /* A fresh page for each case: the screen's children and the top layer go, the group is rebuilt. */
         lv_obj_clean(lv_screen_active());
@@ -178,6 +881,9 @@ int main(void)
         s_dirty = true;
         s_page_focus = s_app_focus = NULL;
         s_focus_lost = false;
+        s_t_present = s_connected = false;
+        s_qh = s_qt = 0;
+        ring_show(true);
         cases[i]();
     }
     return DONE();

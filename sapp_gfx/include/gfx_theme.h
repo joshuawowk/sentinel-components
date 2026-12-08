@@ -240,6 +240,32 @@ lv_obj_t *gfx_dialog(const char *title, int width);
 lv_obj_t *gfx_dialog_buttons(lv_obj_t *card);
 
 /*
+ * A form dialog's body: a column for its fields (gap 20) between the title and the button row, which
+ * scrolls when the card would not fit. Call it on a card from gfx_dialog(), after the title and before
+ * gfx_dialog_buttons(); add the fields to what it returns. The card then stays centred at its natural
+ * height, at most the screen less 16 px (GFX_MARGIN) above and below: a taller card is cut to that,
+ * and its body takes what is left and scrolls, so the title and the buttons stay in view. The body
+ * reaches 8 px past the card's content on each side (margin -8, padding 8), so the keyboard focus ring
+ * of a full-width field is not clipped and the fields still line up with the title. Calling it again
+ * on the same card returns the same body. Since v0.28.0; gfx_dialog() itself is unchanged.
+ */
+lv_obj_t *gfx_dialog_body(lv_obj_t *card);
+/*
+ * Keep a form dialog clear of an on-screen keyboard. While `kb` shows (neither it nor a parent is
+ * hidden), the card sits 16 px from the top and ends at least 16 px above the keyboard's top edge, its
+ * body cut and scrolling if it must be, with the field the keyboard types into scrolled into view. When
+ * `kb` is hidden, whoever hides it (the app, sapp_gfx while the Tab5 Keyboard is attached), or deleted,
+ * the card is centred again. The card follows before the next frame is drawn: nothing to call on show
+ * or hide. The room comes from where `kb` actually is, so any height works.
+ *
+ * `card` must have a gfx_dialog_body(). `kb` must not be inside the card: create it on the shade
+ * (lv_obj_get_parent(card)) or on lv_layer_top(). Either wrong returns false and changes nothing. NULL
+ * `kb` stops following one. The app still shows the keyboard on a field's CLICKED (not on FOCUSED, and
+ * not while gfx_kbd_present()), and hides it on its READY and CANCEL. Since v0.28.0.
+ */
+bool gfx_dialog_keyboard(lv_obj_t *card, lv_obj_t *kb);
+
+/*
  * ---- helpers added in v0.28.0 ----
  *
  * New API only; nothing above changed. Each lives in its own function in theme.c with its own
