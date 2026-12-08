@@ -479,7 +479,8 @@ const char *radio_err_text(void)
 
 int radio_refused_here(void)
 {
-    if (take_lock(pdMS_TO_TICKS(20))) {
+    /* s_lock is NULL until radio_start(): an app may check its arguments before the radio is up. */
+    if (s_lock && take_lock(pdMS_TO_TICKS(20))) {
         strlcpy(s_err, "not sent: a value is out of range", sizeof(s_err));
         give_lock();
     }
