@@ -3,8 +3,9 @@
  * shadow, the same as the launcher. Colour tokens, fonts and metrics, the LVGL theme
  * (gfx_theme_apply, which gfx_init() calls unless CONFIG_SAPP_GFX_THEME is off) and a few
  * helpers for the parts every app builds: label, button, card, text field, header, content area,
- * row of choices, status line, dialog; and, from v0.28.0, the one-line label, empty state, row button,
- * status button, banner, toast, scrolling list, toolbar divider and dialog spacer (the last block below).
+ * row of choices, status line, dialog; from v0.28.0, the one-line label, empty state, row button,
+ * status button, banner, toast, scrolling list, toolbar divider and dialog spacer; and, from v0.29.0, the
+ * Return to launcher button (the last two blocks below).
  *
  * The screen frame (1280x720; the numbers follow the screen size when it is rotated):
  *
@@ -18,6 +19,7 @@
  * a column's cards stretch with lv_obj_set_flex_grow to get there.
  *
  * Pure LVGL: no ESP-IDF header here or in theme.c, so the launcher compiles theme.c directly.
+ * gfx_return_button() is the one function declared here that is not in theme.c (see there).
  * All functions run on the UI task or with gfx_lock held, like any LVGL call.
  *
  * The tokens are prefixed GFX_ because many apps define their own C_* macros.
@@ -150,7 +152,8 @@ void gfx_style_field(lv_obj_t *textarea);
  * screen and ends at y = 72; the title (F_XL) and the status slot are vertically centred on the
  * buttons. The title is on the left and, right-aligned, a transparent row for the app's header
  * buttons (gap 16) is stored in *actions when `actions` is not NULL. The app adds its own
- * buttons to that row, Exit last (right-most). Returns the header. Its children are, in order: the title (child 0),
+ * buttons to that row; on its first screen the last one (right-most) is its way out, gfx_return_button().
+ * Returns the header. Its children are, in order: the title (child 0),
  * the status slot (child 1, see gfx_topbar_status), the actions row (child 2). The header and the
  * row have gfx_focus_room() done, so a focus ring on a button is not clipped.
  */
@@ -417,6 +420,31 @@ lv_obj_t *gfx_dialog_spacer(lv_obj_t *row);
  * and eight-colour palette as its ui_color_for), for a header icon that matches the tile. For small
  * touches only: not for text on a card unless the colour passes 4.5:1. */
 uint32_t gfx_app_color(const char *name);
+
+/*
+ * ---- helpers added in v0.29.0 ----
+ *
+ * New API only; no function above changed.
+ */
+
+/*
+ * The app's way out: a button with a house icon and the words "Return to launcher" (LV_SYMBOL_HOME
+ * "  Return to launcher"). gfx_button() makes it a GFX_BTN_NORMAL button, so it looks like every other
+ * header button: CARD_HI, 56 px high, radius 12, label F_MD. Add it to the actions row of gfx_topbar() on
+ * the app's first screen, last, so it is the right-most button of the header. It is marked with
+ * gfx_kbd_mark_escape(), so Esc on that screen presses it (gfx.h, "Esc").
+ * With `cb` NULL, a tap (or Esc) calls sapp_return_to_launcher(), which runs the app's sapp_on_exit()
+ * functions and restarts into the launcher. An app that must ask or save first passes its own `cb`, called
+ * on LV_EVENT_CLICKED with `user` as for gfx_button(), and calls sapp_return_to_launcher() itself when it is
+ * ready. Returns the button; its label is child 0. Keep the label as it is: in a header too full for it,
+ * move a lesser button into a menu rather than shorten this one.
+ * It is in return_btn.c, not theme.c, because it calls sapp_core. The launcher, which compiles theme.c on
+ * its own, does not have it: the launcher is where it returns to.
+ * Rule: Josh, 2026-12-09 (sentinel-files issue 14): every app's way out is "Return to launcher" with a
+ * house icon, not "Exit". It replaces the 2026-12-08 rule of an Exit button at the right of the header.
+ * Since v0.29.0.
+ */
+lv_obj_t *gfx_return_button(lv_obj_t *actions, lv_event_cb_t cb, void *user);
 
 #ifdef __cplusplus
 }

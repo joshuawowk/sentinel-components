@@ -169,7 +169,7 @@ void gfx_register_cmds(void);
  *     Enter or Space presses the focused one, Page Up / Down scroll, a letter or digit jumps
  *     to the next control whose label starts with it;
  *   - Esc presses the control marked with gfx_kbd_mark_escape() (a dialog's Cancel, a page's
- *     Back), as set out under "Esc" below;
+ *     Back, the first screen's gfx_return_button()), as set out under "Esc" below;
  *   - a text field takes the keys (held keys repeat); on a one-line field Enter does what its
  *     on-screen keyboard's OK key does: LV_EVENT_READY to the lv_keyboard bound to it, wherever
  *     on the screen that is and hidden or not, then to the field. With no keyboard Enter goes
@@ -190,7 +190,7 @@ void gfx_register_cmds(void);
  *     next Esc presses it. A CANCEL handler that moves the focus itself (to a rail, say) keeps its
  *     choice. One Esc while typing in a page field never leaves the app;
  *   - any other control focused on a page, no on-screen keyboard showing: the marked control gets
- *     LV_EVENT_CLICKED (Exit, Back);
+ *     LV_EVENT_CLICKED (Return to launcher, Back);
  *   - nothing marked, with a text field in a dialog focused: LV_EVENT_CANCEL to the keyboard bound
  *     to it, hidden as it is; with no keyboard bound, to the field.
  * Since v0.28.0. Before, a field with a bound keyboard, shown or hidden, sent CANCEL to the

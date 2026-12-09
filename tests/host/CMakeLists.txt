@@ -237,9 +237,10 @@ target_compile_definitions(lvgl_host PUBLIC LV_CONF_PATH="${CMAKE_CURRENT_LIST_D
 # UBSan stays on for theme.c and the test; LVGL itself shifts negative values (lv_roller.c) and the like.
 target_compile_options(lvgl_host PRIVATE -w -fno-sanitize=undefined)
 
-add_executable(test_theme test_theme.c ${GFX}/theme.c)
+# return_btn.c too, with gfx_kbd_mark_escape() and sapp_return_to_launcher() stubbed in the test.
+add_executable(test_theme test_theme.c ${GFX}/theme.c ${GFX}/return_btn.c)
 # The web pages' tokens too: sapp_core/include/sn_web_style.h and the two pages of this repo.
-target_include_directories(test_theme PRIVATE ${GFX}/include ${CORE}/include)
+target_include_directories(test_theme PRIVATE ${GFX}/include ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_compile_definitions(test_theme PRIVATE
     WEB_REMOTE_CSS="${CMAKE_CURRENT_LIST_DIR}/../../sapp_remote/page/app.css"
     WEB_MIRROR_HTML="${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror/page.html")
@@ -247,8 +248,9 @@ target_link_libraries(test_theme PRIVATE lvgl_host m)
 add_test(NAME test_theme COMMAND test_theme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # sapp_gfx's keyboard focus group (kbd.c, included to reach sync_group()) over LVGL and theme.c, with the
-# board, the console and FreeRTOS queues stubbed (kbd/stub, and fakes in the test).
-add_executable(test_kbd_sync test_kbd_sync.c ${GFX}/theme.c ${GFX}/kbd_nav.c)
+# board, the console and FreeRTOS queues stubbed (kbd/stub, and fakes in the test). return_btn.c too:
+# Esc and a tap press the Return to launcher button.
+add_executable(test_kbd_sync test_kbd_sync.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
 target_include_directories(test_kbd_sync PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/stub ${GFX} ${GFX}/include ${CORE}/include
                            ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_link_libraries(test_kbd_sync PRIVATE lvgl_host m)

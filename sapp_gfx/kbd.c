@@ -786,8 +786,8 @@ static void field_enter(lv_obj_t *field)
  *   - its on-screen keyboard shows: CANCEL to that keyboard, which hides; the dialog stays;
  *   - on a page (no dialog in front): CANCEL to its keyboard, hidden as it is, or with none bound to the
  *     field; then, if the field still has the focus, the focus goes to the marked control without
- *     pressing it. One Esc while typing never leaves the app (Exit is the marked control of a first
- *     screen); the next one presses it. A handler that moves the focus itself keeps its choice;
+ *     pressing it. One Esc while typing never leaves the app (Return to launcher is the marked control
+ *     of a first screen); the next one presses it. A handler that moves the focus itself keeps its choice;
  *   - in a dialog the marked control is pressed, which closes the dialog;
  *   - else (nothing marked) CANCEL to its keyboard, hidden as it is, or with no keyboard to the field.
  * Until v0.28.0 a bound keyboard, shown or hidden, got CANCEL and then the field got it too, and the

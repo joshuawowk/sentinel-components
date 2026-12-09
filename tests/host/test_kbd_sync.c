@@ -10,9 +10,13 @@
  * path: taps through a pointer input device created before gfx_kbd_init() (as gfx_init() does), keys
  * through a fake board_kbd_get() queue read by kbd.c's own read_cb, and the keyboard attached or not
  * with board_kbd_present(). With KBD_SHOTS_DIR set, the form dialog is written there as PPM pictures.
+ * The last cases press gfx_return_button() (return_btn.c) with Esc, Enter and a tap.
  */
 #include <stdarg.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "t.h"
+#include "sapp.h"
 #include "../../sapp_gfx/kbd.c"
 
 /* ---- what kbd.c calls outside LVGL, theme.c and itself ---- */
@@ -46,6 +50,10 @@ void gfx_lock(void) {}
 void gfx_unlock(void) {}
 void gfx_set_rotation(int quarter_turns) { (void)quarter_turns; }
 int gfx_rotation(void) { return 0; }
+/* return_btn.c's default action. The real one restarts into the launcher and never returns; this one ends
+ * the process with 42, in a child made for it (run_return_child), and with 3 anywhere else. */
+static bool s_child;
+void sapp_return_to_launcher(void) { _exit(s_child ? 42 : 3); }
 
 #define W 1280
 #define H 720
@@ -671,6 +679,69 @@ static void test_one_ring_after_esc(void)
     CHECK(!has_state(list_btn) || focused() == list_btn);
 }
 
+/* ---- gfx_return_button(): the first screen's way out */
+
+/* The header of a first screen: Refresh, then Return to launcher with the app's own callback; a field on the
+ * page. Esc from a button presses it; from the field the first Esc moves the focus to it and the next one
+ * presses it; Enter on it and a tap press it too. */
+static void test_return_button(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *actions = NULL;
+    gfx_topbar(scr, "Files", &actions);
+    lv_obj_t *refresh = gfx_button(actions, "Refresh", GFX_BTN_NORMAL, on_click, NULL);
+    int presses = 0;
+    lv_obj_t *ret = gfx_return_button(actions, count, &presses);
+    lv_obj_t *f = field(scr, 400, 200);
+    attach();
+    gfx_kbd_focus(refresh);
+    key(K_ESC);
+    CHECK(presses == 1);
+    gfx_kbd_focus(f);
+    key(K_ESC);
+    CHECK(presses == 1 && focused() == ret);
+    key(K_ESC);
+    CHECK(presses == 2);
+    key(K_ENTER);
+    CHECK(presses == 3);
+    tap(ret);
+    CHECK(presses == 4);
+}
+
+/* With no callback: Esc (or a tap) on a first screen in a child process, which sapp_return_to_launcher() ends
+ * with 42. 1: it was not called; -1: the child failed or was stopped by its 10 s alarm. */
+static int run_return_child(bool by_tap)
+{
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        s_child = true;
+        alarm(10);
+        lv_obj_t *actions = NULL;
+        gfx_topbar(lv_screen_active(), "Files", &actions);
+        gfx_button(actions, "Refresh", GFX_BTN_NORMAL, on_click, NULL);
+        lv_obj_t *ret = gfx_return_button(actions, NULL, NULL);
+        attach();
+        if (by_tap) {
+            tap(ret);
+        } else {
+            key(K_ESC);
+        }
+        _exit(1);
+    }
+    int st = 0;
+    if (pid < 0 || waitpid(pid, &st, 0) != pid) {
+        return -1;
+    }
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+static void test_return_button_default(void)
+{
+    CHECK(run_return_child(false) == 42);
+    CHECK(run_return_child(true) == 42);
+}
+
 #ifndef KBD_TEST_OLD_THEME
 /* ---- gfx_dialog_body() and gfx_dialog_keyboard() */
 
@@ -866,7 +937,7 @@ int main(void)
     void (*cases[])(void) = {test_close_returns_to_page_focus, test_close_to_opener, test_opener_before_delete,
                              test_stale_app_focus_does_not_win, test_tap_moves_focus, test_tap_leaves_osk,
                              test_tap_then_other_dialog, test_esc_contract, test_esc_page_field, test_dropdown, test_esc_timelapse_shape,
-                             test_one_ring_after_esc,
+                             test_one_ring_after_esc, test_return_button, test_return_button_default,
 #ifndef KBD_TEST_OLD_THEME
                              test_form_dialog,
 #endif

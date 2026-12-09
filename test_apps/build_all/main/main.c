@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include "board.h"
 #include "gfx.h"
+#include "gfx_theme.h"
 #include "sapp.h"
 #include "sapp_blehid.h"
 #include "sapp_mirror.h"
@@ -42,6 +43,7 @@ static const void *const used[] = {
     (const void *)mirror_init,      /* sapp_mirror */
     (const void *)tls_cert_get,     /* sapp_tls */
     (const void *)gfx_kbd_remote_key, /* sapp_gfx: keys from elsewhere */
+    (const void *)gfx_return_button, /* sapp_gfx: Return to launcher (return_btn.c) */
     (const void *)wg_init,          /* sapp_wg */
     (const void *)wg_panel_create,  /* sapp_wg: settings panel */
     (const void *)usbser_start,     /* sapp_usbserial */
