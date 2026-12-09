@@ -681,7 +681,7 @@ static void test_one_ring_after_esc(void)
 
 /* ---- gfx_return_button(): the first screen's way out */
 
-/* The header of a first screen: Refresh, then Return to launcher with the app's own callback; a field on the
+/* The header of a first screen: Refresh, then Return to Sentinel with the app's own callback; a field on the
  * page. Esc from a button presses it; from the field the first Esc moves the focus to it and the next one
  * presses it; Enter on it and a tap press it too. */
 static void test_return_button(void)

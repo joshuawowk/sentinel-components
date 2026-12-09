@@ -50,11 +50,11 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   arrows and a button) calls `board_kbd_set_raw(true)` only while `gfx_pause(true)` holds and
   reads `board_kbd_get_key()`: every key's press and release by its place, which HID mode can't
   report (its release names no key).
-- **Every app's way out is Return to launcher** (Josh, 2026-12-09; it replaces the Exit button of
-  2026-12-08). On the app's first screen the last (right-most) button of the `gfx_topbar()` actions
-  row is `gfx_return_button(actions, NULL, NULL)`: a house icon and "Return to launcher", pressed by
-  Esc, calling `sapp_return_to_launcher()`. An app that must ask or save first passes its own
-  callback and calls `sapp_return_to_launcher()` when ready.
+- **Every app's way out is Return to Sentinel** (Josh, 2026-12-09; it replaces the Exit button of
+  2026-12-08, and the label "Return to launcher" of v0.29.0). On the app's first screen the last
+  (right-most) button of the `gfx_topbar()` actions row is `gfx_return_button(actions, NULL, NULL)`:
+  a house icon and "Return to Sentinel", pressed by Esc, calling `sapp_return_to_launcher()`. An app
+  that must ask or save first passes its own callback and calls `sapp_return_to_launcher()` when ready.
 - **tab5_board holds both I2C controllers**: controller 0 is the system bus (GPIO31/32) and
   controller 1 the keyboard connector (GPIO0/1), claimed in `board_init()`. An app never opens an
   I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before
@@ -449,7 +449,7 @@ around every button and leaves text areas, dropdowns, switches and the keyboard 
 `gfx_theme.h` has the colour tokens (`GFX_C_BG`, `GFX_C_CARD`, `GFX_C_ACCENT`, and so on), the fonts
 (`GFX_F_SM` to `GFX_F_XL`), the metrics, and helpers for the parts every app builds: `gfx_label`,
 `gfx_button` (five kinds), `gfx_card`, `gfx_topbar`, `gfx_dialog` and `gfx_app_color`, and from
-v0.29.0 `gfx_return_button`, the header's Return to launcher button (in `return_btn.c`, not `theme.c`,
+v0.29.0 `gfx_return_button`, the header's Return to Sentinel button (in `return_btn.c`, not `theme.c`,
 as it calls `sapp_core`). Red is a
 background with `GFX_C_ACCENT_FG` text, or text on `GFX_C_CARD` or `GFX_C_BG`. An "off" status icon is
 `GFX_C_MUTED`. An app with a complete theme of its own sets `CONFIG_SAPP_GFX_THEME=n`; the helpers

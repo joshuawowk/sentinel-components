@@ -190,7 +190,7 @@ void gfx_register_cmds(void);
  *     next Esc presses it. A CANCEL handler that moves the focus itself (to a rail, say) keeps its
  *     choice. One Esc while typing in a page field never leaves the app;
  *   - any other control focused on a page, no on-screen keyboard showing: the marked control gets
- *     LV_EVENT_CLICKED (Return to launcher, Back);
+ *     LV_EVENT_CLICKED (Return to Sentinel, Back);
  *   - nothing marked, with a text field in a dialog focused: LV_EVENT_CANCEL to the keyboard bound
  *     to it, hidden as it is; with no keyboard bound, to the field.
  * Since v0.28.0. Before, a field with a bound keyboard, shown or hidden, sent CANCEL to the

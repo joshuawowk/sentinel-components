@@ -249,7 +249,7 @@ add_test(NAME test_theme COMMAND test_theme WORKING_DIRECTORY ${CMAKE_CURRENT_BI
 
 # sapp_gfx's keyboard focus group (kbd.c, included to reach sync_group()) over LVGL and theme.c, with the
 # board, the console and FreeRTOS queues stubbed (kbd/stub, and fakes in the test). return_btn.c too:
-# Esc and a tap press the Return to launcher button.
+# Esc and a tap press the Return to Sentinel button.
 add_executable(test_kbd_sync test_kbd_sync.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
 target_include_directories(test_kbd_sync PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/stub ${GFX} ${GFX}/include ${CORE}/include
                            ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
