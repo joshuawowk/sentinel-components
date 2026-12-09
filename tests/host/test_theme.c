@@ -25,15 +25,22 @@
  *   - gfx_chip_row(): the chips fill the row to both edges, widths within a pixel (exactly equal when the
  *     width divides), 18 px of padding at each side of every button kind; gfx_status_line() and
  *     gfx_status_set(): one line, right-aligned, the colour of each kind, contrast on BG and CARD;
- *   - gfx_theme_apply() twice leaks nothing (LeakSanitizer) and the screens and layers are right.
+ *   - gfx_theme_apply() twice leaks nothing (LeakSanitizer) and the screens and layers are right;
+ *   - gfx_return_button() (return_btn.c, with gfx_kbd_mark_escape and sapp_return_to_launcher stubbed below):
+ *     its label is child 0 with the house icon and "Return to launcher", the icon is in the font, it has the
+ *     styles of a GFX_BTN_NORMAL button and is 56 high, it is marked for Esc, and its callback is the default
+ *     one (which returns to the launcher) or the app's own with its user data. The gallery's headers use it.
  */
 #include <ctype.h>
 #include <math.h>
+#include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
 #include "t.h"
-#include "lvgl_private.h"       /* a matrix's item areas */
+#include "lvgl_private.h"       /* a matrix's item areas, an event descriptor's filter */
+#include "gfx.h"
 #include "gfx_theme.h"
+#include "sapp.h"
 #include "sn_web_style.h"
 
 #define W 1280
@@ -75,6 +82,33 @@ static uint32_t px_at(int x, int y)
 static uint32_t c_of(lv_color_t c)
 {
     return ((uint32_t)c.red << 16) | ((uint32_t)c.green << 8) | c.blue;
+}
+
+/* ------------------------------------------------------------------ what return_btn.c calls outside theme.c */
+
+static lv_obj_t *s_escape;      /* the control last marked for Esc */
+static jmp_buf s_left;          /* where sapp_return_to_launcher() comes back to */
+static bool s_armed;            /* s_left is set */
+static int s_returns;
+
+void gfx_kbd_mark_escape(lv_obj_t *obj)
+{
+    s_escape = obj;
+}
+
+/* The real one restarts the Tab5 and never returns. This one jumps back to the check that armed it and
+ * called the button's callback itself, never through LVGL's event dispatch, which would be left half done.
+ * Called anywhere else, the test stops there. */
+void sapp_return_to_launcher(void)
+{
+    s_returns++;
+    if (s_armed) {
+        s_armed = false;
+        longjmp(s_left, 1);
+    }
+    printf("FAIL sapp_return_to_launcher() called where no check expects it\n");
+    fflush(stdout);
+    abort();
 }
 
 /* ------------------------------------------------------------------ PNG (stored deflate blocks) */
@@ -746,13 +780,13 @@ static void page_containers(void)
     gfx_label(t1, "First tab", GFX_F_MD, GFX_C_TEXT);
     lv_tabview_set_active(tv, 1, LV_ANIM_OFF);
 
-    /* The header: title left, buttons right, Exit last and focused (its ring must not be clipped). */
+    /* The header: title left, buttons right, Return to launcher last and focused (its ring must not be clipped). */
     lv_obj_t *actions = NULL;
     lv_obj_t *bar = gfx_topbar(root, "Files", &actions);
     CHECK(actions != NULL);
     gfx_button(actions, "Refresh", GFX_BTN_NORMAL, NULL, NULL);
-    lv_obj_t *exit_btn = gfx_button(actions, "Exit", GFX_BTN_NORMAL, NULL, NULL);
-    set_state(exit_btn, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
+    lv_obj_t *ret = gfx_return_button(actions, NULL, NULL);
+    set_state(ret, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
 
     /* A keyboard under a text area. */
     r = row(root);
@@ -787,15 +821,30 @@ static void page_containers(void)
     CHECK(lv_obj_get_width(bar) == W - 32);
     CHECK(c_of(lv_obj_get_style_bg_color(bar, LV_PART_MAIN)) == GFX_C_BG);
 
-    /* The header's Exit button is the right-most of the row, and its ring is drawn, not clipped. */
+    /* The header's Return to launcher button is the right-most of the row, and its ring is drawn, not clipped. */
     lv_area_t a, b;
-    lv_obj_get_coords(exit_btn, &a);
+    lv_obj_get_coords(ret, &a);
     lv_obj_get_coords(lv_obj_get_child(actions, 0), &b);
     CHECK(a.x1 > b.x2);
-    CHECK(a.x2 == lv_obj_get_width(lv_screen_active()) - 16 - GFX_PAD - 1);   /* Exit ends at the header's padding */
+    CHECK(a.x2 == lv_obj_get_width(lv_screen_active()) - 16 - GFX_PAD - 1);   /* it ends at the header's padding */
     CHECK(px_at((a.x1 + a.x2) / 2, a.y1 - 3) == GFX_C_TEXT);
     CHECK(px_at((a.x1 + a.x2) / 2, a.y2 + 3) == GFX_C_TEXT);
     CHECK(px_at(a.x1 - 3, (a.y1 + a.y2) / 2) == GFX_C_TEXT);
+    /* 56 high as the header's other buttons, on CARD_HI, and the house is drawn: TEXT pixels in the icon's
+     * box at the start of the label (a font without the glyph would draw nothing there) */
+    CHECK(lv_obj_get_height(ret) == GFX_BTN_H && lv_obj_get_height(ret) == lv_obj_get_height(lv_obj_get_child(actions, 0)));
+    CHECK(px_at(a.x1 + 14, (a.y1 + a.y2) / 2) == GFX_C_CARD_HI);
+    lv_area_t la;
+    lv_obj_get_coords(lv_obj_get_child(ret, 0), &la);
+    lv_font_glyph_dsc_t g;
+    CHECK(lv_font_get_glyph_dsc(GFX_F_MD, &g, 0xF015, ' '));
+    int house = 0;
+    for (int y = la.y1; y <= la.y2; y++) {
+        for (int x = la.x1; x < la.x1 + (int)g.adv_w; x++) {
+            house += px_at(x, y) == GFX_C_TEXT;
+        }
+    }
+    CHECK(house > 20);
 
     /* keyboard: the bar, the keys, the control keys, a pressed key */
     CHECK(c_of(lv_obj_get_style_bg_color(kb, LV_PART_MAIN)) == GFX_C_RAIL);
@@ -934,7 +983,7 @@ static void page_followup(void)
     lv_obj_t *bar_a = gfx_topbar(root, "Files", &act_a);
     lv_obj_set_style_bg_color(bar_a, lv_color_hex(GFX_C_RAIL), 0);
     lv_obj_t *refresh = gfx_button(act_a, "Refresh", GFX_BTN_NORMAL, NULL, NULL);
-    lv_obj_t *exit_a = gfx_button(act_a, "Exit", GFX_BTN_NORMAL, NULL, NULL);
+    lv_obj_t *ret_a = gfx_return_button(act_a, NULL, NULL);
     lv_obj_t *slot_a = gfx_topbar_status(bar_a);
     CHECK(slot_a != NULL && gfx_topbar_status(bar_a) == slot_a);        /* asking again is the same slot */
     lv_obj_t *path_a = gfx_label(slot_a, "/sdcard/Documents/Reports", GFX_F_MD, GFX_C_TEXT);
@@ -946,7 +995,7 @@ static void page_followup(void)
     lv_obj_t *bar_b = gfx_topbar(root, "Files", &act_b);
     lv_obj_set_style_bg_color(bar_b, lv_color_hex(GFX_C_RAIL), 0);
     gfx_button(act_b, "Refresh", GFX_BTN_NORMAL, NULL, NULL);
-    lv_obj_t *exit_b = gfx_button(act_b, "Exit", GFX_BTN_NORMAL, NULL, NULL);
+    lv_obj_t *ret_b = gfx_return_button(act_b, NULL, NULL);
     lv_obj_t *slot_b = gfx_topbar_status(bar_b);
     lv_obj_t *path_b = gfx_label(slot_b, LONG_PATH, GFX_F_MD, GFX_C_TEXT);
 
@@ -955,9 +1004,10 @@ static void page_followup(void)
     lv_obj_t *act_c = NULL;
     lv_obj_t *bar_c = gfx_topbar(root, LONG_TITLE_C, &act_c);
     lv_obj_set_style_bg_color(bar_c, lv_color_hex(GFX_C_RAIL), 0);
-    for (int i = 0; i < 4; i++) {
-        gfx_button(act_c, i == 3 ? "Exit" : "Action", GFX_BTN_NORMAL, NULL, NULL);
+    for (int i = 0; i < 3; i++) {
+        gfx_button(act_c, "Action", GFX_BTN_NORMAL, NULL, NULL);
     }
+    gfx_return_button(act_c, NULL, NULL);
     lv_obj_t *slot_c = gfx_topbar_status(bar_c);
     lv_obj_t *msg_c = gfx_label(slot_c, "Port busy: another program has /dev/ttyACM0 open", GFX_F_MD, GFX_C_WARN);
 
@@ -966,9 +1016,10 @@ static void page_followup(void)
     lv_obj_t *act_d = NULL;
     lv_obj_t *bar_d = gfx_topbar(root, LONG_TITLE, &act_d);
     lv_obj_set_style_bg_color(bar_d, lv_color_hex(GFX_C_RAIL), 0);
-    for (int i = 0; i < 4; i++) {
-        gfx_button(act_d, i == 3 ? "Exit" : "Action", GFX_BTN_NORMAL, NULL, NULL);
+    for (int i = 0; i < 3; i++) {
+        gfx_button(act_d, "Action", GFX_BTN_NORMAL, NULL, NULL);
     }
+    gfx_return_button(act_d, NULL, NULL);
 
     /* Matrices, and a live button restyled with its ring. */
     lv_obj_t *r = row(root);
@@ -1098,7 +1149,7 @@ static void page_followup(void)
     lv_area_t pb, sb, xb;
     lv_obj_get_coords(path_b, &pb);
     lv_obj_get_coords(slot_b, &sb);
-    lv_obj_get_coords(exit_b, &xb);
+    lv_obj_get_coords(ret_b, &xb);
     CHECK(cut(path_b, LONG_PATH));
     CHECK(pb.x2 + GFX_GAP <= sb.x2 && pb.x2 < xb.x1);
     CHECK(xb.x2 == lv_obj_get_width(lv_screen_active()) - 16 - GFX_PAD - 1);
@@ -1144,7 +1195,7 @@ static void page_followup(void)
     CHECK(!lv_obj_has_flag(slot_a, LV_OBJ_FLAG_OVERFLOW_VISIBLE));
     lv_obj_delete(box);
     (void)refresh;
-    (void)exit_a;
+    (void)ret_a;
 
     /* ---- button matrix items */
     lv_obj_update_layout(root);
@@ -1188,7 +1239,7 @@ static void page_frame(void)
     lv_obj_t *bar = gfx_topbar(scr, "Network", &actions);
     lv_obj_t *b_scan = gfx_button(actions, "Scan", GFX_BTN_PRIMARY, NULL, NULL);
     lv_obj_t *b_set = gfx_button(actions, "Settings", GFX_BTN_NORMAL, NULL, NULL);
-    lv_obj_t *b_exit = gfx_button(actions, "Exit", GFX_BTN_NORMAL, NULL, NULL);
+    lv_obj_t *b_ret = gfx_return_button(actions, NULL, NULL);
     lv_obj_t *slot = gfx_topbar_status(bar);
     lv_obj_t *status_txt = gfx_label(slot, "wlan0  192.168.1.20  Connected", GFX_F_MD, GFX_C_MUTED);
 
@@ -1244,13 +1295,13 @@ static void page_frame(void)
     area(bar, &bar_a);
     CHECK(bar_a.x1 == 0 && bar_a.y1 == 0 && bar_a.x2 == W - 1 && bar_a.y2 == 71);
     CHECK(GFX_TOP_H == 72 && GFX_MARGIN == 16);
-    lv_obj_t *btns[3] = {b_scan, b_set, b_exit};
+    lv_obj_t *btns[3] = {b_scan, b_set, b_ret};
     for (int i = 0; i < 3; i++) {
         area(btns[i], &ba);
         CHECK(ba.y1 == 16 && ba.y2 == 71);                  /* 16 px from the top, 56 high */
     }
-    area(b_exit, &ba);
-    CHECK(ba.x2 == W - 1 - GFX_PAD);                        /* Exit ends 24 px from the right */
+    area(b_ret, &ba);
+    CHECK(ba.x2 == W - 1 - GFX_PAD);                        /* the way out ends 24 px from the right */
     lv_area_t ta, sa;
     area(lv_obj_get_child(bar, 0), &ta);
     CHECK(abs((ta.y1 + ta.y2) - (16 + 71)) <= 1);           /* the title is centred on the buttons */
@@ -1495,6 +1546,97 @@ static void check_status_line(void)
     lv_obj_delete(card);
 }
 
+/* ------------------------------------------------------------------ gfx_return_button() */
+
+static void on_mine(lv_event_t *e)
+{
+    (*(int *)lv_event_get_user_data(e))++;
+}
+
+/* The LV_EVENT_CLICKED callbacks of `o`: how many, and the first one's function and user data. */
+static int clicked_cbs(lv_obj_t *o, lv_event_cb_t *cb, void **user)
+{
+    int n = 0;
+    for (uint32_t i = 0; i < lv_obj_get_event_count(o); i++) {
+        lv_event_dsc_t *d = lv_obj_get_event_dsc(o, i);
+        if ((d->filter & ~(uint32_t)LV_EVENT_PREPROCESS) == LV_EVENT_CLICKED && n++ == 0) {
+            *cb = lv_event_dsc_get_cb(d);
+            *user = lv_event_dsc_get_user_data(d);
+        }
+    }
+    return n;
+}
+
+static void check_return_button(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *actions = NULL;
+    lv_obj_t *bar = gfx_topbar(scr, "Files", &actions);
+    lv_obj_t *normal = gfx_button(actions, "Refresh", GFX_BTN_NORMAL, NULL, NULL);
+
+    /* no callback given: label child 0, a NORMAL button, marked for Esc, last in the row */
+    s_escape = NULL;
+    lv_obj_t *b = gfx_return_button(actions, NULL, NULL);
+    lv_obj_update_layout(scr);
+    CHECK(lv_obj_check_type(b, &lv_button_class) && lv_obj_get_parent(b) == actions);
+    CHECK(lv_obj_get_index(b) == (int32_t)lv_obj_get_child_count(actions) - 1);
+    CHECK(lv_obj_get_child_count(b) == 1);
+    lv_obj_t *l = lv_obj_get_child(b, 0);
+    CHECK(lv_obj_check_type(l, &lv_label_class));
+    CHECK(strcmp(lv_label_get_text(l), LV_SYMBOL_HOME "  Return to launcher") == 0);
+    CHECK(strcmp(lv_label_get_text(l), "\xEF\x80\x95  Return to launcher") == 0);  /* U+F015, the house */
+    CHECK(s_escape == b);
+    /* the styles of a gfx_button() of kind NORMAL, in the same order: it looks like the header's other buttons */
+    CHECK(b->style_cnt == normal->style_cnt);
+    for (uint32_t i = 0; i < b->style_cnt && i < normal->style_cnt; i++) {
+        CHECK(b->styles[i].style == normal->styles[i].style && b->styles[i].selector == normal->styles[i].selector);
+    }
+    CHECK(bg_now(b) == GFX_C_CARD_HI && text_now(l) == GFX_C_TEXT);
+    lv_obj_add_state(b, LV_STATE_PRESSED);
+    CHECK(bg_now(b) == GFX_C_LINE);
+    lv_obj_remove_state(b, LV_STATE_PRESSED);
+    CHECK(lv_obj_get_height(b) >= GFX_BTN_H);
+    CHECK(lv_obj_get_style_radius(b, LV_PART_MAIN) == GFX_RADIUS);
+    CHECK(lv_obj_get_style_pad_left(b, LV_PART_MAIN) == GFX_BTN_PAD_X && lv_obj_get_style_pad_right(b, LV_PART_MAIN) == GFX_BTN_PAD_X);
+    CHECK(lv_obj_get_style_text_font(l, LV_PART_MAIN) == GFX_F_MD);
+    CHECK(lv_obj_get_height(l) == lv_font_get_line_height(GFX_F_MD));     /* one line, whole */
+    lv_font_glyph_dsc_t g;
+    CHECK(lv_font_get_glyph_dsc(GFX_F_MD, &g, 0xF015, ' ') && g.box_w > 0 && g.box_h > 0);
+    /* its one CLICKED callback is the default, with no user data, and it returns to the launcher */
+    int mine = 0;
+    lv_event_cb_t def = NULL;
+    void *user = &mine;
+    CHECK(clicked_cbs(b, &def, &user) == 1);
+    CHECK(def != NULL && def != on_mine && user == NULL);
+    s_returns = 0;
+    if (def != NULL) {
+        s_armed = true;
+        if (setjmp(s_left) == 0) {
+            lv_event_t e = {0};
+            def(&e);
+            s_armed = false;
+            CHECK(0);               /* not reached: sapp_return_to_launcher() does not return */
+        }
+    }
+    CHECK(s_returns == 1 && !s_armed);
+
+    /* the app's own callback: in place of the default, with the app's user data */
+    s_escape = NULL;
+    lv_obj_t *b2 = gfx_return_button(actions, on_mine, &mine);
+    lv_event_cb_t cb = NULL;
+    CHECK(clicked_cbs(b2, &cb, &user) == 1);
+    CHECK(cb == on_mine && user == &mine);
+    CHECK(s_escape == b2);
+    s_returns = 0;
+    lv_obj_send_event(b2, LV_EVENT_CLICKED, NULL);
+    CHECK(mine == 1 && s_returns == 0);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(b2, 0)), LV_SYMBOL_HOME "  Return to launcher") == 0);
+    /* user data without a callback goes nowhere: the default gets none */
+    lv_obj_t *b3 = gfx_return_button(actions, NULL, &mine);
+    CHECK(clicked_cbs(b3, &cb, &user) == 1 && cb == def && user == NULL);
+    lv_obj_delete(bar);
+}
+
 /* ------------------------------------------------------------------ the launcher's colour for a name */
 
 /* The launcher's ui_color_for() (sentinel-bootloader firmware/main/ui.c), written out again here. */
@@ -1693,6 +1835,7 @@ int main(void)
     check_chip_row();
     check_button_padding();
     check_status_line();
+    check_return_button();
     check_body_rotated();
     page_frame();
     CHECK(s_npage == NPAGES);
