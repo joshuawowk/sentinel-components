@@ -5,7 +5,7 @@
  * helpers for the parts every app builds: label, button, card, text field, header, content area,
  * row of choices, status line, dialog; from v0.28.0, the one-line label, empty state, row button,
  * status button, banner, toast, scrolling list, toolbar divider and dialog spacer; and, from v0.29.0, the
- * Return to launcher button (the last two blocks below).
+ * Return to Sentinel button (the last two blocks below).
  *
  * The screen frame (1280x720; the numbers follow the screen size when it is rotated):
  *
@@ -152,8 +152,8 @@ void gfx_style_field(lv_obj_t *textarea);
  * screen and ends at y = 72; the title (F_XL) and the status slot are vertically centred on the
  * buttons. The title is on the left and, right-aligned, a transparent row for the app's header
  * buttons (gap 16) is stored in *actions when `actions` is not NULL. The app adds its own
- * buttons to that row; on its first screen the last one (right-most) is its way out, gfx_return_button().
- * Returns the header. Its children are, in order: the title (child 0),
+ * buttons to that row; on its first screen the last one (right-most) is its way out, the Return to
+ * Sentinel button (gfx_return_button()). Returns the header. Its children are, in order: the title (child 0),
  * the status slot (child 1, see gfx_topbar_status), the actions row (child 2). The header and the
  * row have gfx_focus_room() done, so a focus ring on a button is not clipped.
  */
@@ -428,8 +428,8 @@ uint32_t gfx_app_color(const char *name);
  */
 
 /*
- * The app's way out: a button with a house icon and the words "Return to launcher" (LV_SYMBOL_HOME
- * "  Return to launcher"). gfx_button() makes it a GFX_BTN_NORMAL button, so it looks like every other
+ * The app's way out: a button with a house icon and the words "Return to Sentinel" (LV_SYMBOL_HOME
+ * "  Return to Sentinel"). gfx_button() makes it a GFX_BTN_NORMAL button, so it looks like every other
  * header button: CARD_HI, 56 px high, radius 12, label F_MD. Add it to the actions row of gfx_topbar() on
  * the app's first screen, last, so it is the right-most button of the header. It is marked with
  * gfx_kbd_mark_escape(), so Esc on that screen presses it (gfx.h, "Esc").
@@ -440,9 +440,10 @@ uint32_t gfx_app_color(const char *name);
  * move a lesser button into a menu rather than shorten this one.
  * It is in return_btn.c, not theme.c, because it calls sapp_core. The launcher, which compiles theme.c on
  * its own, does not have it: the launcher is where it returns to.
- * Rule: Josh, 2026-12-09 (sentinel-files issue 14): every app's way out is "Return to launcher" with a
+ * Rule: Josh, 2026-12-09 (sentinel-files issue 14): every app's way out is "Return to Sentinel" with a
  * house icon, not "Exit". It replaces the 2026-12-08 rule of an Exit button at the right of the header.
- * Since v0.29.0.
+ * The label was first "Return to launcher"; Josh corrected it to "Return to Sentinel" on 2026-12-09, the
+ * same day as the rule (v0.29.1). Since v0.29.0.
  */
 lv_obj_t *gfx_return_button(lv_obj_t *actions, lv_event_cb_t cb, void *user);
 

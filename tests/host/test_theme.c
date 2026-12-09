@@ -27,7 +27,7 @@
  *     gfx_status_set(): one line, right-aligned, the colour of each kind, contrast on BG and CARD;
  *   - gfx_theme_apply() twice leaks nothing (LeakSanitizer) and the screens and layers are right;
  *   - gfx_return_button() (return_btn.c, with gfx_kbd_mark_escape and sapp_return_to_launcher stubbed below):
- *     its label is child 0 with the house icon and "Return to launcher", the icon is in the font, it has the
+ *     its label is child 0 with the house icon and "Return to Sentinel", the icon is in the font, it has the
  *     styles of a GFX_BTN_NORMAL button and is 56 high, it is marked for Esc, and its callback is the default
  *     one (which returns to the launcher) or the app's own with its user data. The gallery's headers use it.
  */
@@ -780,7 +780,7 @@ static void page_containers(void)
     gfx_label(t1, "First tab", GFX_F_MD, GFX_C_TEXT);
     lv_tabview_set_active(tv, 1, LV_ANIM_OFF);
 
-    /* The header: title left, buttons right, Return to launcher last and focused (its ring must not be clipped). */
+    /* The header: title left, buttons right, Return to Sentinel last and focused (its ring must not be clipped). */
     lv_obj_t *actions = NULL;
     lv_obj_t *bar = gfx_topbar(root, "Files", &actions);
     CHECK(actions != NULL);
@@ -821,7 +821,7 @@ static void page_containers(void)
     CHECK(lv_obj_get_width(bar) == W - 32);
     CHECK(c_of(lv_obj_get_style_bg_color(bar, LV_PART_MAIN)) == GFX_C_BG);
 
-    /* The header's Return to launcher button is the right-most of the row, and its ring is drawn, not clipped. */
+    /* The header's Return to Sentinel button is the right-most of the row, and its ring is drawn, not clipped. */
     lv_area_t a, b;
     lv_obj_get_coords(ret, &a);
     lv_obj_get_coords(lv_obj_get_child(actions, 0), &b);
@@ -1583,8 +1583,8 @@ static void check_return_button(void)
     CHECK(lv_obj_get_child_count(b) == 1);
     lv_obj_t *l = lv_obj_get_child(b, 0);
     CHECK(lv_obj_check_type(l, &lv_label_class));
-    CHECK(strcmp(lv_label_get_text(l), LV_SYMBOL_HOME "  Return to launcher") == 0);
-    CHECK(strcmp(lv_label_get_text(l), "\xEF\x80\x95  Return to launcher") == 0);  /* U+F015, the house */
+    CHECK(strcmp(lv_label_get_text(l), LV_SYMBOL_HOME "  Return to Sentinel") == 0);
+    CHECK(strcmp(lv_label_get_text(l), "\xEF\x80\x95  Return to Sentinel") == 0);  /* U+F015, the house */
     CHECK(s_escape == b);
     /* the styles of a gfx_button() of kind NORMAL, in the same order: it looks like the header's other buttons */
     CHECK(b->style_cnt == normal->style_cnt);
@@ -1630,7 +1630,7 @@ static void check_return_button(void)
     s_returns = 0;
     lv_obj_send_event(b2, LV_EVENT_CLICKED, NULL);
     CHECK(mine == 1 && s_returns == 0);
-    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(b2, 0)), LV_SYMBOL_HOME "  Return to launcher") == 0);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(b2, 0)), LV_SYMBOL_HOME "  Return to Sentinel") == 0);
     /* user data without a callback goes nowhere: the default gets none */
     lv_obj_t *b3 = gfx_return_button(actions, NULL, &mine);
     CHECK(clicked_cbs(b3, &cb, &user) == 1 && cb == def && user == NULL);
