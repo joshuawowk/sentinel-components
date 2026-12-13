@@ -100,6 +100,12 @@ void gfx_kbd_mark_escape(lv_obj_t *obj)
     s_escape = obj;
 }
 
+/* return_btn.c's weaker mark (gfx_kbd.h): the same for these checks. */
+void gfx_kbd_mark_return(lv_obj_t *obj)
+{
+    s_escape = obj;
+}
+
 /* The real one restarts the Tab5 and never returns. This one jumps back to the check that armed it and
  * called the button's callback itself, never through LVGL's event dispatch, which would be left half done.
  * Called anywhere else, the test stops there. */

@@ -191,6 +191,11 @@ void gfx_register_cmds(void);
  *     choice. One Esc while typing in a page field never leaves the app;
  *   - any other control focused on a page, no on-screen keyboard showing: the marked control gets
  *     LV_EVENT_CLICKED (Return to Sentinel, Back);
+ *   - several marked controls in the dialog or page in front: one marked with gfx_kbd_mark_escape() wins
+ *     over gfx_return_button() (which marks itself more weakly), so a sub-page that keeps Return to
+ *     Sentinel in its header and adds Back goes Back. Among controls marked with gfx_kbd_mark_escape(),
+ *     the last one in the tree wins, as before. Since v0.30.0; before, the right-most mark won, and Esc on
+ *     such a sub-page left the app;
  *   - nothing marked, with a text field in a dialog focused: LV_EVENT_CANCEL to the keyboard bound
  *     to it, hidden as it is; with no keyboard bound, to the field.
  * Since v0.28.0. Before, a field with a bound keyboard, shown or hidden, sent CANCEL to the
