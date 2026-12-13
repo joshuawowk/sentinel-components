@@ -920,6 +920,36 @@ static void test_form_dialog(void)
 }
 #endif
 
+#ifndef KBD_TEST_OLD_THEME
+/* List rows (v0.30.0): a standard row is one stop and its row action a second, right after it; a compact
+ * row and an lv_list row are one each; a row that does nothing (no callback, not clickable) is none. */
+static void test_list_rows(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *list = gfx_list(scr);
+    lv_obj_set_size(list, 800, 600);
+    lv_obj_t *r1 = gfx_list_row(list, "", "Retro Plus", "v0.1.0", "On the Tab5", on_click, NULL);
+    lv_obj_t *act = gfx_row_action(r1, NULL, on_click, NULL);
+    lv_obj_t *r2 = gfx_list_row(list, LV_SYMBOL_DIRECTORY, "audio", NULL, NULL, on_click, NULL);
+    lv_obj_t *r3 = gfx_list_row(list, "", "Shown only", NULL, NULL, NULL, NULL);
+    lv_obj_remove_flag(r3, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *c1 = gfx_row_button(list, "Compact", "1.4 MB", on_click, NULL);
+    gfx_row_marker(c1, 0x4C9AFF);
+    lv_obj_t *ls = lv_list_create(scr);
+    lv_obj_t *lb = lv_list_add_button(ls, NULL, "lv_list row");
+    lv_obj_add_event_cb(lb, on_click, LV_EVENT_CLICKED, NULL);
+    sync_group();
+    CHECK(lv_group_get_obj_count(s_group) == 5);
+    lv_obj_t *want[] = {r1, act, r2, c1, lb};
+    lv_group_focus_obj(r1);
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        CHECK(focused() == want[i]);
+        lv_group_focus_next(s_group);
+    }
+    CHECK(lv_obj_get_group(r3) == NULL);
+}
+#endif
+
 int main(void)
 {
     lv_init();
@@ -939,7 +969,7 @@ int main(void)
                              test_tap_then_other_dialog, test_esc_contract, test_esc_page_field, test_dropdown, test_esc_timelapse_shape,
                              test_one_ring_after_esc, test_return_button, test_return_button_default,
 #ifndef KBD_TEST_OLD_THEME
-                             test_form_dialog,
+                             test_form_dialog, test_list_rows,
 #endif
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

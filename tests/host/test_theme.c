@@ -16,6 +16,10 @@
  *     "...", the actions stay where they were, the title is capped; gfx_focus_room() twice adds one callback;
  *   - button matrix items are at least GFX_CHIP_H high, the keyboard keeps its own sizing;
  *   - gfx_app_color() gives the launcher's colour for a name (its ui_color_for, re-derived below);
+ *   - list rows (v0.30.0): gfx_list_row() and the compact gfx_row_button() at the launcher's sizes (84, 64,
+ *     10 apart), fills on the screen and on a card, the chosen row, the icon tile and the "new" tile, the row
+ *     action (its own click and press), gfx_row_marker(), gfx_list_row_set(), the ring around a row in a
+ *     gfx_list(), gfx_initials() (the gallery page before the last, gallery-9 of 9 is the frame);
  *   - the web pages: SN_WEB_CSS (sapp_core/include/sn_web_style.h), sapp_remote/page/app.css and the
  *     style of sapp_mirror/page.html hold the same --name:#hex tokens as the GFX_C_* macros and no
  *     other colour, carry SN_WEB_CSS unchanged, and SN_WEB_CSS is under 4 KB;
@@ -45,7 +49,7 @@
 
 #define W 1280
 #define H 720
-#define NPAGES 8
+#define NPAGES 9
 
 /* ------------------------------------------------------------------ the display */
 
@@ -744,9 +748,14 @@ static void page_bars(void)
     CHECK(c_of(lv_obj_get_style_text_color(ro, LV_PART_MAIN)) == GFX_C_MUTED);
     CHECK(c_of(lv_obj_get_style_bg_color(ro, LV_PART_SELECTED)) == GFX_C_ACCENT);
     CHECK(c_of(lv_obj_get_style_text_color(ro, LV_PART_SELECTED)) == GFX_C_ACCENT_FG);
-    CHECK(c_of(lv_obj_get_style_bg_color(ls, LV_PART_MAIN)) == GFX_C_CARD);
-    CHECK(c_of(lv_obj_get_style_border_color(ls, LV_PART_MAIN)) == GFX_C_LINE);
-    CHECK(lv_obj_get_style_bg_opa(lb1, LV_PART_MAIN) == LV_OPA_TRANSP);
+    /* lv_list since v0.30.0: transparent, separate compact rows (CARD on the screen, pressed CARD_HI). */
+    CHECK(lv_obj_get_style_bg_opa(ls, LV_PART_MAIN) == LV_OPA_TRANSP);
+    CHECK(lv_obj_get_style_border_width(ls, LV_PART_MAIN) == 0);
+    CHECK(lv_obj_get_style_pad_row(ls, LV_PART_MAIN) == GFX_ROW_GAP);
+    CHECK(lv_obj_get_style_bg_opa(lb1, LV_PART_MAIN) == LV_OPA_COVER);
+    CHECK(c_of(lv_obj_get_style_bg_color(lb1, LV_PART_MAIN)) == GFX_C_CARD);
+    CHECK(lv_obj_get_style_min_height(lb1, LV_PART_MAIN) == GFX_ROW_H_COMPACT);
+    CHECK(lv_obj_get_style_radius(lb1, LV_PART_MAIN) == GFX_RADIUS_ROW);
     CHECK(c_of(lv_obj_get_style_text_color(lb1, LV_PART_MAIN)) == GFX_C_TEXT);
     CHECK(c_of(lv_obj_get_style_bg_color_filtered(lb2, LV_PART_MAIN)) == GFX_C_CARD_HI);
     CHECK(c_of(lv_obj_get_style_bg_color(tb, LV_PART_ITEMS)) == GFX_C_CARD);
@@ -1229,6 +1238,197 @@ static void area(lv_obj_t *o, lv_area_t *a)
 }
 
 /* The screen as an app builds it: header, then the body with two columns that end on the same line. */
+/* ------------------------------------------------------------------ list rows (v0.30.0) */
+
+static void check_initials(void)
+{
+    static const struct {
+        const char *name, *want;
+    } T[] = {{"Field Reference", "FR"}, {"MeshCore", "MC"}, {"files", "F"}, {"Retro Plus", "RP"},
+             {"802.15.4 Tools", "81"}, {"--", "?"}, {"", "?"}, {NULL, "?"}, {"a-b-c", "AB"}};
+    for (size_t i = 0; i < sizeof(T) / sizeof(T[0]); i++) {
+        char out[3];
+        gfx_initials(T[i].name, out);
+        if (strcmp(out, T[i].want) != 0) {
+            printf("initials of %s: %s, want %s\n", T[i].name ? T[i].name : "NULL", out, T[i].want);
+        }
+        CHECK(strcmp(out, T[i].want) == 0);
+    }
+}
+
+static int s_lr_clicks, s_act_clicks;
+static void lr_click(lv_event_t *e)
+{
+    (void)e;
+    s_lr_clicks++;
+}
+static void act_click(lv_event_t *e)
+{
+    (void)e;
+    s_act_clicks++;
+}
+
+/* The page: a screen as an app shows a list, the Library's rows on the left (on the screen), the Storage
+ * page's compact rows and an lv_list on a card on the right. */
+static void page_lists(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_clean(scr);
+    lv_obj_t *actions = NULL;
+    gfx_topbar(scr, "Lists", &actions);
+    gfx_return_button(actions, NULL, NULL);
+    lv_obj_t *body = gfx_body(scr);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(body, GFX_GAP, 0);
+
+    lv_obj_t *left = clear(lv_obj_create(body));
+    lv_obj_set_height(left, lv_pct(100));
+    lv_obj_set_flex_grow(left, 3);
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
+    gfx_focus_room(left);                       /* exactly the list's width: gfx_list() asks for it */
+    lv_obj_t *list = gfx_list(left);
+    lv_obj_t *r_app = gfx_list_row(list, "", "Retro Plus", "v0.1.0  " LV_SYMBOL_BULLET "  1.4 MB  " LV_SYMBOL_BULLET
+                                   "  started 3 days ago", "On the Tab5", lr_click, NULL);
+    lv_obj_t *act = gfx_row_action(r_app, NULL, act_click, NULL);
+    lv_obj_t *r_new = gfx_list_row(list, "", "Room Sentry", "6f53cba  " LV_SYMBOL_BULLET "  3.0 MB", "In the library",
+                                   lr_click, NULL);
+    gfx_row_icon(r_new, NULL, gfx_app_color("Room Sentry"), true);
+    gfx_row_action(r_new, NULL, act_click, NULL);
+    lv_obj_t *r_dir = gfx_list_row(list, LV_SYMBOL_DIRECTORY, "audio", "2026-12-04 16:36", "12 items", lr_click, NULL);
+    gfx_row_icon(r_dir, NULL, GFX_C_INFO, false);
+    gfx_row_action(r_dir, NULL, act_click, NULL);
+    lv_obj_t *r_chk = gfx_list_row(list, LV_SYMBOL_FILE, "field-survey-north-ridge-all-stations-final-v3.csv",
+                                   "2026-12-07 14:05", "48 KB", lr_click, NULL);
+    gfx_row_icon(r_chk, NULL, GFX_C_OK, false);
+    lv_obj_add_state(r_chk, LV_STATE_CHECKED);
+    lv_obj_t *r_one = gfx_list_row(list, NULL, "A row with no icon and no second line", NULL, LV_SYMBOL_RIGHT,
+                                   lr_click, NULL);
+    lv_obj_t *r_set = gfx_list_row(list, "", "Placeholder", "will go", "x", NULL, NULL);
+    gfx_list_row_set(r_set, "Camera Bench", "", NULL);          /* new title, no second line, value kept */
+    gfx_row_icon(r_set, "", gfx_app_color("Camera Bench"), false);
+
+    lv_obj_t *right = gfx_card(body);
+    lv_obj_set_height(right, lv_pct(100));
+    lv_obj_set_flex_grow(right, 2);
+    lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(right, GFX_GAP, 0);
+    gfx_label(right, "Compact rows on a card", GFX_F_LG, GFX_C_ACCENT);
+    lv_obj_t *clist = gfx_list(right);
+    lv_obj_t *c_mark = gfx_row_button(clist, "Retro Plus", "1.4 MB in 2 parts  " LV_SYMBOL_RIGHT, lr_click, NULL);
+    gfx_row_marker(c_mark, gfx_app_color("Retro Plus"));
+    lv_obj_t *c_plain = gfx_row_button(clist, "Sentinel Bootloader and settings", "1.0 MB reserved", NULL, NULL);
+    gfx_row_marker(c_plain, GFX_C_MUTED);
+    lv_obj_t *c_chk = gfx_row_button(clist, "Chosen row", "Saved", lr_click, NULL);
+    lv_obj_add_state(c_chk, LV_STATE_CHECKED);
+    lv_obj_t *ls = lv_list_create(right);
+    lv_obj_set_width(ls, lv_pct(100));
+    lv_obj_set_height(ls, 160);
+    lv_obj_t *lb = lv_list_add_button(ls, LV_SYMBOL_FILE, "lv_list on a card");
+    lv_list_add_button(ls, LV_SYMBOL_FILE, "Second entry");
+
+    /* the keyboard ring on the first row, as kbd.c puts it */
+    lv_obj_add_style(r_app, &s_ring, LV_STATE_FOCUSED);
+    lv_obj_add_state(r_app, LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
+    pump();
+
+    /* sizes: the Library's 84 and the Storage page's 64, 10 apart; full width of the list */
+    lv_area_t a1, a2, an, ai, aa, ac, am;
+    lv_obj_get_coords(r_app, &a1);
+    lv_obj_get_coords(r_new, &a2);
+    CHECK(lv_obj_get_height(r_app) == GFX_ROW_H);
+    CHECK(lv_obj_get_height(r_one) == GFX_ROW_H);
+    CHECK(a2.y1 - a1.y2 - 1 == GFX_ROW_GAP);
+    CHECK(lv_obj_get_width(r_app) == lv_obj_get_content_width(list));
+    CHECK(lv_obj_get_height(c_mark) == GFX_ROW_H_COMPACT);
+    CHECK(lv_obj_get_height(lb) == GFX_ROW_H_COMPACT);
+    CHECK(lv_obj_get_style_radius(r_app, LV_PART_MAIN) == GFX_RADIUS_ROW);
+    CHECK(lv_obj_get_style_radius(c_mark, LV_PART_MAIN) == GFX_RADIUS_ROW);
+
+    /* fills: CARD on the screen, CARD_HI on the card; the chosen row amber */
+    CHECK(bg_now(r_app) == GFX_C_CARD);
+    CHECK(bg_now(c_mark) == GFX_C_CARD_HI);
+    CHECK(bg_now(lb) == GFX_C_CARD_HI);
+    CHECK(bg_now(r_chk) == GFX_C_ACCENT);
+    CHECK(bg_now(c_chk) == GFX_C_ACCENT);
+    CHECK(px_at((a1.x1 + a1.x2) / 2, a1.y1 + 4) == GFX_C_CARD);
+    lv_obj_get_coords(c_mark, &ac);
+    CHECK(px_at(ac.x2 - 4, (ac.y1 + ac.y2) / 2) == GFX_C_CARD_HI);
+    /* a chosen row's second line and value turn ACCENT_FG; an unchosen one's are MUTED */
+    lv_obj_t *chk_text = NULL, *app_text = NULL;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(r_chk); i++) {
+        lv_obj_t *c = lv_obj_get_child(r_chk, i);
+        if (lv_obj_get_child_count(c) == 2 && lv_obj_check_type(lv_obj_get_child(c, 1), &lv_label_class)) {
+            chk_text = c;
+        }
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(r_app); i++) {
+        lv_obj_t *c = lv_obj_get_child(r_app, i);
+        if (lv_obj_get_child_count(c) == 2 && lv_obj_check_type(lv_obj_get_child(c, 1), &lv_label_class)) {
+            app_text = c;
+        }
+    }
+    CHECK(chk_text != NULL && app_text != NULL);
+    CHECK(text_now(lv_obj_get_child(chk_text, 1)) == GFX_C_ACCENT_FG);
+    CHECK(text_now(lv_obj_get_child(chk_text, 0)) == GFX_C_ACCENT_FG);
+    CHECK(text_now(lv_obj_get_child(app_text, 1)) == GFX_C_MUTED);
+    CHECK(text_now(lv_obj_get_child(app_text, 0)) == GFX_C_TEXT);
+    lv_obj_remove_state(r_chk, LV_STATE_CHECKED);
+    CHECK(text_now(lv_obj_get_child(chk_text, 1)) == GFX_C_MUTED);
+    lv_obj_add_state(r_chk, LV_STATE_CHECKED);
+
+    /* the icon tile: 52 square at the left, the app's colour; the "new" tile CARD_HI with a 3 px edge */
+    lv_obj_t *tile = lv_obj_get_child(r_app, 0);
+    lv_obj_get_coords(tile, &ai);
+    CHECK(lv_obj_get_width(tile) == GFX_ROW_ICON && lv_obj_get_height(tile) == GFX_ROW_ICON);
+    CHECK(ai.x1 - a1.x1 == 16);
+    CHECK(px_at(ai.x1 + 4, ai.y1 + 26) == gfx_app_color("Retro Plus"));
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(tile, 0)), "RP") == 0);
+    lv_obj_t *ntile = lv_obj_get_child(r_new, 0);
+    lv_obj_get_coords(ntile, &an);
+    CHECK(px_at(an.x1 + 1, an.y1 + 26) == gfx_app_color("Room Sentry"));
+    CHECK(px_at(an.x1 + 8, an.y1 + 26) == GFX_C_CARD_HI);
+    CHECK(text_now(lv_obj_get_child(ntile, 0)) == GFX_C_TEXT);
+    CHECK(text_now(lv_obj_get_child(tile, 0)) == GFX_C_ACCENT_FG);
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(lv_obj_get_child(r_set, 0), 0)), "CB") == 0);
+    /* gfx_list_row_set: "" hid the second line, NULL kept the value */
+    lv_obj_t *set_text = lv_obj_get_child(r_set, 1);
+    CHECK(strncmp(lv_label_get_text(lv_obj_get_child(set_text, 0)), "Camera Bench", 12) == 0);
+    CHECK(lv_obj_has_flag(lv_obj_get_child(set_text, 1), LV_OBJ_FLAG_HIDDEN));
+    CHECK(strcmp(lv_label_get_text(lv_obj_get_child(r_set, 2)), "x") == 0);
+    gfx_list_row_set(scr, "not a row", NULL, NULL);             /* ignored */
+    CHECK(gfx_row_action(scr, NULL, NULL, NULL) == NULL);
+
+    /* the row action: 52 square at the right end, CARD_HI on a CARD row; its click is its own */
+    lv_obj_get_coords(act, &aa);
+    CHECK(lv_obj_get_width(act) == GFX_ROW_ICON && lv_obj_get_height(act) == GFX_ROW_ICON);
+    CHECK(a1.x2 - aa.x2 == 16);
+    CHECK(bg_now(act) == GFX_C_CARD_HI);
+    s_lr_clicks = s_act_clicks = 0;
+    lv_obj_send_event(act, LV_EVENT_CLICKED, NULL);
+    CHECK(s_act_clicks == 1 && s_lr_clicks == 0);
+    lv_obj_send_event(r_app, LV_EVENT_CLICKED, NULL);
+    CHECK(s_lr_clicks == 1 && s_act_clicks == 1);
+    lv_obj_add_state(r_app, LV_STATE_PRESSED);
+    CHECK(!lv_obj_has_state(act, LV_STATE_PRESSED));            /* the row does not press its action */
+    CHECK(bg_now(r_app) == GFX_C_CARD_HI);
+    lv_obj_remove_state(r_app, LV_STATE_PRESSED);
+
+    /* the compact row: the marker 20 px in, the text 58 px in, the children as before (label, value) */
+    lv_obj_get_coords(c_mark, &ac);
+    lv_obj_get_coords(lv_obj_get_child(c_mark, 0), &am);
+    CHECK(am.x1 - ac.x1 == 20 + 22 + GFX_GAP);
+    CHECK(px_at(ac.x1 + 20 + 11, (ac.y1 + ac.y2) / 2) == gfx_app_color("Retro Plus"));
+    CHECK(px_at(ac.x1 + 10, (ac.y1 + ac.y2) / 2) == GFX_C_CARD_HI);
+    CHECK(lv_obj_get_child_count(c_mark) == 2);
+    gfx_row_marker(c_mark, gfx_app_color("Retro Plus"));        /* twice: one marker, padding unchanged */
+    CHECK(lv_obj_get_style_pad_left(c_mark, LV_PART_MAIN) == 20 + 22 + GFX_GAP);
+
+    /* the ring around the first row is drawn whole: TEXT 3 px above the row, inside the list's room */
+    CHECK(px_at((a1.x1 + a1.x2) / 2, a1.y1 - 3) == GFX_C_TEXT);
+    CHECK(px_at(a1.x1 - 3, (a1.y1 + a1.y2) / 2) == GFX_C_TEXT);
+    save_page();
+}
+
 static void page_frame(void)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -1334,7 +1534,12 @@ static void page_frame(void)
     CHECK(abs((ca0.y2 - ca0.y1) - (ca1.y2 - ca1.y1)) <= 1); /* stretched equally */
     area(list, &lst);
     CHECK(lst.y2 + 1 + GFX_GAP == stl.y1);                  /* the list fills down to the status line */
-    CHECK(lst.x1 == la.x1 && lst.x2 == la.x2 && stl.x1 == la.x1 && stl.x2 == la.x2);
+    /* since v0.30.0 the list reaches 6 px past the column each side (room for the ring) and its rows end on
+     * the column's edges, as gfx_list()'s */
+    CHECK(lst.x1 == la.x1 - 6 && lst.x2 == la.x2 + 6 && stl.x1 == la.x1 && stl.x2 == la.x2);
+    lv_area_t row0;
+    area(lv_obj_get_child(list, 0), &row0);
+    CHECK(row0.x1 == la.x1 && row0.x2 == la.x2);
 
     /* the chip row fills the left column: first chip at its left edge, last at its right, equal widths */
     lv_area_t rowa, c0, c3;
@@ -1837,6 +2042,8 @@ int main(void)
     check_status_line();
     check_return_button();
     check_body_rotated();
+    check_initials();
+    page_lists();
     page_frame();
     CHECK(s_npage == NPAGES);
 
