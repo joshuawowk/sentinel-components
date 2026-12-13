@@ -175,8 +175,9 @@ token) keeps working when the Tab5 switches between the launcher and the app.
 firmware (ClickUp "C5 radio service"). Every core app uses this one firmware and protocol; the
 offensive-security apps keep their own C5 firmware. An app that builds `sapp_radio` says so in its
 image (the `radio` field of `sentinel_app.h`, filled in by `sapp_core`; `CONFIG_SAPP_RADIO_IMAGE`
-overrides it, `none` for none; an app with `CONFIG_SAPP_NET_C5` and no image set gets none since v0.30.1), and the launcher's companion radio firmware manager puts the
-radio service on the C5 before it starts the app. Each release carries the service as
+overrides it, `none` for none; since v0.30.1 an app with `CONFIG_SAPP_NET_C5` and no image set
+gets none), and the launcher's companion radio firmware manager puts the radio service on the C5
+before it starts the app. Each release carries the service as
 `c5-radio-uart.bin` (link on UART0: the wiring to the Tab5, or a C5 board's USB-UART bridge on
 USB-A) and `c5-radio-usb.bin` (link on the C5's own USB port), merged images written at offset 0,
 and, since v0.25.0, the same two with the Bluetooth Mesh provisioner built in
@@ -195,7 +196,8 @@ XIAO ESP32-C5 over USB running the Wi-Fi, 802.15.4, BLE and ESP-NOW modes from a
 M-Bus wiring (GPIO 37 and 38) from a Tab5, and the CC1101 and nRF24 modules.
 
 - **Two C5 images.** `sentinel-radio` is the stock service, the default for an app that builds
-  `sapp_radio`. `sentinel-radio-mesh` is the same service with the mesh provisioner
+  `sapp_radio` (except an app with `CONFIG_SAPP_NET_C5`, which asks for none: see
+  [Two Wi-Fi radios](#two-wi-fi-radios)). `sentinel-radio-mesh` is the same service with the mesh provisioner
   (`firmware/c5_radio/sdkconfig.mesh`), which costs every mode about 14 KB of the C5's heap; it comes
   from the two `c5-radio-mesh-*` assets. An app that needs the mesh sets
   `CONFIG_SAPP_RADIO_IMAGE="sentinel-radio-mesh"` and the launcher puts that image on the C5 before it
