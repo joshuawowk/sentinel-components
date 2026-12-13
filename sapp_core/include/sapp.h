@@ -27,6 +27,10 @@ typedef struct {
  * ESP_ERR_NVS_NEW_VERSION_FOUND) it logs an error and returns that error; the app keeps
  * running with its own settings unavailable (reads fall back to the launcher's shared values,
  * writes fail). The app should tell the user, for example on screen.
+ *
+ * `info` and its strings are copied (name up to 47 bytes, id up to 23), so a compound literal or a struct
+ * on app_main's stack is fine; sapp_info() returns the copy. Since v0.30.0: before, the pointer was kept,
+ * and such an app showed a garbled name once app_main returned.
  */
 esp_err_t sapp_init(const sapp_info_t *info);
 const sapp_info_t *sapp_info(void);

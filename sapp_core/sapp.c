@@ -20,7 +20,11 @@
 
 static const char *TAG = "sapp";
 
+/* sapp_init() copies the app's info, strings and all: an app that passed a compound literal or a struct on
+ * app_main's stack (gone when app_main returns) printed a garbled name (theme gallery, 2026-12-13). */
 static const sapp_info_t *s_info;
+static sapp_info_t s_info_copy;
+static char s_info_name[48], s_info_id[24];
 
 #define MAX_EXIT_FNS 8
 static sapp_exit_fn_t s_exit_fns[MAX_EXIT_FNS];
@@ -193,7 +197,14 @@ static void apply_tz(void)
 
 esp_err_t sapp_init(const sapp_info_t *info)
 {
-    s_info = info;
+    if (info) {
+        strlcpy(s_info_name, info->name ? info->name : "", sizeof(s_info_name));
+        strlcpy(s_info_id, info->id ? info->id : "", sizeof(s_info_id));
+        s_info_copy = *info;                /* any later field too; the strings point at the copies */
+        s_info_copy.name = s_info_name;
+        s_info_copy.id = s_info_id;
+        s_info = &s_info_copy;
+    }
     if (LP_SYS.usb_ctrl.sw_hw_usb_phy_sel || LP_SYS.usb_ctrl.sw_usb_phy_sel) {
         sapp_usb_c_to_console();
     }
