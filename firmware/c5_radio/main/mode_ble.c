@@ -887,6 +887,8 @@ static uint8_t cfg_op_of(uint32_t opcode)
     case ESP_BLE_MESH_MODEL_OP_NODE_RESET: return SRP_MESH_CFG_NODE_RESET;
     case ESP_BLE_MESH_MODEL_OP_DEFAULT_TTL_SET: return SRP_MESH_CFG_TTL_SET;
     case ESP_BLE_MESH_MODEL_OP_MODEL_PUB_GET: return SRP_MESH_CFG_MODEL_PUB_GET;
+    case ESP_BLE_MESH_MODEL_OP_SIG_MODEL_SUB_GET:
+    case ESP_BLE_MESH_MODEL_OP_VENDOR_MODEL_SUB_GET: return SRP_MESH_CFG_MODEL_SUB_GET;
     default: return 0;
     }
 }
@@ -949,6 +951,16 @@ static void mesh_cfg_cb(esp_ble_mesh_cfg_client_cb_event_t event, esp_ble_mesh_c
     case SRP_MESH_CFG_MODEL_SUB_DEL:
         status = st->model_sub_status.status;
         break;
+    case SRP_MESH_CFG_MODEL_SUB_GET: {
+        /* the addresses as the node sent them: u16 each, little-endian */
+        struct net_buf_simple *sl = st->model_sub_list.sub_addr;
+        status = st->model_sub_list.status;
+        if (sl && sl->len) {
+            data = sl->data;
+            len = sl->len & ~(size_t)1;
+        }
+        break;
+    }
     case SRP_MESH_CFG_NODE_RESET:
         esp_ble_mesh_provisioner_delete_node_with_addr(src);
         break;
@@ -1000,8 +1012,13 @@ static void mesh_health_cb(esp_ble_mesh_health_client_cb_event_t event, esp_ble_
     }
     uint32_t opc = p->params->opcode;
     uint16_t src = p->params->ctx.addr;
+    /* an answer carries the opcode of the request it answers; a publication its own */
     bool attention = opc == ESP_BLE_MESH_MODEL_OP_ATTENTION_SET || opc == ESP_BLE_MESH_MODEL_OP_ATTENTION_STATUS;
-    uint8_t op = attention ? SRP_MESH_MSG_HEALTH_ATTENTION_SET : SRP_MESH_MSG_HEALTH_FAULT_GET;
+    uint8_t op = attention                                        ? SRP_MESH_MSG_HEALTH_ATTENTION_SET
+                 : opc == ESP_BLE_MESH_MODEL_OP_HEALTH_FAULT_TEST  ? SRP_MESH_MSG_HEALTH_FAULT_TEST
+                 : opc == ESP_BLE_MESH_MODEL_OP_HEALTH_FAULT_CLEAR ? SRP_MESH_MSG_HEALTH_FAULT_CLEAR
+                 : opc == ESP_BLE_MESH_MODEL_OP_HEALTH_CURRENT_STATUS ? SRP_MESH_MSG_HEALTH_CURRENT
+                                                                    : SRP_MESH_MSG_HEALTH_FAULT_GET;
     bool unsolicited = event == ESP_BLE_MESH_HEALTH_CLIENT_PUBLISH_EVT;
     if (!unsolicited) {
         take();
@@ -1716,7 +1733,7 @@ static int h_mesh_cfg(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap
     }
     srp_mesh_req_t r;
     if (!srp_mesh_req_get(req->payload, req->len, &r, false)) {
-        return bad(s, "cfg: op 1-9, node address, its parameters");
+        return bad(s, "cfg: op 1-10, node address, its parameters");
     }
     esp_ble_mesh_node_t *node = esp_ble_mesh_provisioner_get_node_with_addr(r.dst);
     if (!node || node->unicast_addr != r.dst) {
@@ -1794,6 +1811,19 @@ static int h_mesh_cfg(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap
         get.model_pub_get.company_id = srp_get16(q + 4);
         is_get = true;
         break;
+    case SRP_MESH_CFG_MODEL_SUB_GET:
+        if (srp_get16(q + 4) == SRP_BLE_COMPANY_SIG) {
+            opcode = ESP_BLE_MESH_MODEL_OP_SIG_MODEL_SUB_GET;
+            get.sig_model_sub_get.element_addr = srp_get16(q);
+            get.sig_model_sub_get.model_id = srp_get16(q + 2);
+        } else {
+            opcode = ESP_BLE_MESH_MODEL_OP_VENDOR_MODEL_SUB_GET;
+            get.vnd_model_sub_get.element_addr = srp_get16(q);
+            get.vnd_model_sub_get.model_id = srp_get16(q + 2);
+            get.vnd_model_sub_get.company_id = srp_get16(q + 4);
+        }
+        is_get = true;
+        break;
     default:
         return bad(s, "unknown cfg op");
     }
@@ -1829,7 +1859,7 @@ static int h_mesh_msg(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap
     }
     srp_mesh_req_t r;
     if (!srp_mesh_req_get(req->payload, req->len, &r, true)) {
-        return bad(s, "msg: op 1-5, address, app key index, parameters");
+        return bad(s, "msg: op 1-7, address, app key index, parameters");
     }
     if (!esp_ble_mesh_provisioner_get_local_app_key(NET_IDX, r.app_idx)) {
         return bad(s, "the C5 has no app key of that index");
@@ -1881,6 +1911,23 @@ static int h_mesh_msg(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap
         memset(&st, 0, sizeof(st));
         st.attention_set.attention = r.params[0];
         common_param(&c, s_health_cli.model, ESP_BLE_MESH_MODEL_OP_ATTENTION_SET, NET_IDX, r.app_idx, r.dst);
+        e = esp_ble_mesh_health_client_set_state(&c, &st);
+        break;
+    }
+    case SRP_MESH_MSG_HEALTH_FAULT_TEST: {
+        esp_ble_mesh_health_client_set_state_t st;
+        memset(&st, 0, sizeof(st));
+        st.fault_test.test_id = r.params[0];
+        st.fault_test.company_id = srp_get16(r.params + 1);
+        common_param(&c, s_health_cli.model, ESP_BLE_MESH_MODEL_OP_HEALTH_FAULT_TEST, NET_IDX, r.app_idx, r.dst);
+        e = esp_ble_mesh_health_client_set_state(&c, &st);
+        break;
+    }
+    case SRP_MESH_MSG_HEALTH_FAULT_CLEAR: {
+        esp_ble_mesh_health_client_set_state_t st;
+        memset(&st, 0, sizeof(st));
+        st.fault_clear.company_id = srp_get16(r.params);
+        common_param(&c, s_health_cli.model, ESP_BLE_MESH_MODEL_OP_HEALTH_FAULT_CLEAR, NET_IDX, r.app_idx, r.dst);
         e = esp_ble_mesh_health_client_set_state(&c, &st);
         break;
     }
@@ -2195,7 +2242,7 @@ static void init(svc_t *s)
 /* hello reports the mesh bit only when the provisioner is built in (sdkconfig.mesh), so an app can
  * tell a mesh image from a stock one without trying MESH_START. */
 #if CONFIG_C5R_MODE_BLE_MESH
-#define BLE_CAPS (SRP_CAP_BLE | SRP_CAP_BLE_MESH)
+#define BLE_CAPS (SRP_CAP_BLE | SRP_CAP_BLE_MESH | SRP_CAP_MESH_MODELS)
 #else
 #define BLE_CAPS SRP_CAP_BLE
 #endif

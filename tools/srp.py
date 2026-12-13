@@ -32,8 +32,8 @@ which carries the protocol on the C5's own USB port, then
     tools/srp.py --port /dev/ttyACM0 ble subscribe CCCD_HANDLE [indicate|off] | listen [seconds] | disconnect
     tools/srp.py --port /dev/ttyACM0 mesh start [OWN_ADDR] [fresh] | stop [erase]   # Bluetooth Mesh provisioner
     tools/srp.py --port /dev/ttyACM0 mesh unprov [seconds] | prov UUIDHEX [UNICAST] [gatt] | nodes
-    tools/srp.py --port /dev/ttyACM0 mesh cfg comp|appkey-add|bind|pub-set|sub-add|sub-del|reset|ttl|pub-get DST [numbers]
-    tools/srp.py --port /dev/ttyACM0 mesh msg onoff-get|onoff-set|onoff-set-unack|fault-get|attention DST [numbers]
+    tools/srp.py --port /dev/ttyACM0 mesh cfg comp|appkey-add|bind|pub-set|sub-add|sub-del|reset|ttl|pub-get|sub-get DST [numbers]
+    tools/srp.py --port /dev/ttyACM0 mesh msg onoff-get|onoff-set|onoff-set-unack|fault-get|attention|fault-test|fault-clear DST [numbers]
     tools/srp.py --port /dev/ttyACM0 mesh keys | node-del UNICAST    # keys: fingerprints only
     tools/srp.py --port /dev/ttyACM0 zb state | stats | nbr | route | devices   # Zigbee mode (srp_zigbee.h; the zigbee C5 image)
     tools/srp.py --port /dev/ttyACM0 zb scan [beacon|energy] [CHANNELS] [dwell-ms] [wait-s]    # sends beacon requests only; nothing joins
@@ -1343,10 +1343,13 @@ MESH_PROV_RESULTS = ["provisioned", "failed", "link closed early", "timeout"]
 # optional (default 0xFFFF, a Bluetooth SIG model).
 MESH_CFG_OPS = {"comp": (1, ""), "appkey-add": (2, "<HH"), "bind": (3, "<HHHH"), "pub-set": (4, "<HHHBBBHH"),
                 "sub-add": (5, "<HHHH"), "sub-del": (6, "<HHHH"), "reset": (7, ""), "ttl": (8, "<B"),
-                "pub-get": (9, "<HHH")}
-MESH_CFG_CID_LAST = {3, 4, 5, 6, 9}
+                "pub-get": (9, "<HHH"), "sub-get": (10, "<HHH")}
+MESH_CFG_CID_LAST = {3, 4, 5, 6, 9, 10}
+# fault-test, fault-clear and sub-get need an image whose hello has capability bit 13 (mesh models);
+# "current" (8) is an event only: a node's published Health Current Status.
 MESH_MSG_OPS = {"onoff-get": (1, ""), "onoff-set": (2, "<B"), "onoff-set-unack": (3, "<B"), "fault-get": (4, "<H"),
-                "attention": (5, "<B")}
+                "attention": (5, "<B"), "fault-test": (6, "<BH"), "fault-clear": (7, "<H")}
+MESH_MSG_EVENT_NAMES = {8: "current"}
 
 
 def ble_addr_str(b):
@@ -1607,7 +1610,8 @@ def show_ble_event(t, pl):
     if t in (T_MESH_CFG, T_MESH_MSG):
         e = parse_mesh_ev(pl, t == T_MESH_MSG)
         ops = MESH_CFG_OPS if t == T_MESH_CFG else MESH_MSG_OPS
-        name = next((k for k, (op, _) in ops.items() if op == e["op"]), "op %d" % e["op"])
+        name = next((k for k, (op, _) in ops.items() if op == e["op"]), None) or \
+            (MESH_MSG_EVENT_NAMES.get(e["op"]) if t == T_MESH_MSG else None) or "op %d" % e["op"]
         status = "ok" if e["status"] == 0 else ("timeout" if e["status"] == 0xFF else "status 0x%02x" % e["status"])
         head = "%s from 0x%04x: %s%s" % (name, e["src"], status, " (unsolicited)" if e["flags"] & 1 else "")
         if t == T_MESH_CFG and e["op"] == 1 and e["data"]:
@@ -1618,6 +1622,14 @@ def show_ble_event(t, pl):
             d = e["data"]
             print(head + (", on" if d[0] else ", off") +
                   (", target %s, remaining 0x%02x" % ("on" if d[1] else "off", d[2]) if len(d) >= 3 else ""))
+        elif t == T_MESH_CFG and e["op"] == 10 and e["status"] == 0:
+            d = e["data"]
+            subs = ["0x%04x" % struct.unpack_from("<H", d, i)[0] for i in range(0, len(d) - 1, 2)]
+            print(head + ", subscribed to " + (" ".join(subs) if subs else "nothing"))
+        elif t == T_MESH_MSG and e["op"] in (4, 6, 7, 8) and len(e["data"]) >= 3:
+            d = e["data"]
+            print(head + ", test 0x%02x, company 0x%04x, faults %s" %
+                  (d[0], struct.unpack_from("<H", d, 1)[0], " ".join("0x%02x" % f for f in d[3:]) or "none"))
         else:
             print(head + (" " + e["data"].hex() if e["data"] else ""))
         return e
@@ -2037,7 +2049,9 @@ def selftest():
     k = parse_mesh_keys(bytes.fromhex("11" * 16 + "22" * 16 + "050000000100"))
     check(k == dict(net_key=b"\x11" * 16, app_key=b"\x22" * 16, iv_index=5, own_addr=1), "mesh keys")
     check(all(len(f) - 1 == n for f, n in ((MESH_CFG_OPS["bind"][1], 4), (MESH_CFG_OPS["pub-set"][1], 8))) and
-          struct.calcsize(MESH_CFG_OPS["pub-set"][1]) == 13 and struct.calcsize(MESH_CFG_OPS["pub-get"][1]) == 6,
+          struct.calcsize(MESH_CFG_OPS["pub-set"][1]) == 13 and struct.calcsize(MESH_CFG_OPS["pub-get"][1]) == 6 and
+          struct.calcsize(MESH_CFG_OPS["sub-get"][1]) == 6 and struct.calcsize(MESH_MSG_OPS["fault-test"][1]) == 3 and
+          struct.calcsize(MESH_MSG_OPS["fault-clear"][1]) == 2,
           "mesh cfg layouts")
     comp = mesh_comp_str(bytes.fromhex("e502000001000a000300" + "0000" + "0201" + "00000210" + "e5020100"))
     check(comp[0].startswith("company 0x02e5") and "relay, proxy" in comp[0] and

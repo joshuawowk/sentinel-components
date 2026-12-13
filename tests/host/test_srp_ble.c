@@ -27,7 +27,10 @@ static void test_sizes(void)
     CHECK(SRP_MESH_UNPROV_LEN == 27 && SRP_MESH_PROV_LEN == 28 && SRP_MESH_PROV_EV_LEN == 20);
     CHECK(SRP_MESH_NODE_LEN == 24 && SRP_MESH_KEYS_LEN == 38);
     /* the hello capability bits of the BLE mode: the mesh bit is its own, next to the FPV bit */
-    CHECK(SRP_CAP_BLE == (1u << 3) && SRP_CAP_BLE_MESH == (1u << 7));
+    CHECK(SRP_CAP_BLE == (1u << 3) && SRP_CAP_BLE_MESH == (1u << 7) && SRP_CAP_MESH_MODELS == (1u << 13));
+    CHECK((SRP_CAP_MESH_MODELS & (SRP_CAP_802154 | SRP_CAP_OT_RCP | SRP_CAP_WIFI | SRP_CAP_BLE | SRP_CAP_ESPNOW |
+                                  SRP_CAP_PPP | SRP_CAP_FPV | SRP_CAP_BLE_MESH | SRP_CAP_CC1101 | SRP_CAP_NRF24 |
+                                  SRP_CAP_SX1262 | SRP_CAP_LR2021 | SRP_CAP_ZIGBEE)) == 0);
     CHECK((SRP_CAP_BLE_MESH & (SRP_CAP_802154 | SRP_CAP_OT_RCP | SRP_CAP_WIFI | SRP_CAP_BLE | SRP_CAP_ESPNOW |
                                SRP_CAP_PPP | SRP_CAP_FPV | SRP_CAP_CC1101 | SRP_CAP_NRF24 | SRP_CAP_SX1262 |
                                SRP_CAP_LR2021)) == 0);
@@ -324,9 +327,14 @@ static void test_mesh_req(void)
     CHECK(srp_mesh_cfg_params_len(1) == 0 && srp_mesh_cfg_params_len(2) == 4 && srp_mesh_cfg_params_len(3) == 8);
     CHECK(srp_mesh_cfg_params_len(4) == 13 && srp_mesh_cfg_params_len(5) == 8 && srp_mesh_cfg_params_len(6) == 8);
     CHECK(srp_mesh_cfg_params_len(7) == 0 && srp_mesh_cfg_params_len(8) == 1 && srp_mesh_cfg_params_len(9) == 6);
-    CHECK(srp_mesh_cfg_params_len(0) == -1 && srp_mesh_cfg_params_len(10) == -1);
+    CHECK(srp_mesh_cfg_params_len(10) == 6);                    /* MODEL_SUB_GET */
+    CHECK(srp_mesh_cfg_params_len(0) == -1 && srp_mesh_cfg_params_len(11) == -1);
     CHECK(srp_mesh_msg_params_len(1) == 0 && srp_mesh_msg_params_len(2) == 1 && srp_mesh_msg_params_len(3) == 1);
-    CHECK(srp_mesh_msg_params_len(4) == 2 && srp_mesh_msg_params_len(5) == 1 && srp_mesh_msg_params_len(6) == -1);
+    CHECK(srp_mesh_msg_params_len(4) == 2 && srp_mesh_msg_params_len(5) == 1);
+    CHECK(srp_mesh_msg_params_len(6) == 3 && srp_mesh_msg_params_len(7) == 2);   /* FAULT_TEST, FAULT_CLEAR */
+    CHECK(srp_mesh_msg_params_len(8) == -1 && srp_mesh_msg_params_len(0) == -1); /* HEALTH_CURRENT: an event only */
+    CHECK(SRP_MESH_CFG_MODEL_SUB_GET == 10 && SRP_MESH_MSG_HEALTH_FAULT_TEST == 6 &&
+          SRP_MESH_MSG_HEALTH_FAULT_CLEAR == 7 && SRP_MESH_MSG_HEALTH_CURRENT == 8);
 
     /* MODEL_APP_BIND to 0x0005: element 0x0005, app key 0, model 0x1000 (Generic OnOff Server), SIG */
     srp_mesh_req_t r = {.op = SRP_MESH_CFG_MODEL_APP_BIND, .dst = 5, .plen = 8,
@@ -356,6 +364,21 @@ static void test_mesh_req(void)
     CHECK(!srp_mesh_req_get(b, 5, &q, true));
     b[0] = 9;
     CHECK(!srp_mesh_req_get(b, 6, &q, true));                   /* unknown msg op */
+    /* MODEL_SUB_GET of node 0x0005's Generic OnOff Server (SIG) */
+    srp_mesh_req_t sg = {.op = SRP_MESH_CFG_MODEL_SUB_GET, .dst = 5, .plen = 6, .params = {0x05, 0x00, 0x00, 0x10, 0xFF, 0xFF}};
+    CHECK(srp_mesh_req_put(b, sizeof(b), &sg, false) == 9 && memcmp(b, x, unhex("0a0500" "05000010ffff", x)) == 0);
+    CHECK(srp_mesh_req_get(b, 9, &q, false) && q.op == 10 && q.plen == 6 && !srp_mesh_req_get(b, 8, &q, false));
+    /* FAULT_TEST (test 0, company 0x02E5) to 0x0005, and FAULT_CLEAR; HEALTH_CURRENT is never a request */
+    srp_mesh_req_t ft = {.op = SRP_MESH_MSG_HEALTH_FAULT_TEST, .dst = 5, .app_idx = 0, .plen = 3, .params = {0x00, 0xE5, 0x02}};
+    CHECK(srp_mesh_req_put(b, sizeof(b), &ft, true) == 8 && memcmp(b, x, unhex("0605000000" "00e502", x)) == 0);
+    CHECK(srp_mesh_req_get(b, 8, &q, true) && q.op == 6 && q.params[1] == 0xE5 && !srp_mesh_req_get(b, 7, &q, true));
+    srp_mesh_req_t fc = {.op = SRP_MESH_MSG_HEALTH_FAULT_CLEAR, .dst = 5, .app_idx = 0, .plen = 2, .params = {0xE5, 0x02}};
+    CHECK(srp_mesh_req_put(b, sizeof(b), &fc, true) == 7 && srp_mesh_req_get(b, 7, &q, true) && q.plen == 2);
+    srp_mesh_req_t cur = {.op = SRP_MESH_MSG_HEALTH_CURRENT, .dst = 5, .app_idx = 0, .plen = 0};
+    CHECK(srp_mesh_req_put(b, sizeof(b), &cur, true) == 0);
+    b[0] = SRP_MESH_MSG_HEALTH_CURRENT;
+    CHECK(!srp_mesh_req_get(b, 7, &q, true));
+
     srp_mesh_req_t g = {.op = SRP_MESH_MSG_ONOFF_GET, .dst = 7, .app_idx = 1, .plen = 0};
     CHECK(srp_mesh_req_put(b, sizeof(b), &g, true) == 5 && srp_mesh_req_get(b, 5, &q, true) && q.plen == 0);
     CHECK(srp_mesh_req_put(b, 4, &g, true) == 0);
