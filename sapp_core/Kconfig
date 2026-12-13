@@ -21,7 +21,8 @@ menu "Sentinel app information"
         help
             Embedded in the image (sentinel_app.h, the radio field). Sentinel Bootloader puts
             this image on the ESP32-C5 before it starts the app. Empty: "sentinel-radio" when
-            the app builds sapp_radio, otherwise none. "none": never switch the C5 for this
-            app. Any other value names the image, for example "janos".
+            the app builds sapp_radio, otherwise none; an app with SAPP_NET_C5 (the C5 as a
+            second Wi-Fi radio) gets none, so a C5 with another image is never re-flashed.
+            "none": never switch the C5 for this app. Any other value names the image, for example "janos".
 
 endmenu

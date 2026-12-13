@@ -19,12 +19,16 @@ else()
 endif()
 # The radio image: what CONFIG_SAPP_RADIO_IMAGE says ("none" for none); empty means
 # "sentinel-radio" when the app builds sapp_radio (the C5 radio service's client), else none.
+# An app that builds sapp_radio only for sapp_net's second Wi-Fi radio (CONFIG_SAPP_NET_C5) gets none:
+# it uses the C5 only when the C5 already runs the radio service, so the launcher must not re-flash
+# a C5 that holds another image (Zigbee, Thread, mesh). Such an app that also claims the C5 for its
+# own radio work names its image explicitly.
 idf_build_get_property(sapp_build_components BUILD_COMPONENTS)
 if("${CONFIG_SAPP_RADIO_IMAGE}" STREQUAL "none")
     set(sapp_radio_image "")
 elseif(NOT "${CONFIG_SAPP_RADIO_IMAGE}" STREQUAL "")
     set(sapp_radio_image "${CONFIG_SAPP_RADIO_IMAGE}")
-elseif("sapp_radio" IN_LIST sapp_build_components)
+elseif("sapp_radio" IN_LIST sapp_build_components AND NOT CONFIG_SAPP_NET_C5)
     set(sapp_radio_image "sentinel-radio")
 else()
     set(sapp_radio_image "")
