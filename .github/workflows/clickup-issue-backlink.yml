@@ -44,14 +44,14 @@ jobs:
           # The native Bug automation appends a separator, task key, and task URL.
           lines = (issue.get('body') or '').strip().splitlines()
           if len(lines) < 3 or not re.fullmatch(r'-{3,}', lines[-3].strip()):
-              raise SystemExit('Skipped: no ClickUp automation footer.')
+              print('Skipped: no ClickUp automation footer.'); raise SystemExit(0)
           key = lines[-2].strip().upper()
           if not re.fullmatch(r'CLKUP-[0-9]+', key):
-              raise SystemExit('Skipped: no valid ClickUp task key.')
+              print('Skipped: no valid ClickUp task key.'); raise SystemExit(0)
           task_url = urlsplit(lines[-1].strip())
           match = re.fullmatch(r'/t/(?:14335650/)?([a-zA-Z0-9-]+)/?', task_url.path)
           if task_url.scheme != 'https' or task_url.netloc != 'app.clickup.com' or not match:
-              raise SystemExit('Skipped: no valid ClickUp task URL.')
+              print('Skipped: no valid ClickUp task URL.'); raise SystemExit(0)
 
           token = os.environ.get('CLICKUP_API_TOKEN')
           if not token:
