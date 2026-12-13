@@ -112,6 +112,10 @@ lv_display_t *gfx_display(void);
  * window back. LVGL changes outside the window go out with the next picture (or after 80 ms
  * when none comes).
  *
+ * A full-screen header (gfx_fullscreen_bar(), gfx_theme.h) is the exception: while it shows, the
+ * window shows pictures below its rows, in the same place and size with their top rows left out,
+ * and gfx_video_show() goes on returning ESP_OK.
+ *
  * Any task may call these; gfx_video_show() takes gfx_lock while it writes the frame buffer.
  */
 typedef enum {

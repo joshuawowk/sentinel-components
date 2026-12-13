@@ -124,6 +124,10 @@ static lv_obj_t *focused(void) { return lv_group_get_focused(s_group); }
 
 enum { K_A = 0x04, K_X = 0x1b };
 
+/* gfx_video.c's side: the rows a full-screen header covers, for a video window under it. */
+static int32_t s_hdr = -1;
+void vid_header(int32_t rows) { s_hdr = rows; }
+
 /* ---- the view ---- */
 static int s_left, s_other, s_shows, s_hides;
 static void on_leave(lv_event_t *e) { (*(int *)lv_event_get_user_data(e))++; }
@@ -530,6 +534,122 @@ static void test_esc_back(void)
     CHECK(s_left == 1);
 }
 
+/* The ring is on the screen: the pixels just outside the button's edges (outline pad 2, width 3) are
+ * GFX_C_TEXT, on all four sides. */
+static bool ring_drawn(lv_obj_t *o)
+{
+    wait_ms(250);                                   /* the slide is over */
+    lv_refr_now(NULL);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    int32_t my = (a.y1 + a.y2) / 2, mx = (a.x1 + a.x2) / 2;
+    const int32_t px[4][2] = {{a.x1 - 4, my}, {a.x2 + 4, my}, {mx, a.y1 - 4}, {mx, a.y2 + 4}};
+    for (int i = 0; i < 4; i++) {
+        uint32_t c = ((const uint32_t *)s_fb)[px[i][1] * W + px[i][0]] & 0xFFFFFF;
+        if (c != GFX_C_TEXT) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A video window under the header keeps playing below its 72 rows and the 8 it may draw below them (its buttons' rings): the helper says so as it shows,
+ * and gives the rows back as it hides, also when the view goes while it shows. */
+static void test_video_rows(void)
+{
+    make_view();
+    s_hdr = -1;
+    tap_at(640, 400);
+    CHECK(s_hdr == GFX_TOP_H + 8);
+    wait_ms(200);
+    tap_at(640, 400);
+    CHECK(s_hdr == 0);
+    key(K_ESC);
+    CHECK(s_hdr == GFX_TOP_H + 8);
+    key(K_A);
+    CHECK(s_hdr == 0);
+    key(K_ESC);
+    wait_ms(3200);
+    CHECK(!gfx_fullscreen_shown(s_bar) && s_hdr == 0);
+    key(K_ESC);
+    CHECK(s_hdr == GFX_TOP_H + 8);
+    lv_obj_delete(s_view);
+    CHECK(s_hdr == 0);
+    s_view = s_bar = NULL;
+}
+
+/* The focus ring shows on Return to Sentinel whatever showed the header: after a tap too (kbd.c hides
+ * its own ring on a touch), and it moves with the focus. */
+static void test_ring(void)
+{
+    make_view();
+    lv_obj_t *other = gfx_button(s_actions, "Cameras", GFX_BTN_NORMAL, on_other, NULL);
+    tap_at(640, 400);
+    ring_show(false);           /* as kbd.c's touch hook does on the Tab5 (this test's pointer is not its indev) */
+    lv_obj_t *r = ret_btn();
+    CHECK(ring_drawn(r));                          /* fails without the helper's own ring */
+    CHECK(lv_obj_has_state(r, LV_STATE_FOCUSED));
+    CHECK(lv_obj_get_style_outline_opa(r, LV_PART_MAIN) == LV_OPA_COVER);
+    CHECK(lv_obj_get_style_outline_width(r, LV_PART_MAIN) == 3);
+    CHECK(lv_obj_get_style_outline_opa(other, LV_PART_MAIN) == LV_OPA_TRANSP ||
+          lv_obj_get_style_outline_width(other, LV_PART_MAIN) == 0);
+    key(K_LEFT);
+    CHECK(focused() == other);
+    CHECK(lv_obj_get_style_outline_opa(other, LV_PART_MAIN) == LV_OPA_COVER);
+    CHECK(ring_drawn(other) && !ring_drawn(r));
+    CHECK(!lv_obj_has_state(r, LV_STATE_FOCUSED));
+    wait_ms(200);                                   /* past the grace for the finger that showed it */
+    tap_at(640, 400);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    key(K_ESC);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    CHECK(focused() == r);
+    CHECK(lv_obj_get_style_outline_opa(r, LV_PART_MAIN) == LV_OPA_COVER);
+    key(K_A);
+}
+
+/* With no keyboard attached (bench B): kbd.c draws no ring of its own, and a tap still shows the
+ * helper's on Return to Sentinel. */
+static void test_ring_no_keyboard(void)
+{
+    make_view();
+    s_t_present = false;
+    tick(NULL);
+    tap_at(640, 400);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    CHECK(lv_obj_has_state(ret_btn(), LV_STATE_FOCUSED));
+    CHECK(ring_drawn(ret_btn()));
+    wait_ms(3200);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+}
+
+/* gfx_video.c's step-aside test (covered()): nothing visible on the top layer may reach the rows the
+ * window keeps while the header shows, or the window would step aside as before. */
+static void test_header_clear_of_window(void)
+{
+    make_view();
+    gfx_button(s_actions, "Cameras", GFX_BTN_NORMAL, on_other, NULL);
+    tap_at(640, 400);
+    wait_ms(250);
+    lv_obj_update_layout(lv_layer_top());
+    lv_obj_t *top = lv_layer_top();
+    CHECK(lv_obj_get_style_bg_opa(top, LV_PART_MAIN) == LV_OPA_TRANSP);
+    int seen = 0;
+    for (uint32_t i = 0; i < lv_obj_get_child_count(top); i++) {
+        lv_obj_t *c = lv_obj_get_child(top, (int32_t)i);
+        if (lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) {
+            continue;
+        }
+        lv_area_t a;
+        lv_obj_get_coords(c, &a);
+        int32_t ext = lv_obj_get_ext_draw_size(c);
+        CHECK(a.y2 + ext < s_hdr);
+        seen++;
+    }
+    CHECK(seen == 1);
+    key(K_A);
+}
+
 int main(void)
 {
     lv_init();
@@ -547,7 +667,7 @@ int main(void)
     void (*cases[])(void) = {test_hidden_at_start, test_esc_esc_leaves, test_esc_enter_leaves, test_tap_tap_leaves,
                              test_tap_picture_hides, test_other_key_hides, test_timeout, test_app_button, test_peek,
                              test_not_in_front, test_delete, test_leave_deletes_view, test_peek_finger_down,
-                             test_view_is_screen, test_touch_modes, test_esc_back,
+                             test_view_is_screen, test_touch_modes, test_esc_back, test_video_rows, test_ring, test_ring_no_keyboard, test_header_clear_of_window,
                              test_default_leave};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         lv_obj_clean(lv_screen_active());

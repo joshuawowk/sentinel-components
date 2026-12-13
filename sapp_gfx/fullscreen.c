@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include "gfx.h"
 #include "gfx_theme.h"
+#include "gfx_priv.h"
+#include "lvgl_private.h"       /* lv_obj_get_ext_draw_size(): the room the header draws in below itself */
 
 #define SLIDE_MS 180            /* the header's slide in from above */
 #define CHECK_MS 100            /* how often the timeout and the screen are checked while it shows */
@@ -34,6 +36,19 @@ typedef struct {
     lv_obj_t *focus;                /* what has the focus when it shows: Return to Sentinel unless set */
     bool shown;
 } fs_t;
+
+/* The focus ring on the header's buttons (kbd.c's). */
+#define RING_W 3
+#define RING_PAD 2
+
+/* The rows the header takes from a video window under it: its own, and below them what it may draw
+ * outside itself (gfx_focus_room() leaves room for the buttons' rings, which reach its bottom edge).
+ * gfx_video's step-aside test counts that room too. */
+static int32_t header_rows(fs_t *s)
+{
+    int32_t ext = lv_obj_get_ext_draw_size(s->bar);
+    return GFX_TOP_H + (ext > RING_PAD + RING_W ? ext : RING_PAD + RING_W);
+}
 
 static void hide(fs_t *s);
 
@@ -75,6 +90,7 @@ static void hide(fs_t *s)
     lv_anim_delete(s->bar, NULL);
     lv_obj_add_flag(s->bar, LV_OBJ_FLAG_HIDDEN);    /* at once: the next Esc is the view's again */
     lv_obj_set_y(s->bar, 0);
+    vid_header(0);                                  /* a video window under it fills its top again */
     raw_all(s, false);
     if (s->timer) {
         lv_timer_delete(s->timer);
@@ -141,6 +157,15 @@ static void raw_all(fs_t *s, bool on)
                 lv_obj_add_event_cb(b, button_clicked, LV_EVENT_CLICKED, s);  /* after the button's own */
             }
             gfx_kbd_set_raw(b, on ? raw_key : NULL, on ? s : NULL);
+            if (on) {
+                /* The focus ring, as kbd.c draws it, but shown whatever showed the header: kbd.c hides its
+                 * ring after a touch and draws none with no keyboard attached, and the header is where
+                 * the keyboard is from the first Esc on. */
+                lv_obj_set_style_outline_width(b, RING_W, LV_STATE_FOCUSED);
+                lv_obj_set_style_outline_pad(b, RING_PAD, LV_STATE_FOCUSED);
+                lv_obj_set_style_outline_color(b, lv_color_hex(GFX_C_TEXT), LV_STATE_FOCUSED);
+                lv_obj_set_style_outline_opa(b, LV_OPA_COVER, LV_STATE_FOCUSED);
+            }
         }
     }
 }
@@ -157,6 +182,7 @@ static void show(fs_t *s)
         return;
     }
     set_shown(s, true);                                 /* first: a paused view gives LVGL the panel here */
+    vid_header(header_rows(s));                            /* before it shows: a video window under it keeps playing */
     lv_obj_move_to_index(s->ret, -1);                   /* Return to Sentinel stays right-most */
     lv_obj_move_foreground(s->bar);                     /* in front of anything else on the top layer */
     lv_obj_remove_flag(s->bar, LV_OBJ_FLAG_HIDDEN);
@@ -217,6 +243,9 @@ static void bar_deleted(lv_event_t *e)
     fs_t *s = lv_event_get_user_data(e);
     if (s->timer) {
         lv_timer_delete(s->timer);
+    }
+    if (s->shown) {
+        vid_header(0);
     }
     lv_anim_delete(s->bar, NULL);
     if (s->view) {

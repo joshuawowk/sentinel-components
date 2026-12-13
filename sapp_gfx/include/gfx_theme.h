@@ -556,18 +556,22 @@ void gfx_initials(const char *name, char out[3]);
  * camera grid, Menu); Return to Sentinel stays right-most. gfx_topbar_status(bar) adds a status slot.
  * Returns the header, hidden. It is deleted with `view`. While it shows, only the header takes keys.
  *
- * With the gfx_video window (LVGL running): the header is on the top layer over the window, so the window
- * steps aside while it shows (gfx.h, "Video window"). Draw the picture the LVGL way meanwhile, as for a dialog.
+ * With the gfx_video window (LVGL running): the picture keeps playing under the header. While it shows, the window
+ * shows pictures only below its 80 rows (the 72 px header and the 8 it keeps below it for its buttons' focus
+ * rings), in the same place and size with their top rows left out; gfx_video_show() goes on returning ESP_OK. (A
+ * window with fewer than 16 rows below them steps aside instead, as for a dialog: gfx.h, "Video window".)
+ *
+ * The focused header button shows the focus ring whenever the header shows, from a tap too.
+ *
  * With LVGL paused (gfx_pause(true), the app draws the panel and reads touch and keys itself): call
  * gfx_fullscreen_peek() (with gfx_lock held) on a tap or Esc it reads, and set gfx_fullscreen_on_change(). Its
- * callback gets `shown` true before the header shows: stop drawing there, then gfx_pause(false) (LVGL repaints
- * the view's screen with the header over it). It gets false after the header hides: the drawing task then calls
+ * callback gets `shown` true before the header shows: stop drawing there, then gfx_pause(false) (LVGL repaints the
+ * view's screen with the header over it). It gets false after the header hides: the drawing task then calls
  * gfx_pause(true) and draws again. The callback runs on the task that showed or hid the header: yours for
  * gfx_fullscreen_peek() and gfx_fullscreen_hide(), the UI task for a tap, a key or the timeout, so on false set a
- * flag for the drawing task. A finger still down when the header shows is not a tap on the picture when it
- * lifts. LVGL shows the view's screen while the header shows: give it the last picture (an lv_image) or a dark
- * background.
- * Since v0.31.0. Not in theme.c: it is in fullscreen.c, with the keyboard and gfx_return_button().
+ * flag for the drawing task. A finger still down when the header shows is not a tap on the picture when it lifts.
+ * LVGL shows the view's screen while the header shows: give it the last picture (an lv_image) or a dark
+ * background. Since v0.31.0. Not in theme.c: it is in fullscreen.c, with the keyboard and gfx_return_button().
  */
 lv_obj_t *gfx_fullscreen_bar(lv_obj_t *view, const char *title, lv_obj_t **actions, lv_event_cb_t leave_cb,
                              void *user);

@@ -131,3 +131,30 @@ bool vid_fit(int32_t x, int32_t y, int32_t w, int32_t h, int32_t win_w, int32_t 
     }
     return false;
 }
+
+bool vid_crop_top(vid_fit_t *f, int32_t top, unsigned flags)
+{
+    if (f->out_y >= top) {
+        return true;
+    }
+    int step = (flags & VID_FIT_EVEN) ? 2 : 1;
+    int64_t k = f->k, bottom = (int64_t)f->out_y + f->out_h;     /* the row below the picture stays */
+    int64_t c = (((int64_t)top - f->out_y) * 16 + k - 1) / k;    /* input rows that cover the rows above top */
+    c = (c + step - 1) / step * step;
+    for (int64_t extra = 0; extra <= TRIM_MAX; extra += step) {
+        int64_t bh = f->in_h - c - extra;
+        if (bh < step || bh * k / 16 < 1) {
+            return false;
+        }
+        if (!vid_ppa_safe(f->in_w, (int32_t)bh, (int32_t)k)) {
+            continue;
+        }
+        int64_t oh = bh * k / 16;
+        f->in_y += (int32_t)(c + extra);
+        f->in_h = (int32_t)bh;
+        f->out_h = (int32_t)oh;
+        f->out_y = (int32_t)(bottom - oh);
+        return true;
+    }
+    return false;
+}

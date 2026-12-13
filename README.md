@@ -602,6 +602,9 @@ gfx_video_close();                               /* LVGL draws the place again *
   (a dialog, a menu, an on-screen keyboard), while another screen is loaded, and during
   `gfx_pause()`; `gfx_video_show()` returns `ESP_ERR_INVALID_STATE` then, and the app shows its
   picture the LVGL way (an `lv_image`) until a picture goes through again.
+- **Under a full-screen header it keeps playing** ([Full-screen views](#full-screen-views)): the
+  window shows pictures below the header's rows, in the same place and size with their top rows
+  left out (`vid_crop_top()`), and the `video` command shows `under_header=`.
 - Console: `video` (state, the last picture's geometry, frames, fps, accelerator and wait times;
   `video reset`), and `video demo [s] [fmt] [w h] [fill]` (a moving test picture full screen).
 - **Measured** (2026-12-04, both bench Tab5s, ESP-IDF 6.1 and 5.4.1; accelerator time per picture
@@ -640,9 +643,13 @@ gfx_video_open(0, 0, GFX_W, GFX_H);
   between the header's buttons and keep it up. A header button hides the header before its own action runs.
 - **The view** is made clickable and marked with `gfx_kbd_mark_escape()`. An app that reads keys on it
   (`gfx_kbd_set_raw()`) returns false for Esc, so that Esc reaches it. The header is deleted with the view.
-- **With the video window,** the header on the top layer makes the window step aside while it shows (see
-  [Video window](#video-window)): draw the picture the LVGL way meanwhile, as for a dialog. The window comes back
-  with the first picture after the header hides.
+- **With the video window,** the picture keeps playing under the header. While it shows, the window shows pictures
+  only below its 80 rows (the 72 px header and the 8 it keeps below it for its buttons' focus rings), in the same
+  place and size, with their top rows left out. `gfx_video_show()` goes on returning `ESP_OK`, so the app changes
+  nothing. A window with fewer than 16 rows below the header steps aside instead, as for a dialog ([Video
+  window](#video-window)).
+- **The focus ring** shows on Return to Sentinel (or the focused header button) whenever the header shows, from a
+  tap too: `kbd.c` hides its own ring after a touch, and the header is where the keyboard is.
 - **With LVGL paused** (`gfx_pause(true)`, the app draws the panel and reads touch and keys itself): on a tap or Esc,
   call `gfx_fullscreen_peek(bar)` with `gfx_lock()` held. `gfx_fullscreen_on_change(bar, cb, user)` calls
   `cb(true, user)` before the header shows: stop drawing, then `gfx_pause(false)`. It calls `cb(false, user)` after

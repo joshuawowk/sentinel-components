@@ -52,3 +52,12 @@ typedef struct {
  */
 bool vid_fit(int32_t x, int32_t y, int32_t w, int32_t h, int32_t win_w, int32_t win_h, unsigned flags,
              vid_fit_t *out);
+
+/*
+ * Leaves out the picture's top so that nothing of it lands above row `top` of the window (as when a
+ * header covers the window's top rows): drops whole input rows from the top of f's block, keeps its
+ * bottom edge where it was and its scale, so what is left of the picture does not move. Further rows
+ * go when the shorter block would hang the PPA (vid_ppa_safe). Unchanged when the picture starts at
+ * or below `top`. False when nothing would be left or no safe block is found.
+ */
+bool vid_crop_top(vid_fit_t *f, int32_t top, unsigned flags);

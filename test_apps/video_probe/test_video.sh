@@ -5,7 +5,8 @@
 # (LVGL draws its place, the probe's fallback colour shows) and the Tab5 Keyboard's Esc closes the
 # dialog and brings the pictures back; Esc again presses Back and closes the window; the frame
 # rates of full-screen pictures in the usual formats; the full-screen header (gfx_fullscreen_bar: a
-# tap or Esc shows it for 3 s, another key hides it, Esc Esc and a tap on Return to Sentinel leave);
+# tap or Esc shows it for 3 s with Return to Sentinel focused and ringed, the picture keeps playing
+# below it, another key hides it, Esc Esc and a tap on Return to Sentinel leave);
 # sapp_gfx's own video demo.
 #
 #   test_apps/video_probe/test_video.sh [build/sentinel-video-probe.bin]
@@ -43,6 +44,11 @@ color() { # name file x y rrggbb [tol]
 }
 key() { run kbd key "$1" >/dev/null; sleep 0.8; }
 fps_of() { echo "$1" | sed -n "s/.*fps=\([0-9]*\).*/\1/p" | head -1; }
+
+# The console answers before the display, LVGL and the keyboard are up (app_main starts them after
+# sapp_init): wait for the probe to say it is ready.
+for i in $(seq 1 30); do run vstat | grep -q "ready=1" && break; sleep 1; done
+run vstat | grep -q "ready=1" || { echo "FAIL probe not ready after 30 s"; exit 1; }
 
 # The Tab5 Keyboard is needed for the Esc steps; without it the dialog is closed and Back pressed
 # by console, and the Esc checks are skipped.
@@ -130,9 +136,21 @@ run tap 640 500 >/dev/null
 sleep 0.8
 S=$(run vstat)
 has "full screen: a tap shows the header" "bar=1" "$S"
-has "full screen: the window steps aside under the header" "state=open" "$(run video)"
+# The picture keeps playing under the header: same place and size, its top 80 rows (the header and
+# the room it keeps below it for its buttons focus rings) left out. One read, then the shot at once:
+# both must land inside the 3 s.
+V1=$(runall video)
 shot full2
+V2=$(run video)
+has "full screen: the window stays live under the header" "state=live" "$V1"
+has "full screen: the window starts below the header" "under_header=80" "$V1"
+F1=$(echo "$V1" | tail -1 | tr " " "\n" | sed -n "s/^frames=//p"); F2=$(field "$V2" frames)
+[ "${F2:-0}" -gt "${F1:-0}" ] 2>/dev/null && pass "full screen: pictures keep coming ($F1 -> $F2)" \
+    || fail "full screen: pictures keep coming" "$F1 -> $F2"
 color "full screen: header drawn (theme background)" "$OUT/full2.png" 700 36 0d1014 12
+color "full screen: the picture below the header (white bar)" "$OUT/full2.png" 80 400 ebebeb 30
+# Return to Sentinel is x 985..1255, y 16..71: its ring (pad 2, width 3) is at x 1258..1260
+color "full screen: focus ring on Return to Sentinel after a tap" "$OUT/full2.png" 1259 43 e8ecf1 24
 has "full screen: Return to Sentinel focused" "focus .*Return" "$(runall kbd)"
 sleep 3.5
 S=$(run vstat)
@@ -145,6 +163,12 @@ rkey 0x04
 S=$(run vstat)
 has "full screen: another key hides it and does not leave" "full=1 bar=0 leaves=0" "$S"
 rkey 0x29
+shot full3
+color "full screen: focus ring on Return to Sentinel after Esc" "$OUT/full3.png" 1259 43 e8ecf1 24
+has "full screen: the window live with the header up" "state=live" "$(run video)"
+rkey 0x04
+has "full screen: header away again" "bar=0 leaves=0" "$(run vstat)"
+rkey 0x29
 rkey 0x29
 S=$(run vstat)
 has "full screen: Esc, Esc leaves" "full=0 bar=0 leaves=1" "$S"
@@ -156,6 +180,26 @@ sleep 0.8
 S=$(run vstat)
 has "full screen: a tap on Return to Sentinel leaves" "full=0 bar=0 leaves=2" "$S"
 run vstop >/dev/null
+
+# A slow stream (1920x1080 RGB565, about 11 fps: more than 80 ms between pictures) under the header:
+# the window neither steps aside as it shows nor as it hides (the covered count stays).
+run vfull on >/dev/null
+run vplay 60 rgb565 1920 1080 >/dev/null
+sleep 2
+C0=$(field "$(run video)" covered)
+run tap 640 500 >/dev/null
+sleep 0.8
+V=$(run video)
+has "slow stream: live under the header" "state=live" "$V"
+sleep 3.5
+V=$(run video)
+has "slow stream: live after the header hides" "state=live" "$V"
+C1=$(field "$V" covered)
+[ "${C1:-x}" = "${C0:-y}" ] && pass "slow stream: the window never stepped aside (covered=$C1)" \
+    || fail "slow stream: the window never stepped aside" "covered $C0 -> $C1"
+run vstop >/dev/null
+run vfull off >/dev/null
+has "slow stream: the view closed without leaving" "full=0 bar=0 leaves=2" "$(run vstat)"
 
 # ---- the same view drawn with LVGL paused (recipe B: the app reads its taps and calls the peek itself)
 has "paused view opens" "ok: vfull paused" "$(run vfull paused)"
@@ -180,7 +224,7 @@ P3=$(field "$(run vstat)" pframes)
 run vpeek hold >/dev/null
 sleep 1.2
 S=$(run vstat)
-has "paused: the lift of the finger that showed it does not hide it" "bar=1 paused=0" "$S"
+has "paused: the lift of the finger that showed it does not hide it" "bar=1 leaves=2 paused=0" "$S"
 rkey 0x29
 S=$(run vstat)
 has "paused: Esc leaves" "full=0 bar=0 leaves=3 paused=0" "$S"

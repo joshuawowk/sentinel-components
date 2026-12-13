@@ -149,10 +149,60 @@ static void test_fit(void)
     CHECK(ok);
 }
 
+/* A header over the window's top rows: the picture loses its top, keeps its scale and bottom edge. */
+static void test_crop_top(void)
+{
+    static const struct { int32_t w, h, ww, wh; unsigned fl; } C[] = {
+        {1280, 720, 1280, 720, 0}, {1280, 720, 1280, 720, VID_FIT_EVEN}, {640, 360, 1280, 720, VID_FIT_EVEN},
+        {1920, 1080, 1280, 720, 0}, {1280, 720, 1280, 664, 0}, {800, 600, 1280, 720, 0},
+        {1280, 720, 1280, 720, VID_FIT_FILL}, {1920, 1080, 1280, 720, VID_FIT_EVEN | VID_FIT_FILL},
+        {320, 240, 1280, 720, VID_FIT_EVEN}, {1024, 768, 720, 1280, 0},
+    };
+    for (size_t i = 0; i < sizeof(C) / sizeof(C[0]); i++) {
+        int cropped = 0;
+        vid_fit_t f0;
+        CHECK(vid_fit(0, 0, C[i].w, C[i].h, C[i].ww, C[i].wh, C[i].fl, &f0));
+        for (int32_t top = 0; top <= 200; top += 8) {
+            vid_fit_t f, g;
+            CHECK(vid_fit(0, 0, C[i].w, C[i].h, C[i].ww, C[i].wh, C[i].fl, &f));
+            g = f;
+            if (!vid_crop_top(&g, top, C[i].fl)) {
+                CHECK(f.out_y < top);
+                continue;
+            }
+            CHECK(g.out_y >= top);
+            CHECK(g.k == f.k && g.in_x == f.in_x && g.in_w == f.in_w && g.out_x == f.out_x);
+            CHECK(g.out_y + g.out_h == f.out_y + f.out_h);
+            CHECK(g.in_y + g.in_h == f.in_y + f.in_h);
+            CHECK(g.out_h == (int32_t)((int64_t)g.in_h * g.k / 16));
+            CHECK(vid_ppa_safe(g.in_w, g.in_h, g.k));
+            if (f.out_y >= top) {
+                CHECK(!memcmp(&f, &g, sizeof(f)));
+            } else {
+                cropped++;
+                /* no more of the picture lost than the rows under the header and a trim */
+                CHECK(g.out_y - top <= 32 * g.k / 16 + 2);
+            }
+            if (C[i].fl & VID_FIT_EVEN) {
+                CHECK(!(g.in_y & 1) && !(g.in_h & 1));
+            }
+        }
+        CHECK(cropped > 10 || f0.out_y > 200);     /* a picture letterboxed below 200 is never cropped */
+    }
+    vid_fit_t f;
+    CHECK(vid_fit(0, 0, 1280, 720, 1280, 720, 0, &f));
+    CHECK(f.k == 16 && f.out_y == 0);
+    CHECK(vid_crop_top(&f, 72, 0));
+    CHECK(f.in_y >= 72 && f.out_y >= 72 && f.out_y + f.out_h == 720);
+    CHECK(vid_fit(0, 0, 1280, 720, 1280, 720, 0, &f));
+    CHECK(!vid_crop_top(&f, 720, 0));
+}
+
 int main(void)
 {
     test_minus();
     test_safe();
     test_fit();
+    test_crop_top();
     return DONE();
 }

@@ -24,5 +24,10 @@ void vid_ui_tick(void);
 /* gfx_pause(): whoever owns the panel now draws the window's place too. */
 void vid_pause(bool pause);
 
+/* gfx_video.c, called by fullscreen.c: a full-screen header covers the top `rows` of the screen (0: none).
+ * A video window under it shows pictures below those rows, in the same place and size, their top left
+ * out, instead of stepping aside. */
+void vid_header(int32_t rows);
+
 /* gfx_video.c: the "video" console command (gfx_register_cmds). */
 void gfx_video_register_cmd(void);

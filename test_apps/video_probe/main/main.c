@@ -501,6 +501,9 @@ static void cmd_vpeek(int argc, char **argv)
     console_ok("vpeek");
 }
 
+/* The console answers from sapp_init() on, before the display and LVGL are up: test scripts wait for this. */
+static volatile bool s_ready;
+
 static void cmd_vstat(int argc, char **argv)
 {
     (void)argc;
@@ -512,10 +515,10 @@ static void cmd_vstat(int argc, char **argv)
     bool full = s_full != NULL, bar = full && gfx_fullscreen_shown(s_full_bar);
     gfx_unlock();
     console_ok("vstat playing=%d shown=%u aside=%u failed=%u fps=%u.%u last=%s backs=%u dialog=%d showing=%d "
-               "full=%d bar=%d leaves=%u paused=%d pframes=%u",
+               "full=%d bar=%d leaves=%u paused=%d pframes=%u ready=%d",
                s_play.run, (unsigned)s_play.shown, (unsigned)s_play.aside, (unsigned)s_play.failed, fps10 / 10,
                fps10 % 10, esp_err_to_name(s_play.last_err), (unsigned)s_backs, dlg, gfx_video_showing(), full, bar,
-               (unsigned)s_leaves, gfx_paused(), (unsigned)s_pframes);
+               (unsigned)s_leaves, gfx_paused(), (unsigned)s_pframes, s_ready && gfx_ready());
 }
 
 void app_main(void)
@@ -550,5 +553,6 @@ void app_main(void)
     gfx_unlock();
     vTaskDelay(pdMS_TO_TICKS(120));
     board_backlight(50);
+    s_ready = gfx_ready();
     ESP_LOGI(TAG, "ready");
 }
