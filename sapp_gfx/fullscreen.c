@@ -29,6 +29,9 @@ typedef struct {
     void *user;
     uint32_t timeout_ms;
     uint32_t shown_ms, press_ms;    /* lv_tick_get() when it last showed, and of the last press on the view */
+    int32_t press_y;                /* where that press was (logical y) */
+    unsigned touch;                 /* GFX_FS_TOUCH_*: which touches on the picture show it */
+    lv_obj_t *focus;                /* what has the focus when it shows: Return to Sentinel unless set */
     bool shown;
 } fs_t;
 
@@ -158,7 +161,7 @@ static void show(fs_t *s)
     lv_obj_move_foreground(s->bar);                     /* in front of anything else on the top layer */
     lv_obj_remove_flag(s->bar, LV_OBJ_FLAG_HIDDEN);
     raw_all(s, true);
-    gfx_kbd_focus(s->ret);
+    gfx_kbd_focus(s->focus && lv_obj_get_parent(s->focus) == s->actions ? s->focus : s->ret);
     s->shown_ms = lv_tick_get();
     lv_anim_t a;
     lv_anim_init(&a);
@@ -176,8 +179,13 @@ static void show(fs_t *s)
 static void view_clicked(lv_event_t *e)
 {
     fs_t *s = lv_event_get_user_data(e);
+    lv_indev_t *i = lv_indev_active();
+    bool touch = i && lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER;    /* else Esc or Enter (kbd.c) */
     if (!s->shown) {
-        show(s);
+        if (!touch || (s->touch & GFX_FS_TOUCH_ANY) ||
+            ((s->touch & GFX_FS_TOUCH_TOP) && s->press_y < GFX_FS_TOP_STRIP)) {
+            show(s);
+        }
     } else if ((int32_t)(s->press_ms - s->shown_ms) >= PRESS_GRACE_MS) {
         hide(s);
     }
@@ -189,6 +197,12 @@ static void view_pressed(lv_event_t *e)
 {
     fs_t *s = lv_event_get_user_data(e);
     s->press_ms = lv_tick_get();
+    lv_point_t p = {0, 0};
+    lv_indev_t *i = lv_indev_active();
+    if (i) {
+        lv_indev_get_point(i, &p);
+    }
+    s->press_y = p.y;
 }
 
 static void view_deleted(lv_event_t *e)
@@ -239,6 +253,7 @@ lv_obj_t *gfx_fullscreen_bar(lv_obj_t *view, const char *title, lv_obj_t **actio
     }
     s->view = view;
     s->timeout_ms = GFX_FULLSCREEN_MS;
+    s->touch = GFX_FS_TOUCH_ANY;
     s->bar = gfx_topbar(lv_layer_top(), title, &s->actions);
     lv_obj_add_flag(s->bar, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s->bar, LV_OBJ_FLAG_CLICKABLE);     /* a tap on its empty part is not a tap on the picture */
@@ -293,5 +308,32 @@ void gfx_fullscreen_timeout(lv_obj_t *bar, uint32_t ms)
     fs_t *s = fs_of(bar);
     if (s) {
         s->timeout_ms = ms ? ms : GFX_FULLSCREEN_MS;
+    }
+}
+
+void gfx_fullscreen_touch(lv_obj_t *bar, unsigned touches)
+{
+    fs_t *s = fs_of(bar);
+    if (s) {
+        s->touch = touches;
+    }
+}
+
+bool gfx_fullscreen_touch_peeks(lv_obj_t *bar, int x, int y, int fingers)
+{
+    (void)x;
+    fs_t *s = fs_of(bar);
+    if (!s || fingers < 1) {
+        return false;
+    }
+    return (s->touch & GFX_FS_TOUCH_ANY) || ((s->touch & GFX_FS_TOUCH_TOP) && y < GFX_FS_TOP_STRIP) ||
+           ((s->touch & GFX_FS_TOUCH_TWO) && fingers >= 2);
+}
+
+void gfx_fullscreen_focus(lv_obj_t *bar, lv_obj_t *obj)
+{
+    fs_t *s = fs_of(bar);
+    if (s) {
+        s->focus = obj;
     }
 }

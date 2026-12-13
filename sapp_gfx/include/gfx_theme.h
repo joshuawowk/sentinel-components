@@ -582,6 +582,30 @@ typedef void (*gfx_fullscreen_cb_t)(bool shown, void *user);
 void gfx_fullscreen_on_change(lv_obj_t *bar, gfx_fullscreen_cb_t cb, void *user);
 /* Another time with no input before it hides, in ms (0: GFX_FULLSCREEN_MS). Keep it near 3 s. */
 void gfx_fullscreen_timeout(lv_obj_t *bar, uint32_t ms);
+/*
+ * Which touches on the picture show the header, for a view whose taps are input (a PC's mouse, a DOS game, a
+ * keypad). Any of (Josh, 2026-12-13, items fullscreen-touch-input and fullscreen-second-esc, defaults):
+ *   GFX_FS_TOUCH_ANY  a tap anywhere on the picture (the default);
+ *   GFX_FS_TOUCH_TOP  a tap in the top GFX_FS_TOP_STRIP (24) px, the strip the header slides out of;
+ *   GFX_FS_TOUCH_TWO  a tap with two fingers. LVGL sees one finger, so only a view that reads touch itself (LVGL
+ *                     paused) can see it: it asks gfx_fullscreen_touch_peeks() and calls gfx_fullscreen_peek().
+ * 0: no touch shows it (Esc still does). The helper applies ANY and TOP to taps LVGL sees on the view; a tap on the
+ * picture while the header shows always hides it. Set it right after gfx_fullscreen_bar().
+ */
+enum { GFX_FS_TOUCH_ANY = 1 << 0, GFX_FS_TOUCH_TOP = 1 << 1, GFX_FS_TOUCH_TWO = 1 << 2 };
+#define GFX_FS_TOP_STRIP 24
+void gfx_fullscreen_touch(lv_obj_t *bar, unsigned touches);
+/* For a view that reads touch itself: true when a tap at (x, y) (logical) with `fingers` fingers should show the
+ * header, by gfx_fullscreen_touch(). Call gfx_fullscreen_peek() then. */
+bool gfx_fullscreen_touch_peeks(lv_obj_t *bar, int x, int y, int fingers);
+/*
+ * The header button that has the focus when it shows, instead of Return to Sentinel: one in `actions`. For a view
+ * reached from another screen whose second Esc goes back there: add Back to the actions, mark it with
+ * gfx_kbd_mark_escape() (which wins over Return to Sentinel's mark) and focus it here. Esc, Esc then goes Back, and
+ * Return to Sentinel stays right-most, one Right or Tab away. NULL: Return to Sentinel (the default, Josh's rule:
+ * Esc, Esc leaves the app).
+ */
+void gfx_fullscreen_focus(lv_obj_t *bar, lv_obj_t *obj);
 
 #ifdef __cplusplus
 }

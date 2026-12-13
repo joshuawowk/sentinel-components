@@ -473,6 +473,63 @@ static void test_view_is_screen(void)
     wait_ms(4000);
 }
 
+/* Taps that are input (a PC's mouse): with GFX_FS_TOUCH_TOP only a tap in the top 24 px shows the header, and Esc
+ * still does; with 0 no tap does. gfx_fullscreen_touch_peeks() answers a view that reads touch itself. */
+static void test_touch_modes(void)
+{
+    make_view();
+    gfx_fullscreen_touch(s_bar, GFX_FS_TOUCH_TOP);
+    tap_at(640, 400);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    tap_at(640, 10);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    wait_ms(200);
+    tap_at(640, 400);                               /* a tap on the picture still hides it */
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    key(K_ESC);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    key(K_A);
+    gfx_fullscreen_touch(s_bar, 0);
+    tap_at(640, 10);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    key(K_ESC);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    key(K_A);
+
+    CHECK(!gfx_fullscreen_touch_peeks(s_bar, 640, 400, 1));
+    gfx_fullscreen_touch(s_bar, GFX_FS_TOUCH_TOP | GFX_FS_TOUCH_TWO);
+    CHECK(!gfx_fullscreen_touch_peeks(s_bar, 640, 400, 1));
+    CHECK(gfx_fullscreen_touch_peeks(s_bar, 640, 20, 1));
+    CHECK(!gfx_fullscreen_touch_peeks(s_bar, 640, 24, 1));
+    CHECK(gfx_fullscreen_touch_peeks(s_bar, 640, 400, 2));
+    gfx_fullscreen_touch(s_bar, GFX_FS_TOUCH_ANY);
+    CHECK(gfx_fullscreen_touch_peeks(s_bar, 640, 400, 1));
+    CHECK(!gfx_fullscreen_touch_peeks(s_bar, 640, 400, 0));
+    CHECK(!gfx_fullscreen_touch_peeks(NULL, 640, 400, 1));
+}
+
+/* A sub-view whose second Esc goes back: Back in the header, marked for Esc and focused with
+ * gfx_fullscreen_focus(). Esc, Esc presses Back; Return to Sentinel stays right-most, one Right away. */
+static void test_esc_back(void)
+{
+    make_view();
+    lv_obj_t *back = gfx_button(s_actions, LV_SYMBOL_LEFT "  Cameras", GFX_BTN_NORMAL, on_other, NULL);
+    gfx_kbd_mark_escape(back);
+    gfx_fullscreen_focus(s_bar, back);
+    key(K_ESC);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    CHECK(focused() == back);
+    CHECK(lv_obj_get_index(ret_btn()) == 1);
+    key(K_ESC);
+    CHECK(s_other == 1 && s_left == 0);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    key(K_ESC);
+    key(K_RIGHT);
+    CHECK(focused() == ret_btn());
+    key(K_ENTER);
+    CHECK(s_left == 1);
+}
+
 int main(void)
 {
     lv_init();
@@ -490,7 +547,7 @@ int main(void)
     void (*cases[])(void) = {test_hidden_at_start, test_esc_esc_leaves, test_esc_enter_leaves, test_tap_tap_leaves,
                              test_tap_picture_hides, test_other_key_hides, test_timeout, test_app_button, test_peek,
                              test_not_in_front, test_delete, test_leave_deletes_view, test_peek_finger_down,
-                             test_view_is_screen,
+                             test_view_is_screen, test_touch_modes, test_esc_back,
                              test_default_leave};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         lv_obj_clean(lv_screen_active());

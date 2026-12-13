@@ -646,6 +646,15 @@ gfx_video_open(0, 0, GFX_W, GFX_H);
   the task that showed or hid the header: yours for peek and hide, the UI task for a tap, a key or the timeout. A
   finger still down when the header shows doesn't count as a tap on the picture when it lifts. LVGL shows the
   view's screen while the header is up, so give it the last picture or a dark background.
+- **Per view, two switches** (the defaults follow Josh's rule; the two questions are open on the dashboard,
+  items `fullscreen-second-esc` and `fullscreen-touch-input`):
+  - `gfx_fullscreen_touch(bar, GFX_FS_TOUCH_ANY | GFX_FS_TOUCH_TOP | GFX_FS_TOUCH_TWO)` sets which touches show
+    the header where taps are input: any tap (the default), a tap in the top 24 px, or a two-finger tap (seen only
+    by a view that reads touch itself: ask `gfx_fullscreen_touch_peeks(bar, x, y, fingers)`, then peek). Esc always
+    shows it.
+  - `gfx_fullscreen_focus(bar, back)` focuses the view's own Back (marked with `gfx_kbd_mark_escape()`) instead of
+    Return to Sentinel, so Esc, Esc goes back to the previous screen. The default is Return to Sentinel: Esc, Esc
+    leaves the app.
 - `gfx_fullscreen_shown()`, `gfx_fullscreen_hide()`. Host tests: `tests/host/test_fullscreen.c` (Esc, Enter, taps,
   other keys, the timeout, an app button, peek with a finger down, a view not in front, the screen as the view,
   deleting the view, the default way out). Device test: `test_apps/video_probe`'s `vfull on|paused|off` and `vpeek`
