@@ -1,0 +1,447 @@
+/*
+ * sapp_gfx's way out of a full-screen view (fullscreen.c, gfx_fullscreen_bar) on LVGL 9.4.0 built for the PC,
+ * with the real kbd.c (included, as in test_kbd_sync.c), theme.c and return_btn.c. Taps go through a pointer
+ * input device and keys through a fake board_kbd_get() queue read by kbd.c's own read_cb; time moves with
+ * lv_tick_inc().
+ *
+ * Each case builds a screen with one full-screen view and checks: Esc or a tap shows the header with the focus
+ * on Return to Sentinel; a second Esc, Enter or a tap on it leaves; any other key, a tap on the picture or 3 s
+ * with no input hide it; Tab reaches the app's own header button; the change callback; a peek while the view
+ * is not in front; deleting the view.
+ */
+#include <stdarg.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "t.h"
+#include "sapp.h"
+#include "../../sapp_gfx/kbd.c"
+
+/* ---- what kbd.c calls outside LVGL, theme.c and itself (as test_kbd_sync.c) ---- */
+int64_t esp_timer_get_time(void) { return 0; }
+static bool s_t_present;
+bool board_kbd_present(void) { return s_t_present; }
+esp_err_t board_kbd_start(void) { return ESP_OK; }
+static board_kbd_event_t s_q[32];
+static unsigned s_qh, s_qt;
+bool board_kbd_get(board_kbd_event_t *ev)
+{
+    if (s_qh == s_qt) {
+        return false;
+    }
+    *ev = s_q[s_qh++ % 32];
+    return true;
+}
+void board_kbd_inject(const board_kbd_event_t *ev) { (void)ev; }
+int board_kbd_scan(uint8_t *found, int max) { (void)found; (void)max; return 0; }
+int board_kbd_regs(uint8_t sys[4], uint8_t mode[2], uint8_t hid[2]) { (void)sys; (void)mode; (void)hid; return -1; }
+uint8_t board_kbd_version(void) { return 0; }
+uint8_t board_kbd_mode_found(void) { return 0; }
+uint32_t board_kbd_connects(void) { return 0; }
+uint32_t board_kbd_events(void) { return 0; }
+int board_kbd_history(board_kbd_event_t *out, uint32_t *age_ms, int max) { (void)out; (void)age_ms; (void)max; return 0; }
+void console_register(const char *name, const char *help, console_fn_t fn) { (void)name; (void)help; (void)fn; }
+void console_ok(const char *fmt, ...) { (void)fmt; }
+void console_err(const char *fmt, ...) { (void)fmt; }
+void console_line(const char *fmt, ...) { (void)fmt; }
+void gfx_lock(void) {}
+void gfx_unlock(void) {}
+void gfx_set_rotation(int quarter_turns) { (void)quarter_turns; }
+int gfx_rotation(void) { return 0; }
+/* return_btn.c's default action: ends the process with 42 in a child made for it, 3 anywhere else. */
+static bool s_child;
+void sapp_return_to_launcher(void) { _exit(s_child ? 42 : 3); }
+
+#define W 1280
+#define H 720
+static uint8_t s_fb[W * H * 4] __attribute__((aligned(64)));
+
+static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
+{
+    (void)a;
+    (void)px;
+    lv_display_flush_ready(d);
+}
+
+/* ---- input ---- */
+static struct {
+    int32_t x, y;
+    bool down;
+} s_ptr;
+static lv_indev_t *s_ptr_indev;
+
+static void ptr_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point.x = s_ptr.x;
+    data->point.y = s_ptr.y;
+    data->state = s_ptr.down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+static void tap_at(int32_t x, int32_t y)
+{
+    s_ptr.x = x;
+    s_ptr.y = y;
+    s_ptr.down = true;
+    lv_indev_read(s_ptr_indev);
+    s_ptr.down = false;
+    lv_indev_read(s_ptr_indev);
+}
+
+static void tap(lv_obj_t *o)
+{
+    lv_obj_update_layout(o);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    tap_at((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);
+}
+
+static void key(uint8_t code)
+{
+    s_q[s_qt++ % 32] = (board_kbd_event_t){.modifier = 0, .keycode = code};
+    s_q[s_qt++ % 32] = (board_kbd_event_t){.modifier = 0, .keycode = 0};
+    for (int i = 0; i < 4; i++) {
+        lv_indev_read(s_indev);
+    }
+    lv_timer_handler();
+}
+
+/* Time passes with no input: the slide finishes, the helper's check runs. */
+static void wait_ms(uint32_t ms)
+{
+    for (uint32_t t = 0; t < ms; t += 50) {
+        lv_tick_inc(50);
+        lv_timer_handler();
+    }
+}
+
+static void attach(void)
+{
+    s_t_present = true;
+    tick(NULL);
+}
+
+static lv_obj_t *focused(void) { return lv_group_get_focused(s_group); }
+
+enum { K_A = 0x04, K_X = 0x1b };
+
+/* ---- the view ---- */
+static int s_left, s_other, s_shows, s_hides;
+static void on_leave(lv_event_t *e) { (*(int *)lv_event_get_user_data(e))++; }
+static void on_other(lv_event_t *e) { (void)e; s_other++; }
+static void on_change(bool shown, void *user)
+{
+    CHECK(user == &s_shows);
+    if (shown) {
+        s_shows++;
+    } else {
+        s_hides++;
+    }
+}
+
+static lv_obj_t *s_view, *s_bar, *s_actions;
+
+/* A screen whose whole area is the picture, with the header helper; the keyboard attached. */
+static void make_view(void)
+{
+    s_left = s_other = s_shows = s_hides = 0;
+    s_view = lv_obj_create(lv_screen_active());
+    lv_obj_remove_style_all(s_view);
+    lv_obj_set_size(s_view, W, H);
+    s_bar = gfx_fullscreen_bar(s_view, "Camera 1", &s_actions, on_leave, &s_left);
+    gfx_fullscreen_on_change(s_bar, on_change, &s_shows);
+    attach();
+    wait_ms(100);
+}
+
+static lv_obj_t *ret_btn(void) { return lv_obj_get_child(s_actions, -1); }
+
+static bool bar_visible(void) { return !lv_obj_has_flag(s_bar, LV_OBJ_FLAG_HIDDEN); }
+
+static void test_hidden_at_start(void)
+{
+    make_view();
+    CHECK(s_bar && lv_obj_get_parent(s_bar) == lv_layer_top());
+    CHECK(!bar_visible());
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    CHECK(front_scope() == lv_screen_active());
+    lv_obj_t *ret = ret_btn();
+    lv_obj_t *label = lv_obj_get_child(ret, 0);
+    CHECK(strstr(lv_label_get_text(label), "Return to Sentinel") != NULL);
+}
+
+/* Esc shows it, focused on Return to Sentinel; a second Esc leaves. */
+static void test_esc_esc_leaves(void)
+{
+    make_view();
+    key(K_ESC);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    CHECK(bar_visible());
+    CHECK(s_shows == 1 && s_left == 0);
+    sync_group();
+    CHECK(front_scope() == s_bar);
+    CHECK(focused() == ret_btn());
+    wait_ms(300);                                   /* slid all the way in */
+    CHECK(lv_obj_get_y(s_bar) == 0);
+    key(K_ESC);
+    CHECK(s_left == 1);
+    CHECK(!gfx_fullscreen_shown(s_bar));            /* the header goes before what the button opens */
+    CHECK(s_hides == 1);
+}
+
+/* Esc, then Enter on the focused Return to Sentinel, leaves too. */
+static void test_esc_enter_leaves(void)
+{
+    make_view();
+    key(K_ESC);
+    key(K_ENTER);
+    CHECK(s_left == 1);
+}
+
+/* A tap shows it; a tap on Return to Sentinel leaves. */
+static void test_tap_tap_leaves(void)
+{
+    make_view();
+    tap_at(640, 400);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    wait_ms(200);
+    tap(ret_btn());
+    CHECK(s_left == 1);
+}
+
+/* A tap on the picture while it shows hides it; a tap on the header's empty part does not. */
+static void test_tap_picture_hides(void)
+{
+    make_view();
+    tap_at(640, 400);
+    wait_ms(200);
+    tap_at(300, 36);                                /* the title */
+    CHECK(gfx_fullscreen_shown(s_bar));
+    tap_at(640, 400);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    CHECK(s_left == 0 && s_hides == 1);
+    tap_at(640, 400);                               /* and back */
+    CHECK(gfx_fullscreen_shown(s_bar));
+}
+
+/* Any other key hides it and is used up; the next Esc shows it again (it does not leave). */
+static void test_other_key_hides(void)
+{
+    make_view();
+    key(K_ESC);
+    key(K_A);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    CHECK(!bar_visible());
+    CHECK(s_left == 0);
+    sync_group();
+    CHECK(front_scope() == lv_screen_active());
+    key(K_X);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    key(K_ESC);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    CHECK(s_left == 0);
+    CHECK(s_shows == 2 && s_hides == 1);
+}
+
+/* 3 s with no input hide it; a key in between (Tab) starts the 3 s again. */
+static void test_timeout(void)
+{
+    make_view();
+    key(K_ESC);
+    wait_ms(2000);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    wait_ms(1100);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    CHECK(s_hides == 1 && s_left == 0);
+
+    key(K_ESC);
+    wait_ms(2000);
+    key(K_TAB);                                     /* navigation: keeps it */
+    CHECK(gfx_fullscreen_shown(s_bar));
+    wait_ms(2500);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    wait_ms(600);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+
+    gfx_fullscreen_timeout(s_bar, 5000);
+    key(K_ESC);
+    wait_ms(4000);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    wait_ms(1100);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+}
+
+/* The app's own header button, added after the helper made Return to Sentinel: Return stays right-most and
+ * focused; Tab reaches the app's button, Enter presses it and the header hides. */
+static void test_app_button(void)
+{
+    make_view();
+    lv_obj_t *grid = gfx_button(s_actions, LV_SYMBOL_LEFT "  Cameras", GFX_BTN_NORMAL, on_other, NULL);
+    key(K_ESC);
+    CHECK(lv_obj_get_index(grid) == 0);
+    lv_obj_t *ret = ret_btn();
+    CHECK(ret != grid);
+    CHECK(focused() == ret);
+    lv_obj_update_layout(s_bar);
+    lv_area_t a, b;
+    lv_obj_get_coords(grid, &a);
+    lv_obj_get_coords(ret, &b);
+    CHECK(b.x2 == W - GFX_PAD - 1);                 /* right edge at 1256 (x2 is inclusive) */
+    CHECK(a.x2 < b.x1);
+    key(K_TAB);
+    CHECK(focused() == grid);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    key(K_ENTER);
+    CHECK(s_other == 1 && s_left == 0);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    key(K_ESC);                                     /* shows again with the focus back on Return */
+    CHECK(focused() == ret);
+}
+
+/* A view that reads taps and keys itself (LVGL paused) shows it with gfx_fullscreen_peek(); a peek while it
+ * shows only restarts the 3 s. */
+static void test_peek(void)
+{
+    make_view();
+    wait_ms(5000);                                  /* a long time with no input, as while LVGL is paused */
+    gfx_fullscreen_peek(s_bar);
+    CHECK(gfx_fullscreen_shown(s_bar) && s_shows == 1);
+    wait_ms(200);
+    CHECK(gfx_fullscreen_shown(s_bar));             /* the 3 s start at the peek */
+    wait_ms(2500);
+    gfx_fullscreen_peek(s_bar);
+    wait_ms(2500);
+    CHECK(gfx_fullscreen_shown(s_bar) && s_shows == 1);
+    gfx_fullscreen_hide(s_bar);
+    CHECK(!gfx_fullscreen_shown(s_bar) && s_hides == 1);
+    gfx_fullscreen_hide(s_bar);
+    CHECK(s_hides == 1);
+}
+
+/* Not in front (another screen loaded, or the view hidden): a peek does nothing, and a header that shows
+ * goes when its screen does. */
+static void test_not_in_front(void)
+{
+    make_view();
+    lv_obj_t *home = lv_screen_active();
+    lv_obj_t *other = lv_obj_create(NULL);
+    lv_screen_load(other);
+    gfx_fullscreen_peek(s_bar);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    lv_screen_load(home);
+    gfx_fullscreen_peek(s_bar);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    lv_screen_load(other);
+    wait_ms(200);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    lv_screen_load(home);
+    lv_obj_delete(other);
+    lv_obj_add_flag(s_view, LV_OBJ_FLAG_HIDDEN);
+    gfx_fullscreen_peek(s_bar);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+}
+
+/* Deleting the view deletes the header, also while it shows (its timer goes with it). */
+static void test_delete(void)
+{
+    make_view();
+    uint32_t n = lv_obj_get_child_count(lv_layer_top());
+    key(K_ESC);
+    lv_obj_delete(s_view);
+    CHECK(lv_obj_get_child_count(lv_layer_top()) == n - 1);
+    wait_ms(4000);                                  /* no timer left to fire on freed memory */
+    CHECK(gfx_fullscreen_shown(NULL) == false);
+    s_view = s_bar = NULL;
+}
+
+/* With no leave callback, Esc Esc goes to sapp_return_to_launcher() (in a child process). */
+static void test_default_leave(void)
+{
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        s_child = true;
+        alarm(10);
+        lv_obj_t *v = lv_obj_create(lv_screen_active());
+        lv_obj_set_size(v, W, H);
+        gfx_fullscreen_bar(v, "Game", NULL, NULL, NULL);
+        attach();
+        key(K_ESC);
+        key(K_ESC);
+        _exit(0);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 42);
+}
+
+/* Return to Sentinel that goes back to the app's previous screen: its callback deletes the view (and with it
+ * the header and the button being pressed), by Esc and by a tap. */
+static void on_leave_delete(lv_event_t *e)
+{
+    (void)e;
+    s_left++;
+    lv_obj_delete(s_view);
+    s_view = s_bar = NULL;
+}
+
+static void test_leave_deletes_view(void)
+{
+    for (int by_tap = 0; by_tap < 2; by_tap++) {
+        s_left = 0;
+        uint32_t n = lv_obj_get_child_count(lv_layer_top());
+        s_view = lv_obj_create(lv_screen_active());
+        lv_obj_set_size(s_view, W, H);
+        s_bar = gfx_fullscreen_bar(s_view, "Camera 2", &s_actions, on_leave_delete, NULL);
+        attach();
+        key(K_ESC);
+        lv_obj_t *ret = ret_btn();
+        if (by_tap) {
+            wait_ms(300);
+            tap(ret);
+        } else {
+            key(K_ESC);
+        }
+        CHECK(s_left == 1);
+        CHECK(s_view == NULL);
+        CHECK(lv_obj_get_child_count(lv_layer_top()) == n);
+        wait_ms(4000);
+        sync_group();
+        CHECK(front_scope() == lv_screen_active());
+        key(K_ESC);                                 /* nothing left to press: no crash */
+    }
+}
+
+int main(void)
+{
+    lv_init();
+    lv_display_t *disp = lv_display_create(W, H);
+    lv_display_set_color_format(disp, LV_COLOR_FORMAT_XRGB8888);
+    lv_display_set_buffers(disp, s_fb, NULL, sizeof(s_fb), LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(disp, flush_cb);
+    gfx_theme_apply(disp);
+    s_ptr_indev = lv_indev_create();
+    lv_indev_set_type(s_ptr_indev, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(s_ptr_indev, ptr_read);
+    lv_indev_set_display(s_ptr_indev, disp);
+    gfx_kbd_init(disp);
+
+    void (*cases[])(void) = {test_hidden_at_start, test_esc_esc_leaves, test_esc_enter_leaves, test_tap_tap_leaves,
+                             test_tap_picture_hides, test_other_key_hides, test_timeout, test_app_button, test_peek,
+                             test_not_in_front, test_delete, test_leave_deletes_view,
+                             test_default_leave};
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        lv_obj_clean(lv_screen_active());
+        lv_obj_clean(lv_layer_top());
+        lv_group_remove_all_objs(s_group);
+        s_scope = NULL;
+        s_ncands = 0;
+        s_dirty = true;
+        s_page_focus = s_app_focus = NULL;
+        s_focus_lost = false;
+        s_t_present = s_connected = false;
+        s_qh = s_qt = 0;
+        ring_show(true);
+        cases[i]();
+    }
+    return DONE();
+}

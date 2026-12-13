@@ -4,7 +4,9 @@
 # LVGL's changes outside the window still reach the screen; a dialog makes the window step aside
 # (LVGL draws its place, the probe's fallback colour shows) and the Tab5 Keyboard's Esc closes the
 # dialog and brings the pictures back; Esc again presses Back and closes the window; the frame
-# rates of full-screen pictures in the usual formats; sapp_gfx's own video demo.
+# rates of full-screen pictures in the usual formats; the full-screen header (gfx_fullscreen_bar: a
+# tap or Esc shows it for 3 s, another key hides it, Esc Esc and a tap on Return to Sentinel leave);
+# sapp_gfx's own video demo.
 #
 #   test_apps/video_probe/test_video.sh [build/sentinel-video-probe.bin]
 #
@@ -111,6 +113,49 @@ has "Back closed the window" "state=closed" "$V"
 sleep 1
 shot closed
 color "picture area drawn by LVGL after close" "$OUT/closed.png" 100 600 102040 12
+
+# ---- a full-screen view (gfx_fullscreen_bar): the header shows on a tap or Esc, for about 3 s.
+# Keys here are remote keys from the console (kbd key), which need no Tab5 Keyboard.
+rkey() { run kbd key "$1" >/dev/null; sleep 0.8; }
+has "full-screen view opens" "ok: vfull on" "$(run vfull on)"
+run vplay 120 yuv420 640 360 >/dev/null
+sleep 2
+S=$(run vstat)
+has "full screen: header away at start" "full=1 bar=0" "$S"
+has "full screen: window live" "state=live" "$(run video)"
+shot full1
+# 640x360 at 2x fills the window: the white bar (source columns 0..79) spans screen x 0..159, from the top
+color "full screen: picture at the top, no header" "$OUT/full1.png" 80 30 ebebeb 30
+run tap 640 500 >/dev/null
+sleep 0.8
+S=$(run vstat)
+has "full screen: a tap shows the header" "bar=1" "$S"
+has "full screen: the window steps aside under the header" "state=open" "$(run video)"
+shot full2
+color "full screen: header drawn (theme background)" "$OUT/full2.png" 700 36 0d1014 12
+has "full screen: Return to Sentinel focused" "focus .*Return" "$(runall kbd)"
+sleep 3.5
+S=$(run vstat)
+has "full screen: header hides after 3 s" "bar=0" "$S"
+sleep 1
+has "full screen: window live again" "state=live" "$(run video)"
+rkey 0x29
+has "full screen: Esc shows the header" "bar=1" "$(run vstat)"
+rkey 0x04
+S=$(run vstat)
+has "full screen: another key hides it and does not leave" "full=1 bar=0 leaves=0" "$S"
+rkey 0x29
+rkey 0x29
+S=$(run vstat)
+has "full screen: Esc, Esc leaves" "full=0 bar=0 leaves=1" "$S"
+run vfull on >/dev/null
+run tap 640 500 >/dev/null
+sleep 0.8
+run tap 1120 44 >/dev/null
+sleep 0.8
+S=$(run vstat)
+has "full screen: a tap on Return to Sentinel leaves" "full=0 bar=0 leaves=2" "$S"
+run vstop >/dev/null
 
 # ---- frame rates, full screen
 for spec in "yuv420 640 360" "yuv420 1280 720" "rgb565 1280 720" "rgb565 1920 1080" "rgb888 640 360"; do

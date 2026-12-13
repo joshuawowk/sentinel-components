@@ -528,6 +528,58 @@ void gfx_row_value_color(lv_obj_t *row, uint32_t color);
  * "files" F); "?" when the name has no letter or digit. `out` gets a terminated string. */
 void gfx_initials(const char *name, char out[3]);
 
+/*
+ * ---- helpers added in v0.31.0: the way out of a full-screen view ----
+ *
+ * Rule: Josh, 2026-12-13 ("a tap shows the header for a few seconds"); ui.md "Full-screen views".
+ */
+
+#define GFX_FULLSCREEN_MS 3000      /* how long the header shows with no input */
+
+/*
+ * For a view whose picture fills the screen with no header: a game, a video, a mirror, one camera. The picture
+ * stays clear. A tap on it, or the first Esc, slides the standard header (gfx_topbar(), on lv_layer_top()) down
+ * over its top 72 px; Return to Sentinel is its right-most button and has the keyboard focus. Then:
+ *   - a second Esc, Enter (on the focused button) or a tap on Return to Sentinel leaves: `leave_cb` as for
+ *     gfx_return_button() (NULL: sapp_return_to_launcher(); else your callback with `user`, which leaves when
+ *     it is ready, or goes back to the app's previous screen);
+ *   - Tab and the arrows move between the header's buttons, as on any header;
+ *   - any other key, a tap on the picture, or GFX_FULLSCREEN_MS (3 s) with no touch and no key hide it again.
+ *     The key that hides it is used up.
+ * Pressing any header button hides the header first, so what the button opens is not under it.
+ *
+ * `view` is the object that shows the picture (a full-screen container on the view's screen, or the screen
+ * itself). This makes it clickable (a tap is a CLICKED, which shows or hides the header) and marks it with
+ * gfx_kbd_mark_escape(), so Esc presses it while the header is away. An app that reads keys on the view itself
+ * (gfx_kbd_set_raw) hands Esc back (returns false) so that it reaches the view. `title` is the header's title
+ * (the game, the camera). `*actions` gets the header's button row: add the view's own buttons there (Back to the
+ * camera grid, Menu); Return to Sentinel stays right-most. gfx_topbar_status(bar) adds a status slot.
+ * Returns the header, hidden. It is deleted with `view`. While it shows, only the header takes keys.
+ *
+ * With the gfx_video window (LVGL running): the header is on the top layer over the window, so the window
+ * steps aside while it shows (gfx.h, "Video window"). Draw the picture the LVGL way meanwhile, as for a dialog.
+ * With LVGL paused (gfx_pause(true), the app draws the panel and reads touch and keys itself): call
+ * gfx_fullscreen_peek() on a tap or Esc, and set gfx_fullscreen_on_change(): it is called with `shown` true
+ * before the header shows (stop drawing, then gfx_pause(false): LVGL repaints the view's screen and the header
+ * over it) and with false after it hides (gfx_pause(true) and draw again; it runs on the UI task, so set a flag
+ * for the drawing task). LVGL shows the view's screen while the header shows: give it the last picture (an
+ * lv_image) or a dark background.
+ * Since v0.31.0. Not in theme.c: it is in fullscreen.c, with the keyboard and gfx_return_button().
+ */
+lv_obj_t *gfx_fullscreen_bar(lv_obj_t *view, const char *title, lv_obj_t **actions, lv_event_cb_t leave_cb,
+                             void *user);
+/* Show the header now, or restart its 3 s when it shows (for a view that reads taps and keys itself). Nothing
+ * when the view is not on the screen in front. */
+void gfx_fullscreen_peek(lv_obj_t *bar);
+/* Hide it now (the view starts something that needs the whole screen). */
+void gfx_fullscreen_hide(lv_obj_t *bar);
+bool gfx_fullscreen_shown(lv_obj_t *bar);
+/* `cb(shown, user)` when the header starts to show and after it hides (not when it is deleted). One per bar. */
+typedef void (*gfx_fullscreen_cb_t)(bool shown, void *user);
+void gfx_fullscreen_on_change(lv_obj_t *bar, gfx_fullscreen_cb_t cb, void *user);
+/* Another time with no input before it hides, in ms (0: GFX_FULLSCREEN_MS). Keep it near 3 s. */
+void gfx_fullscreen_timeout(lv_obj_t *bar, uint32_t ms);
+
 #ifdef __cplusplus
 }
 #endif

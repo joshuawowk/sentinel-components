@@ -56,6 +56,9 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   (right-most) button of the `gfx_topbar()` actions row is `gfx_return_button(actions, NULL, NULL)`:
   a house icon and "Return to Sentinel", pressed by Esc, calling `sapp_return_to_launcher()`. An app
   that must ask or save first passes its own callback and calls `sapp_return_to_launcher()` when ready.
+- **A full-screen view keeps its way out one tap or one Esc away** (Josh, 2026-12-13): the picture has no header,
+  and `gfx_fullscreen_bar()` shows the standard header with Return to Sentinel for about 3 s on a tap or the first
+  Esc; a second Esc leaves. See [Full-screen views](#full-screen-views).
 - **tab5_board holds both I2C controllers**: controller 0 is the system bus (GPIO31/32) and
   controller 1 the keyboard connector (GPIO0/1), claimed in `board_init()`. An app never opens an
   I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before
@@ -603,6 +606,46 @@ gfx_video_close();                               /* LVGL draws the place again *
   grows with the picture's size. LVGL keeps refreshing around the window meanwhile.
 - `test_apps/video_probe` is the device test (`test_video.sh`): a header around the window,
   pictures in each format, a dialog over it, Esc, and the frame rates.
+
+## Full-screen views
+
+A view whose picture fills the screen (a game, a video, a mirror, one camera) has no header, so the picture stays
+clear. Its way out is the standard header, shown on demand (Josh, 2026-12-13: "a tap shows the header for a few
+seconds"; Sentinel-Tab5 `docs/design/ui.md`, "Full-screen views"). `gfx_fullscreen_bar()` in `sapp_gfx`
+(`fullscreen.c`, since v0.31.0) does it:
+
+```c
+lv_obj_t *view = lv_obj_create(scr);              /* the picture: the whole screen */
+lv_obj_remove_style_all(view);
+lv_obj_set_size(view, GFX_W, GFX_H);
+lv_obj_t *actions;
+lv_obj_t *bar = gfx_fullscreen_bar(view, cam_name, &actions, on_back_to_grid, NULL);
+gfx_button(actions, "Snapshot", GFX_BTN_NORMAL, on_snapshot, NULL);   /* optional; Return stays right-most */
+gfx_video_open(0, 0, GFX_W, GFX_H);
+```
+
+- **A tap on the picture, or the first Esc,** slides the header (`gfx_topbar()`, on `lv_layer_top()`) down over the
+  top 72 px. Return to Sentinel (`gfx_return_button()` with your `leave_cb`) is its right-most button and has the
+  keyboard focus.
+- **A second Esc, Enter, or a tap on Return to Sentinel leaves.** `leave_cb` NULL calls
+  `sapp_return_to_launcher()`; a view reached from another screen (a camera from the grid, a game from the
+  library) passes a callback that goes back there, or asks first.
+- **Any other key, a tap on the picture, or 3 s with no touch and no key** (`GFX_FULLSCREEN_MS`;
+  `gfx_fullscreen_timeout()` changes it) hide the header. The key that hides it is used up. Tab and the arrows move
+  between the header's buttons and keep it up. A header button hides the header before its own action runs.
+- **The view** is made clickable and marked with `gfx_kbd_mark_escape()`. An app that reads keys on it
+  (`gfx_kbd_set_raw()`) returns false for Esc, so that Esc reaches it. The header is deleted with the view.
+- **With the video window,** the header on the top layer makes the window step aside while it shows (see
+  [Video window](#video-window)): draw the picture the LVGL way meanwhile, as for a dialog. The window comes back
+  with the first picture after the header hides.
+- **With LVGL paused** (`gfx_pause(true)`, the app draws the panel and reads touch and keys itself): on a tap or Esc,
+  call `gfx_fullscreen_peek(bar)`. `gfx_fullscreen_on_change(bar, cb, user)` calls `cb(true, user)` before the
+  header shows (stop drawing, then `gfx_pause(false)`) and `cb(false, user)` after it hides, on the UI task (set a
+  flag; the drawing task calls `gfx_pause(true)` and draws again). LVGL shows the view's screen while the header is
+  up, so give it the last picture or a dark background.
+- `gfx_fullscreen_shown()`, `gfx_fullscreen_hide()`. Host tests: `tests/host/test_fullscreen.c` (Esc, Enter, taps,
+  other keys, the timeout, an app button, peek, a view not in front, deleting the view, the default way out).
+  Device test: `test_apps/video_probe`'s `vfull on|off`.
 
 ## Audio
 

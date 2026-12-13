@@ -16,7 +16,12 @@
  *   vstop                  stop playing
  *   vdialog on|off         a dialog over the middle of the screen (Close marked as the way out)
  *   vback                  as if Back were tapped (for a Tab5 without the keyboard)
- *   vstat                  playing, shown / aside / failed, fps, Back presses, dialog open
+ *   vstat                  playing, shown / aside / failed, fps, Back presses, dialog open, and for
+ *                          the full-screen view: header shown, leaves
+ *   vfull on|off           a full-screen view on a screen of its own, with the video window over all of
+ *                          it and the full-screen header (gfx_fullscreen_bar): a tap or Esc shows the
+ *                          header for 3 s, Esc again (or Return to Sentinel) leaves back to this screen.
+ *                          vplay draws into it; while the header shows the window steps aside.
  *
  * plus sapp_gfx's commands (video, shot, kbd, tap, perf...).
  */
@@ -29,6 +34,7 @@
 #include "esp_timer.h"
 #include "board.h"
 #include "gfx.h"
+#include "gfx_theme.h"
 #include "sapp.h"
 #include "sapp_console.h"
 
@@ -40,7 +46,9 @@ static const char *TAG = "vprobe";
 #define NPIC 4
 
 static lv_obj_t *s_area, *s_count, *s_dialog, *s_back;
-static volatile uint32_t s_backs;
+static lv_obj_t *s_main, *s_full, *s_full_bar;  /* vfull: the probe's screen, the full-screen view and its header */
+static lv_obj_t *volatile s_pic;                /* where the LVGL way draws: s_area, or s_full */
+static volatile uint32_t s_backs, s_leaves;
 
 static struct {
     volatile bool run, stop;
@@ -132,6 +140,50 @@ static void ui_build(void)
     lv_obj_set_style_bg_color(s_area, lv_color_hex(C_AREA), 0);
     lv_obj_set_style_bg_opa(s_area, LV_OPA_COVER, 0);
     lv_timer_create(tick_cb, 250, NULL);
+    s_main = scr;
+    s_pic = s_area;
+}
+
+/* ------------------------------------------------------------ the full-screen view (vfull) */
+
+static void full_off(void)
+{
+    if (!s_full) {
+        return;
+    }
+    gfx_video_close();
+    lv_screen_load(s_main);
+    lv_obj_t *scr = lv_obj_get_screen(s_full);
+    s_full = s_full_bar = NULL;                 /* the header goes with the view */
+    s_pic = s_area;
+    lv_obj_delete(scr);
+}
+
+/* Return to Sentinel on the full-screen header: back to the probe's screen (an app would leave). */
+static void on_full_leave(lv_event_t *e)
+{
+    (void)e;
+    s_leaves++;
+    full_off();
+}
+
+static esp_err_t full_on(void)
+{
+    if (s_full) {
+        return ESP_OK;
+    }
+    lv_obj_t *scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(0x000000), 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    s_full = lv_obj_create(scr);
+    lv_obj_remove_style_all(s_full);
+    lv_obj_set_size(s_full, GFX_W, GFX_H);
+    lv_obj_set_style_bg_color(s_full, lv_color_hex(C_AREA), 0);
+    lv_obj_set_style_bg_opa(s_full, LV_OPA_COVER, 0);
+    s_full_bar = gfx_fullscreen_bar(s_full, "Video probe, full screen", NULL, on_full_leave, NULL);
+    lv_screen_load(scr);
+    s_pic = s_full;
+    return gfx_video_open(0, 0, GFX_W, GFX_H);
 }
 
 /* ------------------------------------------------------------ pictures */
@@ -205,7 +257,7 @@ static void play_task(void *arg)
             if (!was_aside) {
                 /* the LVGL way, as an app would draw its own image of the picture */
                 gfx_lock();
-                lv_obj_set_style_bg_color(s_area, lv_color_hex(C_ASIDE), 0);
+                lv_obj_set_style_bg_color(s_pic, lv_color_hex(C_ASIDE), 0);
                 gfx_unlock();
                 was_aside = true;
             }
@@ -216,7 +268,7 @@ static void play_task(void *arg)
         }
     }
     gfx_lock();
-    lv_obj_set_style_bg_color(s_area, lv_color_hex(C_AREA), 0);
+    lv_obj_set_style_bg_color(s_pic, lv_color_hex(C_AREA), 0);
     gfx_unlock();
     free_pics();
     s_play.run = false;
@@ -332,6 +384,24 @@ static void cmd_vback(int argc, char **argv)
     console_ok("vback");
 }
 
+static void cmd_vfull(int argc, char **argv)
+{
+    bool on = argc > 1 && !strcmp(argv[1], "on");
+    gfx_lock();
+    esp_err_t err = ESP_OK;
+    if (on) {
+        err = full_on();
+    } else {
+        full_off();
+    }
+    gfx_unlock();
+    if (err != ESP_OK) {
+        console_err("vfull %s", esp_err_to_name(err));
+        return;
+    }
+    console_ok("vfull %s", on ? "on" : "off");
+}
+
 static void cmd_vstat(int argc, char **argv)
 {
     (void)argc;
@@ -340,10 +410,13 @@ static void cmd_vstat(int argc, char **argv)
     unsigned fps10 = s_play.shown > 1 && span ? (unsigned)((uint64_t)(s_play.shown - 1) * 10000000ull / span) : 0;
     gfx_lock();
     bool dlg = s_dialog != NULL;
+    bool full = s_full != NULL, bar = full && gfx_fullscreen_shown(s_full_bar);
     gfx_unlock();
-    console_ok("vstat playing=%d shown=%u aside=%u failed=%u fps=%u.%u last=%s backs=%u dialog=%d showing=%d",
+    console_ok("vstat playing=%d shown=%u aside=%u failed=%u fps=%u.%u last=%s backs=%u dialog=%d showing=%d "
+               "full=%d bar=%d leaves=%u",
                s_play.run, (unsigned)s_play.shown, (unsigned)s_play.aside, (unsigned)s_play.failed, fps10 / 10,
-               fps10 % 10, esp_err_to_name(s_play.last_err), (unsigned)s_backs, dlg, gfx_video_showing());
+               fps10 % 10, esp_err_to_name(s_play.last_err), (unsigned)s_backs, dlg, gfx_video_showing(), full, bar,
+               (unsigned)s_leaves);
 }
 
 void app_main(void)
@@ -359,6 +432,7 @@ void app_main(void)
     console_register("vdialog", "vdialog on|off: a dialog over the screen", cmd_vdialog);
     console_register("vback", "vback: as if Back were tapped", cmd_vback);
     console_register("vstat", "vstat: playing state and counts", cmd_vstat);
+    console_register("vfull", "vfull on|off: a full-screen view with the full-screen header", cmd_vfull);
     esp_err_t err = board_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "board init failed: %s", esp_err_to_name(err));
