@@ -920,6 +920,69 @@ static void test_form_dialog(void)
 }
 #endif
 
+/* A sub-page that keeps Return to Sentinel in its header and adds Back (Ethernet Tap's draft, 2026-12-13): Esc
+ * presses Back, not the right-most mark. With Back gone, Esc presses Return to Sentinel again. Two explicit
+ * marks keep the old order: the last one wins. */
+static void test_explicit_mark_beats_return(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *actions = NULL;
+    gfx_topbar(scr, "Talkers", &actions);
+    int backs = 0, returns = 0;
+    lv_obj_t *back = gfx_button(actions, LV_SYMBOL_LEFT "  Back", GFX_BTN_NORMAL, count, &backs);
+    gfx_kbd_mark_escape(back);
+    gfx_return_button(actions, count, &returns);
+    lv_obj_t *other = gfx_button(scr, "Other", GFX_BTN_NORMAL, on_click, NULL);
+    lv_obj_set_pos(other, 20, 300);
+    attach();
+    gfx_kbd_focus(other);
+    key(K_ESC);
+    CHECK(backs == 1 && returns == 0);
+    lv_obj_add_flag(back, LV_OBJ_FLAG_HIDDEN);              /* back on the first screen: no Back */
+    s_dirty = true;
+    gfx_kbd_focus(other);
+    key(K_ESC);
+    CHECK(backs == 1 && returns == 1);
+    lv_obj_remove_flag(back, LV_OBJ_FLAG_HIDDEN);
+    int closes = 0;
+    lv_obj_t *close = gfx_button(actions, "Close", GFX_BTN_NORMAL, count, &closes);
+    gfx_kbd_mark_escape(close);                             /* two explicit marks: the last one, as before */
+    s_dirty = true;
+    gfx_kbd_focus(other);
+    key(K_ESC);
+    CHECK(closes == 1 && backs == 1 && returns == 1);
+}
+
+#ifndef KBD_TEST_OLD_THEME
+/* List rows (v0.30.0): a standard row is one stop and its row action a second, right after it; a compact
+ * row and an lv_list row are one each; a row that does nothing (no callback, not clickable) is none. */
+static void test_list_rows(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *list = gfx_list(scr);
+    lv_obj_set_size(list, 800, 600);
+    lv_obj_t *r1 = gfx_list_row(list, "", "Retro Plus", "v0.1.0", "On the Tab5", on_click, NULL);
+    lv_obj_t *act = gfx_row_action(r1, NULL, on_click, NULL);
+    lv_obj_t *r2 = gfx_list_row(list, LV_SYMBOL_DIRECTORY, "audio", NULL, NULL, on_click, NULL);
+    lv_obj_t *r3 = gfx_list_row(list, "", "Shown only", NULL, NULL, NULL, NULL);
+    lv_obj_remove_flag(r3, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *c1 = gfx_row_button(list, "Compact", "1.4 MB", on_click, NULL);
+    gfx_row_marker(c1, 0x4C9AFF);
+    lv_obj_t *ls = lv_list_create(scr);
+    lv_obj_t *lb = lv_list_add_button(ls, NULL, "lv_list row");
+    lv_obj_add_event_cb(lb, on_click, LV_EVENT_CLICKED, NULL);
+    sync_group();
+    CHECK(lv_group_get_obj_count(s_group) == 5);
+    lv_obj_t *want[] = {r1, act, r2, c1, lb};
+    lv_group_focus_obj(r1);
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        CHECK(focused() == want[i]);
+        lv_group_focus_next(s_group);
+    }
+    CHECK(lv_obj_get_group(r3) == NULL);
+}
+#endif
+
 int main(void)
 {
     lv_init();
@@ -937,9 +1000,9 @@ int main(void)
     void (*cases[])(void) = {test_close_returns_to_page_focus, test_close_to_opener, test_opener_before_delete,
                              test_stale_app_focus_does_not_win, test_tap_moves_focus, test_tap_leaves_osk,
                              test_tap_then_other_dialog, test_esc_contract, test_esc_page_field, test_dropdown, test_esc_timelapse_shape,
-                             test_one_ring_after_esc, test_return_button, test_return_button_default,
+                             test_one_ring_after_esc, test_return_button, test_return_button_default, test_explicit_mark_beats_return,
 #ifndef KBD_TEST_OLD_THEME
-                             test_form_dialog,
+                             test_form_dialog, test_list_rows,
 #endif
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

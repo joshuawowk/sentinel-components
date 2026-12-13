@@ -70,6 +70,8 @@ static bool kbd_present(void)
 
 /* An event descriptor marks an object without claiming its user data or a flag. */
 static void escape_marker(lv_event_t *e) { (void)e; }
+/* gfx_return_button()'s own mark: Esc presses it only when no control in the scope has escape_marker. */
+static void return_marker(lv_event_t *e) { (void)e; }
 static void anykey_marker(lv_event_t *e) { (void)e; }
 static void styled_marker(lv_event_t *e) { (void)e; }
 static void hidden_marker(lv_event_t *e) { (void)e; }
@@ -111,6 +113,7 @@ static void on_focus(lv_group_t *g)
 }
 
 void gfx_kbd_mark_escape(lv_obj_t *obj) { add_marker(obj, escape_marker); }
+void gfx_kbd_mark_return(lv_obj_t *obj) { add_marker(obj, return_marker); }
 void gfx_kbd_mark_any_key(lv_obj_t *obj) { add_marker(obj, anykey_marker); }
 
 /* ------------------------------------------------------------ raw keys (terminals) */
@@ -391,6 +394,16 @@ static lv_obj_t *find_marked(lv_obj_t *o, lv_event_cb_t marker)
     return NULL;
 }
 
+/* The control Esc presses in `scope`: one marked with gfx_kbd_mark_escape() (a sub-page's Back, a dialog's
+ * Close), else the Return to Sentinel button. A sub-page that keeps the header's Return to Sentinel and adds
+ * its own Back goes Back on Esc; it does not leave the app (v0.30.0; before, the right-most mark won). Among
+ * several gfx_kbd_mark_escape() controls the order is as before: the last child, depth first. */
+static lv_obj_t *find_escape(lv_obj_t *scope)
+{
+    lv_obj_t *m = find_marked(scope, escape_marker);
+    return m ? m : find_marked(scope, return_marker);
+}
+
 static void focus(lv_obj_t *o)
 {
     if (!o) {
@@ -446,7 +459,7 @@ static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked)
         }
     }
     if (scope != lv_screen_active()) {
-        lv_obj_t *esc = find_marked(scope, escape_marker);
+        lv_obj_t *esc = find_escape(scope);
         if (esc && usable(esc)) {
             return esc;
         }
@@ -738,7 +751,7 @@ static lv_obj_t *bound_keyboard(lv_obj_t *ta)
 /* The control marked with gfx_kbd_mark_escape() in the dialog (or page) in front, if it can be pressed. */
 static lv_obj_t *escape_control(void)
 {
-    lv_obj_t *esc = find_marked(front_scope(), escape_marker);
+    lv_obj_t *esc = find_escape(front_scope());
     return esc && usable(esc) ? esc : NULL;
 }
 

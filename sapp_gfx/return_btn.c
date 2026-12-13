@@ -6,6 +6,7 @@
  */
 #include "gfx.h"
 #include "gfx_theme.h"
+#include "gfx_kbd.h"
 #include "sapp.h"
 
 static void return_cb(lv_event_t *e)
@@ -18,6 +19,6 @@ lv_obj_t *gfx_return_button(lv_obj_t *actions, lv_event_cb_t cb, void *user)
 {
     lv_obj_t *b = gfx_button(actions, LV_SYMBOL_HOME "  Return to Sentinel", GFX_BTN_NORMAL, cb ? cb : return_cb,
                              cb ? user : NULL);
-    gfx_kbd_mark_escape(b);
+    gfx_kbd_mark_return(b);         /* an app's own Back or Close in the same scope wins (gfx.h, "Esc") */
     return b;
 }

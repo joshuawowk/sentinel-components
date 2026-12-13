@@ -1,0 +1,6 @@
+# Name,    Type, SubType,  Offset,   Size
+# Under Sentinel Bootloader the app is ota_0 and the core dump row is blank (capped at 256 KiB);
+# the core dump gives a backtrace when the probe panics.
+nvs,       data, nvs,      0x9000,   0x6000,
+coredump,  data, coredump, 0x10000,  0x30000,
+factory,   app,  factory,  0x40000,  0x300000,

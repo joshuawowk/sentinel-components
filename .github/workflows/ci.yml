@@ -144,6 +144,26 @@ jobs:
           idf.py -B build size
           stat -c '%s bytes: sentinel-thread-host.bin' build/sentinel-thread-host.bin
 
+  theme-gallery:
+    name: Theme gallery test app (ESP-IDF v6.1, esp32p4)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_apps/theme_gallery (the list rows on a Tab5, for device checks), print the size
+        shell: bash
+        working-directory: test_apps/theme_gallery
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -B build build
+          stat -c '%s bytes: sentinel-theme-gallery.bin' build/sentinel-theme-gallery.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-theme-gallery
+          path: test_apps/theme_gallery/build/sentinel-theme-gallery.bin
+          retention-days: 14
+          if-no-files-found: error
+
   c5-thread-rcp:
     name: C5 Thread RCP (ESP-IDF v6.1, esp32c5)
     runs-on: ubuntu-latest

@@ -510,6 +510,27 @@ y 704..720   bottom margin: 16 (GFX_MARGIN), the same as the top
   button, 18 for a chip: `GFX_BTN_PAD_X`, `GFX_CHIP_PAD_X`). An app must not set a width narrower than
   the text plus that padding.
 
+List rows (v0.30.0): every list looks like the launcher's. Two visible changes to existing lists:
+`gfx_row_button()` rows and the theme's `lv_list` rows become the launcher's compact rows, and
+`gfx_list()` puts 10 px between rows instead of 8.
+
+| Row | Looks like | Size | Make it with |
+|---|---|---|---|
+| Standard | the Library in list mode | 84 high, 52 px icon tile, title over a second line, value or chevron, optional 52 px row action | `gfx_list_row()` |
+| Compact | the Storage page | 64 high, optional 22 px colour marker, title, value | `gfx_row_button()`, `gfx_row_marker()`, or `lv_list` |
+
+- Rows are `GFX_C_CARD` on the screen and `GFX_C_CARD_HI` on a card, radius 14, 10 px apart in a
+  `gfx_list()`. `LV_STATE_CHECKED` marks the chosen row amber.
+- `gfx_list_row(parent, icon, title, detail, value, cb, user)`: `icon` `""` shows the title's initials in
+  `gfx_app_color(title)`, a symbol shows the symbol, NULL shows no tile. `gfx_row_icon(row, icon, color,
+  fresh)` changes the tile; `fresh` gives the launcher's "new" tile (dark, with a 3 px edge in the colour).
+  `gfx_row_action(row, symbol, cb, user)` adds the square "more" button. `gfx_list_row_set()` changes the
+  texts of a live row, for a page of rows reused.
+- The whole row is one keyboard stop, and its row action is a second stop.
+
+`test_apps/theme_gallery` shows both rows on a Tab5 for device checks, next to the launcher's Library
+and Storage page.
+
  `tests/host/test_theme.c` renders every styled widget in every state to a PNG (set
 `THEME_GALLERY_DIR` to keep it) and checks the contrast pairs.
 

@@ -47,7 +47,7 @@ static struct {
     lv_style_t track, indicator, knob, arc_track, arc_ind;
     lv_style_t cb_text_dis, cb_box, cb_on, cb_pr, cb_on_pr, cb_dis;
     lv_style_t roller, roller_sel;
-    lv_style_t list, list_btn, list_btn_pr, list_text;
+    lv_style_t list, list_btn, list_btn_flat, list_btn_flat_pr, list_btn_raised, list_btn_raised_pr, list_text;
     lv_style_t table, cell, cell_pr;
     lv_style_t mb, mb_header, mb_content, mb_footer;
     lv_style_t tv, tab_bar, tab_btn, tab_btn_on;
@@ -66,6 +66,23 @@ static void bgfg(lv_style_t *s, uint32_t bg, uint32_t fg)
     lv_style_set_bg_opa(s, LV_OPA_COVER);
     lv_style_set_text_color(s, COL(fg));
     lv_style_set_recolor_opa(s, LV_OPA_TRANSP);
+}
+
+/* Room for the keyboard focus ring (kbd.c draws it 2 to 5 px outside a control) in a list that scrolls. */
+#define GFX_ROW_RING_ROOM 6
+
+/* The surface a list row sits on: the first ancestor from `o` up that paints its background. Rows are CARD
+ * on the screen (BG), as the launcher's; on a CARD (a card, a dialog) they are raised to CARD_HI, or they
+ * would not show. Decided when the row is made, from the styles its parents have then. */
+static bool row_on_card(lv_obj_t *o)
+{
+    for (; o; o = lv_obj_get_parent(o)) {
+        if (lv_obj_get_style_bg_opa(o, LV_PART_MAIN) >= LV_OPA_COVER) {
+            lv_color_t c = lv_obj_get_style_bg_color(o, LV_PART_MAIN);
+            return ((uint32_t)c.red << 16 | (uint32_t)c.green << 8 | c.blue) == GFX_C_CARD;
+        }
+    }
+    return false;
 }
 
 static void set_init(btn_set_t *b, uint32_t bg, uint32_t fg, uint32_t bg_pr, uint32_t bg_on, uint32_t fg_on,
@@ -325,25 +342,39 @@ static void init_styles(void)
     lv_style_set_bg_opa(&S.roller_sel, LV_OPA_COVER);
     lv_style_set_text_color(&S.roller_sel, COL(GFX_C_ACCENT_FG));
 
-    /* list */
+    /* list: since v0.30.0 the launcher's compact rows (the Storage page): separate rows 10 px apart on the
+     * list's surface, CARD (CARD_HI when the list is on a card), radius 14, at least 64 high, padding 20 at
+     * the sides, 16 apart. The list itself is transparent, with 6 px of room for the keyboard focus ring. */
     lv_style_init(&S.list);
-    lv_style_set_bg_color(&S.list, COL(GFX_C_CARD));
-    lv_style_set_bg_opa(&S.list, LV_OPA_COVER);
-    lv_style_set_border_color(&S.list, COL(GFX_C_LINE));
-    lv_style_set_border_width(&S.list, 1);
-    lv_style_set_radius(&S.list, GFX_RADIUS);
-    lv_style_set_pad_hor(&S.list, 0);       /* rows run edge to edge: a pressed row fills the width */
+    lv_style_set_bg_opa(&S.list, LV_OPA_TRANSP);
+    lv_style_set_border_width(&S.list, 0);
+    lv_style_set_radius(&S.list, 0);
+    lv_style_set_pad_all(&S.list, GFX_ROW_RING_ROOM);
+    lv_style_set_margin_hor(&S.list, -GFX_ROW_RING_ROOM);  /* as gfx_list(): in a flex column the rows end on its edges */
+    lv_style_set_pad_row(&S.list, GFX_ROW_GAP_COMPACT);
     lv_style_set_text_color(&S.list, COL(GFX_C_TEXT));
     lv_style_init(&S.list_btn);
-    lv_style_set_bg_opa(&S.list_btn, LV_OPA_TRANSP);
-    lv_style_set_border_color(&S.list_btn, COL(GFX_C_LINE));
+    lv_style_set_border_width(&S.list_btn, 0);
     lv_style_set_text_color(&S.list_btn, COL(GFX_C_TEXT));
-    lv_style_set_radius(&S.list_btn, 0);
+    lv_style_set_text_font(&S.list_btn, GFX_F_MD);
+    lv_style_set_radius(&S.list_btn, GFX_RADIUS_ROW);
+    lv_style_set_min_height(&S.list_btn, GFX_ROW_H_COMPACT);
+    lv_style_set_pad_hor(&S.list_btn, 20);
+    /* lv_list_add_button() sizes the row to its content, where flex does not centre across: the padding
+     * does (20 + a 22 px line + 20, then the 64 minimum). */
+    lv_style_set_pad_ver(&S.list_btn, 20);
+    lv_style_set_pad_column(&S.list_btn, GFX_GAP);
     lv_style_set_shadow_width(&S.list_btn, 0);
-    bgfg(&S.list_btn_pr, GFX_C_CARD_HI, GFX_C_TEXT);
+    bgfg(&S.list_btn_flat, GFX_C_CARD, GFX_C_TEXT);
+    bgfg(&S.list_btn_flat_pr, GFX_C_CARD_HI, GFX_C_TEXT);
+    bgfg(&S.list_btn_raised, GFX_C_CARD_HI, GFX_C_TEXT);
+    bgfg(&S.list_btn_raised_pr, GFX_C_LINE, GFX_C_TEXT);
     lv_style_init(&S.list_text);
     lv_style_set_bg_opa(&S.list_text, LV_OPA_TRANSP);
     lv_style_set_text_color(&S.list_text, COL(GFX_C_MUTED));
+    lv_style_set_text_font(&S.list_text, GFX_F_SM);
+    lv_style_set_pad_hor(&S.list_text, 4);
+    lv_style_set_pad_top(&S.list_text, 8);
 
     /* table */
     lv_style_init(&S.table);
@@ -594,8 +625,10 @@ static void theme_apply_cb(lv_theme_t *th, lv_obj_t *obj)
     } else if (lv_obj_check_type(obj, &lv_list_text_class)) {
         lv_obj_add_style(obj, &S.list_text, 0);
     } else if (lv_obj_check_type(obj, &lv_list_button_class)) {
+        bool raised = row_on_card(lv_obj_get_parent(obj));
         lv_obj_add_style(obj, &S.list_btn, 0);
-        lv_obj_add_style(obj, &S.list_btn_pr, LV_STATE_PRESSED);
+        lv_obj_add_style(obj, raised ? &S.list_btn_raised : &S.list_btn_flat, 0);
+        lv_obj_add_style(obj, raised ? &S.list_btn_raised_pr : &S.list_btn_flat_pr, LV_STATE_PRESSED);
     }
 #endif
 #if LV_USE_MSGBOX
@@ -1277,16 +1310,57 @@ static void rb_init(void)
     lv_style_set_text_color(&RB.val_on_pr, COL(GFX_C_ACCENT_FG));
 }
 
+/* A list row's fill, from v0.30.0: CARD on the screen, CARD_HI on a card (row_on_card); pressed one step
+ * lighter. Added after the button's NORMAL set, so at equal state these win, and the set's CHECKED, CHECKED
+ * and PRESSED, and DISABLED styles (higher states) still do: a chosen row is amber, a disabled one CARD_HI
+ * with MUTED text. */
+static struct {
+    bool ready;
+    lv_style_t flat, flat_pr, raised, raised_pr, compact;
+} RF;
+
+static void rf_init(void)
+{
+    if (RF.ready) {
+        return;
+    }
+    RF.ready = true;
+    bgfg(&RF.flat, GFX_C_CARD, GFX_C_TEXT);
+    bgfg(&RF.flat_pr, GFX_C_CARD_HI, GFX_C_TEXT);
+    bgfg(&RF.raised, GFX_C_CARD_HI, GFX_C_TEXT);
+    bgfg(&RF.raised_pr, GFX_C_LINE, GFX_C_TEXT);
+    /* The Storage page's row: radius 14, 64 high, padding 20 at the sides, 16 between its parts. */
+    lv_style_init(&RF.compact);
+    lv_style_set_radius(&RF.compact, GFX_RADIUS_ROW);
+    lv_style_set_min_height(&RF.compact, GFX_ROW_H_COMPACT);
+    lv_style_set_pad_hor(&RF.compact, 20);
+    lv_style_set_pad_ver(&RF.compact, 12);
+    lv_style_set_pad_column(&RF.compact, GFX_GAP);
+    /* 16 px between compact rows in a gfx_list() (10): the Storage page's gap */
+    lv_style_set_margin_bottom(&RF.compact, GFX_ROW_GAP_COMPACT - GFX_ROW_GAP);
+}
+
+/* A row as a button: NORMAL's states, then the row's fill for its surface. Returns whether it is raised.
+ * The height is fixed, as the launcher's: LVGL's flex centres the row's parts across only in a container
+ * whose height is not LV_SIZE_CONTENT (with a content height and a min-height they sit at the top). */
+static bool row_base(lv_obj_t *b, lv_obj_t *parent, int32_t h)
+{
+    rf_init();
+    gfx_style_button(b, GFX_BTN_NORMAL);
+    bool raised = row_on_card(parent);
+    lv_obj_add_style(b, raised ? &RF.raised : &RF.flat, 0);
+    lv_obj_add_style(b, raised ? &RF.raised_pr : &RF.flat_pr, LV_STATE_PRESSED);
+    lv_obj_set_size(b, lv_pct(100), h);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    return raised;
+}
+
 lv_obj_t *gfx_row_button(lv_obj_t *parent, const char *text, const char *value, lv_event_cb_t cb, void *user)
 {
     lv_obj_t *b = lv_button_create(parent);
-    gfx_style_button(b, GFX_BTN_NORMAL);
-    lv_obj_set_size(b, lv_pct(100), LV_SIZE_CONTENT);
-    lv_obj_set_style_min_height(b, GFX_CHIP_H, 0);
-    lv_obj_set_style_pad_ver(b, 12, 0);                 /* 12 + a 20 px line (23) + 12 is under 48: the minimum rules */
-    lv_obj_set_style_pad_column(b, GFX_GAP, 0);
-    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    row_base(b, parent, GFX_ROW_H_COMPACT);
+    lv_obj_add_style(b, &RF.compact, 0);
 
     /* The main text takes its font and colour from the button (TEXT; ACCENT_FG when CHECKED). */
     lv_obj_t *l = lv_label_create(b);
@@ -1462,7 +1536,7 @@ lv_obj_t *gfx_toast(const char *text, uint32_t ms)
 
 /* ---- list */
 
-#define LIST_RING_ROOM 6        /* the focus ring is drawn 2 to 5 px outside a control (kbd.c) */
+#define LIST_RING_ROOM GFX_ROW_RING_ROOM
 
 lv_obj_t *gfx_list(lv_obj_t *parent)
 {
@@ -1474,7 +1548,7 @@ lv_obj_t *gfx_list(lv_obj_t *parent)
     lv_obj_set_width(l, lv_pct(100));
     lv_obj_set_flex_grow(l, 1);
     lv_obj_set_flex_flow(l, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(l, 8, 0);
+    lv_obj_set_style_pad_row(l, GFX_ROW_GAP, 0);  /* 8 before v0.30.0 */
     lv_obj_set_style_pad_all(l, LIST_RING_ROOM, 0);
     /* Sideways the list is wider than the space by the ring's room, so the rows end on its edges. Not up and
      * down: LVGL's flex gives a grow item its share of the free height without its margins, so a negative
@@ -1507,4 +1581,322 @@ lv_obj_t *gfx_dialog_spacer(lv_obj_t *row)
     lv_obj_set_size(s, 0, 0);
     lv_obj_set_flex_grow(s, 1);
     return s;
+}
+
+/* ------------------------------------------------------------------ list rows (v0.30.0)
+ *
+ * The launcher's rows: gfx_list_row() is the Library in list mode (ui_item_row), gfx_row_marker() the colour
+ * square of the Storage page (legend_row). Numbers in gfx_theme.h (GFX_ROW_*) and in
+ * docs/design/ui.md "Lists" of the Sentinel-Tab5 repository. Styles are made on first use, as the v0.28.0
+ * helpers'. */
+
+void gfx_initials(const char *name, char out[3])
+{
+    /* The launcher's ui_initials: the first letter, then the first letter or digit after a separator, or a
+     * capital inside the word (MeshCore -> MC). "?" for a name with neither. */
+    out[0] = out[1] = out[2] = 0;
+    int n = 0;
+    bool boundary = true;
+    for (const char *p = name; p && *p && n < 2; p++) {
+        bool alnum = (*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z');
+        if (alnum && (boundary || (n == 1 && *p >= 'A' && *p <= 'Z'))) {
+            out[n++] = (*p >= 'a' && *p <= 'z') ? (char)(*p - 32) : *p;
+        }
+        boundary = !alnum;
+    }
+    if (n == 0) {
+        out[0] = '?';
+    }
+}
+
+/* The parts of a standard row, kept with the row (freed with it) and found by its delete callback. */
+typedef struct {
+    lv_obj_t *icon, *glyph, *text, *title, *detail, *value, *action;
+    char *name;             /* the title as given: a dotted label's text is cut ("Retro Pl...") */
+    bool raised;
+} lrow_t;
+
+static struct {
+    bool ready;
+    lv_style_t shape, text, sub, sub_on, tile, tile_glyph, tile_new_glyph, act, act_flat, act_raised, act_pr,
+        act_glyph;
+} LR;
+
+static void lr_init(void)
+{
+    if (LR.ready) {
+        return;
+    }
+    LR.ready = true;
+    /* The Library's row: radius 14, 84 high, padding 16 at the sides, 16 between its parts. */
+    lv_style_init(&LR.shape);
+    lv_style_set_radius(&LR.shape, GFX_RADIUS_ROW);
+    lv_style_set_min_height(&LR.shape, GFX_ROW_H);
+    lv_style_set_pad_hor(&LR.shape, 16);
+    lv_style_set_pad_ver(&LR.shape, 10);
+    lv_style_set_pad_column(&LR.shape, GFX_GAP);
+    /* The text column: the title over the second line, 2 px apart. */
+    lv_style_init(&LR.text);
+    lv_style_set_pad_row(&LR.text, 2);
+    /* The second line and the value: F_SM MUTED; ACCENT_FG on a chosen (amber) row. */
+    lv_style_init(&LR.sub);
+    lv_style_set_text_font(&LR.sub, GFX_F_SM);
+    lv_style_set_text_color(&LR.sub, COL(GFX_C_MUTED));
+    lv_style_init(&LR.sub_on);
+    lv_style_set_text_color(&LR.sub_on, COL(GFX_C_ACCENT_FG));
+    /* The icon tile: 52 x 52, radius 12; the app's colour with ACCENT_FG initials (F_MD). */
+    lv_style_init(&LR.tile);
+    lv_style_set_radius(&LR.tile, GFX_RADIUS);
+    lv_style_set_bg_opa(&LR.tile, LV_OPA_COVER);
+    lv_style_init(&LR.tile_glyph);
+    lv_style_set_text_font(&LR.tile_glyph, GFX_F_MD);
+    lv_style_set_text_color(&LR.tile_glyph, COL(GFX_C_ACCENT_FG));
+    lv_style_init(&LR.tile_new_glyph);
+    lv_style_set_text_font(&LR.tile_new_glyph, GFX_F_MD);
+    lv_style_set_text_color(&LR.tile_new_glyph, COL(GFX_C_TEXT));
+    /* The row action: a 52 px square button, radius 12, LV_SYMBOL_LIST in F_MD MUTED; one step off the row. */
+    lv_style_init(&LR.act);
+    lv_style_set_radius(&LR.act, GFX_RADIUS);
+    lv_style_set_pad_all(&LR.act, 0);
+    lv_style_set_min_height(&LR.act, GFX_ROW_ICON);
+    bgfg(&LR.act_flat, GFX_C_CARD_HI, GFX_C_MUTED);
+    bgfg(&LR.act_raised, GFX_C_CARD, GFX_C_MUTED);
+    bgfg(&LR.act_pr, GFX_C_LINE, GFX_C_TEXT);
+    lv_style_init(&LR.act_glyph);
+    lv_style_set_text_font(&LR.act_glyph, GFX_F_MD);
+}
+
+static void lr_delete_cb(lv_event_t *e)
+{
+    lrow_t *r = lv_event_get_user_data(e);
+    lv_free(r->name);
+    lv_free(r);
+}
+
+static void lr_title(lrow_t *r, const char *title)
+{
+    lv_free(r->name);
+    r->name = lv_strdup(title ? title : "");
+    lv_label_set_text(r->title, r->name);
+}
+
+static lrow_t *lr_of(lv_obj_t *row)
+{
+    if (row == NULL) {
+        return NULL;
+    }
+    uint32_t n = lv_obj_get_event_count(row);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_event_dsc_t *d = lv_obj_get_event_dsc(row, i);
+        if (lv_event_dsc_get_cb(d) == lr_delete_cb) {
+            return lv_event_dsc_get_user_data(d);
+        }
+    }
+    return NULL;
+}
+
+/* A chosen row is amber: its second line and value follow (MUTED on amber is 1.5:1). Only CHECKED is passed
+ * on, not PRESSED: LV_OBJ_FLAG_STATE_TRICKLE would also press the row action with the row. LVGL 9.4 has no
+ * state event; a state change that changes the row's styles (CHECKED does: amber) refreshes them and sends
+ * LV_EVENT_STYLE_CHANGED. */
+static void lr_state_cb(lv_event_t *e)
+{
+    lrow_t *r = lv_event_get_user_data(e);
+    bool on = lv_obj_has_state(lv_event_get_current_target_obj(e), LV_STATE_CHECKED);
+    lv_obj_t *subs[] = {r->detail, r->value};
+    for (size_t i = 0; i < sizeof(subs) / sizeof(subs[0]); i++) {
+        if (on != lv_obj_has_state(subs[i], LV_STATE_CHECKED)) {
+            lv_obj_set_state(subs[i], LV_STATE_CHECKED, on);
+        }
+    }
+}
+
+/* A one-line label: "..." where the text does not fit. */
+static lv_obj_t *lr_line(lv_obj_t *parent, bool sub)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    if (sub) {
+        lv_obj_add_style(l, &LR.sub, 0);
+        lv_obj_add_style(l, &LR.sub_on, LV_STATE_CHECKED);
+    }
+    lv_obj_add_event_cb(l, status_label_style_cb, LV_EVENT_STYLE_CHANGED, NULL);
+    status_label_fit(l);
+    return l;
+}
+
+static void lr_text(lv_obj_t *l, const char *text)
+{
+    if (text == NULL) {
+        return;                                         /* NULL keeps what is there */
+    }
+    lv_label_set_text(l, text);
+    if (text[0]) {
+        lv_obj_remove_flag(l, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(l, LV_OBJ_FLAG_HIDDEN);         /* "" takes the line away: the title centres */
+    }
+}
+
+lv_obj_t *gfx_list_row(lv_obj_t *parent, const char *icon, const char *title, const char *detail, const char *value,
+                       lv_event_cb_t cb, void *user)
+{
+    lr_init();
+    lrow_t *r = lv_zalloc(sizeof(*r));
+    LV_ASSERT_MALLOC(r);
+    lv_obj_t *b = lv_button_create(parent);
+    r->raised = row_base(b, parent, GFX_ROW_H);
+    lv_obj_add_style(b, &LR.shape, 0);
+    lv_obj_add_event_cb(b, lr_delete_cb, LV_EVENT_DELETE, r);
+    lv_obj_add_event_cb(b, lr_state_cb, LV_EVENT_STYLE_CHANGED, r);    /* LVGL 9.4 sends it on a state change */
+
+    r->text = plain(b);
+    lv_obj_remove_flag(r->text, LV_OBJ_FLAG_CLICKABLE);     /* a press anywhere on the row is the row's */
+    lv_obj_add_style(r->text, &LR.text, 0);
+    lv_obj_set_flex_flow(r->text, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_height(r->text, LV_SIZE_CONTENT);
+    lv_obj_set_width(r->text, 0);
+    lv_obj_set_flex_grow(r->text, 1);
+    r->title = lr_line(r->text, false);                     /* TEXT from the button; ACCENT_FG when CHECKED */
+    lv_obj_set_width(r->title, lv_pct(100));
+    lr_title(r, title);
+    r->detail = lr_line(r->text, true);
+    lv_obj_set_width(r->detail, lv_pct(100));
+    lr_text(r->detail, detail ? detail : "");
+    r->value = lr_line(b, true);
+    lv_obj_set_width(r->value, LV_SIZE_CONTENT);            /* whole, never squeezed: the title gives way */
+    lv_obj_set_flex_grow(r->value, 0);
+    lr_text(r->value, value ? value : "");
+
+    if (icon) {
+        gfx_row_icon(b, icon, gfx_app_color(title), false);
+    }
+    if (cb) {
+        lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
+    }
+    return b;
+}
+
+void gfx_list_row_set(lv_obj_t *row, const char *title, const char *detail, const char *value)
+{
+    lrow_t *r = lr_of(row);
+    if (r == NULL) {
+        return;
+    }
+    if (title) {
+        lr_title(r, title);
+    }
+    lr_text(r->detail, detail);
+    lr_text(r->value, value);
+}
+
+void gfx_row_icon(lv_obj_t *row, const char *icon, uint32_t color, bool fresh)
+{
+    lrow_t *r = lr_of(row);
+    if (r == NULL) {
+        return;
+    }
+    if (r->icon == NULL) {
+        r->icon = plain(row);
+        lv_obj_remove_flag(r->icon, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_style(r->icon, &LR.tile, 0);
+        lv_obj_set_size(r->icon, GFX_ROW_ICON, GFX_ROW_ICON);
+        lv_obj_move_to_index(r->icon, 0);                   /* the left end of the row */
+        r->glyph = lv_label_create(r->icon);
+        lv_obj_center(r->glyph);
+    }
+    if (icon) {
+        char ini[3];
+        if (icon[0] == 0) {
+            gfx_initials(r->name, ini);
+            icon = ini;
+        }
+        lv_label_set_text(r->glyph, icon);
+    }
+    lv_obj_remove_flag(r->icon, LV_OBJ_FLAG_HIDDEN);
+    /* "New" (an app only in the library, a file not opened yet): the colour as a 3 px edge on a tile one step
+     * off the row, the glyph in TEXT. The launcher's ui_icon_library_only. */
+    lv_obj_set_style_bg_color(r->icon, COL(fresh ? (r->raised ? GFX_C_CARD : GFX_C_CARD_HI) : color), 0);
+    lv_obj_set_style_border_color(r->icon, COL(color), 0);
+    lv_obj_set_style_border_width(r->icon, fresh ? 3 : 0, 0);
+    lv_obj_remove_style(r->glyph, fresh ? &LR.tile_glyph : &LR.tile_new_glyph, 0);
+    lv_obj_add_style(r->glyph, fresh ? &LR.tile_new_glyph : &LR.tile_glyph, 0);
+}
+
+lv_obj_t *gfx_row_action(lv_obj_t *row, const char *symbol, lv_event_cb_t cb, void *user)
+{
+    lrow_t *r = lr_of(row);
+    if (r == NULL) {
+        return NULL;
+    }
+    if (r->action == NULL) {
+        r->action = lv_button_create(row);
+        lv_obj_remove_style_all(r->action);
+        lv_obj_add_style(r->action, &LR.act, 0);
+        lv_obj_add_style(r->action, r->raised ? &LR.act_raised : &LR.act_flat, 0);
+        lv_obj_add_style(r->action, &LR.act_pr, LV_STATE_PRESSED);
+        lv_obj_set_size(r->action, GFX_ROW_ICON, GFX_ROW_ICON);
+        lv_obj_t *l = lv_label_create(r->action);
+        lv_obj_add_style(l, &LR.act_glyph, 0);
+        lv_obj_center(l);
+    }
+    lv_label_set_text(lv_obj_get_child(r->action, 0), symbol ? symbol : LV_SYMBOL_LIST);
+    if (cb) {
+        lv_obj_add_event_cb(r->action, cb, LV_EVENT_CLICKED, user);
+    }
+    return r->action;
+}
+
+void gfx_row_value_color(lv_obj_t *row, uint32_t color)
+{
+    lv_obj_t *v = NULL;
+    lrow_t *r = lr_of(row);
+    if (r) {
+        v = r->value;
+    } else if (row && lv_obj_get_child_count(row) >= 2 && lv_obj_check_type(lv_obj_get_child(row, 1), &lv_label_class)) {
+        v = lv_obj_get_child(row, 1);                   /* gfx_row_button(): the value is child 1 */
+    }
+    if (v) {
+        /* A local style at the default state: CHECKED (ACCENT_FG) and PRESSED (TEXT) styles still win. */
+        lv_obj_set_style_text_color(v, COL(color), LV_STATE_DEFAULT);
+    }
+}
+
+/* ---- the compact row's colour marker */
+
+#define MARK_SIZE 22
+#define MARK_PAD  20            /* the compact row's own side padding */
+
+static void mark_draw_cb(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_current_target_obj(e);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    int32_t cy = (a.y1 + a.y2) / 2;
+    lv_area_t m = {a.x1 + MARK_PAD, cy - MARK_SIZE / 2, a.x1 + MARK_PAD + MARK_SIZE - 1, cy - MARK_SIZE / 2 + MARK_SIZE - 1};
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = COL((uint32_t)(uintptr_t)lv_event_get_user_data(e));
+    d.bg_opa = LV_OPA_COVER;
+    d.radius = 6;
+    lv_draw_rect(lv_event_get_layer(e), &d, &m);
+}
+
+void gfx_row_marker(lv_obj_t *row, uint32_t color)
+{
+    if (row == NULL) {
+        return;
+    }
+    uint32_t n = lv_obj_get_event_count(row);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_event_dsc_t *d = lv_obj_get_event_dsc(row, i);
+        if (lv_event_dsc_get_cb(d) == mark_draw_cb) {
+            lv_obj_remove_event(row, i);                /* again: the new colour replaces the old */
+            break;
+        }
+    }
+    /* Drawn on the row, not a child: the row's children stay the label (0) and the value (1). */
+    lv_obj_set_style_pad_left(row, MARK_PAD + MARK_SIZE + GFX_GAP, 0);
+    lv_obj_add_event_cb(row, mark_draw_cb, LV_EVENT_DRAW_MAIN_END, (void *)(uintptr_t)color);
+    lv_obj_invalidate(row);
 }
