@@ -240,7 +240,7 @@ void gfx_kbd_focus(lv_obj_t *obj);
  * gfx_kbd_mark_escape(), Tab and arrows move the focus). Keep one key as the way out that way
  * (Alt+Esc, say) and show it on screen. `obj` must be clickable with an LV_EVENT_CLICKED
  * handler; it counts as a control that takes keys, so it gets the focus first and keeps it when
- * tapped. NULL `fn` removes it; deleting `obj` does too. At most four at a time. `fn` runs on
+ * tapped. NULL `fn` removes it; deleting `obj` does too. At most eight at a time; past that a control gets none (logged once). `fn` runs on
  * the UI task.
  */
 typedef bool (*gfx_kbd_raw_fn_t)(lv_obj_t *obj, uint8_t usage, uint8_t modifier, void *arg);

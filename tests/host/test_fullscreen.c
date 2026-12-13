@@ -650,6 +650,72 @@ static void test_header_clear_of_window(void)
     key(K_A);
 }
 
+static bool view_raw(lv_obj_t *o, uint8_t usage, uint8_t mods, void *arg)
+{
+    (void)o, (void)usage, (void)mods, (void)arg;
+    return false;           /* Esc and the rest go on to the view's navigation (the header) */
+}
+
+static int free_raw_slots(void)
+{
+    int n = 0;
+    for (int i = 0; i < MAX_RAW; i++) {
+        n += s_raw[i].obj == NULL;
+    }
+    return n;
+}
+
+/* A header with five app buttons and Return to Sentinel, over a view with its own raw keys (CCTV:
+ * Cameras, Prev, Next, Menu, Snapshot): a letter key hides the header from every one of them. */
+static void test_six_buttons(void)
+{
+    make_view();
+    gfx_kbd_set_raw(s_view, view_raw, NULL);
+    int before = free_raw_slots();
+    static const char *const N[] = {"Cameras", "Prev", "Next", "Menu", "Snapshot"};
+    lv_obj_t *b[6];
+    for (int i = 0; i < 5; i++) {
+        b[i] = gfx_button(s_actions, N[i], GFX_BTN_NORMAL, on_other, NULL);
+    }
+    b[5] = ret_btn();
+    for (int i = 0; i < 6; i++) {
+        key(K_ESC);
+        CHECK(gfx_fullscreen_shown(s_bar));
+        CHECK(free_raw_slots() == before - 6);
+        gfx_kbd_focus(b[i]);
+        CHECK(focused() == b[i]);
+        key(K_A);
+        CHECK(!gfx_fullscreen_shown(s_bar));
+        CHECK(s_other == 0 && s_left == 0);
+        CHECK(free_raw_slots() == before);
+    }
+    CHECK(lv_obj_get_index(ret_btn()) == 5);
+    CHECK(s_raw_refused == 0);
+    gfx_kbd_set_raw(s_view, NULL, NULL);
+}
+
+/* More buttons than slots: the warning is counted, and Return to Sentinel, which takes its slot first,
+ * still hides the header on a letter. */
+static void test_raw_slots_run_out(void)
+{
+    make_view();
+    gfx_kbd_set_raw(s_view, view_raw, NULL);
+    for (int i = 0; i < MAX_RAW; i++) {
+        gfx_button(s_actions, "More", GFX_BTN_NORMAL, on_other, NULL);
+    }
+    unsigned refused = s_raw_refused;
+    key(K_ESC);
+    CHECK(gfx_fullscreen_shown(s_bar));
+    CHECK(free_raw_slots() == 0);
+    CHECK(s_raw_refused > refused);
+    CHECK(focused() == ret_btn() && raw_find(ret_btn()) >= 0);
+    key(K_A);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    CHECK(s_left == 0);
+    CHECK(free_raw_slots() == MAX_RAW - 1);
+    gfx_kbd_set_raw(s_view, NULL, NULL);
+}
+
 int main(void)
 {
     lv_init();
@@ -667,7 +733,8 @@ int main(void)
     void (*cases[])(void) = {test_hidden_at_start, test_esc_esc_leaves, test_esc_enter_leaves, test_tap_tap_leaves,
                              test_tap_picture_hides, test_other_key_hides, test_timeout, test_app_button, test_peek,
                              test_not_in_front, test_delete, test_leave_deletes_view, test_peek_finger_down,
-                             test_view_is_screen, test_touch_modes, test_esc_back, test_video_rows, test_ring, test_ring_no_keyboard, test_header_clear_of_window,
+                             test_view_is_screen, test_touch_modes, test_esc_back, test_video_rows, test_ring, test_ring_no_keyboard, test_header_clear_of_window, test_six_buttons,
+                             test_raw_slots_run_out,
                              test_default_leave};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         lv_obj_clean(lv_screen_active());

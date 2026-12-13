@@ -147,11 +147,16 @@ static bool raw_key(lv_obj_t *obj, uint8_t usage, uint8_t modifier, void *arg)
     }
 }
 
+/* Raw-key slots are eight in all (gfx_kbd_set_raw): Return to Sentinel takes its slot first, so it is
+ * never the button left without one. */
 static void raw_all(fs_t *s, bool on)
 {
     uint32_t n = lv_obj_get_child_count(s->actions);
-    for (uint32_t i = 0; i < n; i++) {
-        lv_obj_t *b = lv_obj_get_child(s->actions, (int32_t)i);
+    for (uint32_t k = 0; k <= n; k++) {
+        lv_obj_t *b = k == 0 ? s->ret : lv_obj_get_child(s->actions, (int32_t)(k - 1));
+        if (k > 0 && b == s->ret) {
+            continue;
+        }
         if (lv_obj_has_flag(b, LV_OBJ_FLAG_CLICKABLE)) {
             if (on && !has_cb(b, button_clicked)) {
                 lv_obj_add_event_cb(b, button_clicked, LV_EVENT_CLICKED, s);  /* after the button's own */

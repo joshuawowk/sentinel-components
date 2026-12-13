@@ -641,6 +641,9 @@ gfx_video_open(0, 0, GFX_W, GFX_H);
 - **Any other key, a tap on the picture, or 3 s with no touch and no key** (`GFX_FULLSCREEN_MS`;
   `gfx_fullscreen_timeout()` changes it) hide the header. The key that hides it is used up. Tab and the arrows move
   between the header's buttons and keep it up. A header button hides the header before its own action runs.
+- **Raw-key slots.** While the header shows, each of its buttons takes one of `gfx_kbd_set_raw()`'s eight slots,
+  Return to Sentinel first. With a view's own raw keys, that leaves room for six app buttons. Past that, a
+  button gets no raw keys, and the console logs it once.
 - **The view** is made clickable and marked with `gfx_kbd_mark_escape()`. An app that reads keys on it
   (`gfx_kbd_set_raw()`) returns false for Esc, so that Esc reaches it. The header is deleted with the view.
 - **With the video window,** the picture keeps playing under the header. While it shows, the window shows pictures
