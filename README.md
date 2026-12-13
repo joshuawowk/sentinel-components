@@ -175,7 +175,7 @@ token) keeps working when the Tab5 switches between the launcher and the app.
 firmware (ClickUp "C5 radio service"). Every core app uses this one firmware and protocol; the
 offensive-security apps keep their own C5 firmware. An app that builds `sapp_radio` says so in its
 image (the `radio` field of `sentinel_app.h`, filled in by `sapp_core`; `CONFIG_SAPP_RADIO_IMAGE`
-overrides it, `none` for none), and the launcher's companion radio firmware manager puts the
+overrides it, `none` for none; an app with `CONFIG_SAPP_NET_C5` and no image set gets none since v0.30.1), and the launcher's companion radio firmware manager puts the
 radio service on the C5 before it starts the app. Each release carries the service as
 `c5-radio-uart.bin` (link on UART0: the wiring to the Tab5, or a C5 board's USB-UART bridge on
 USB-A) and `c5-radio-usb.bin` (link on the C5's own USB port), merged images written at offset 0,
@@ -345,7 +345,9 @@ second Wi-Fi radio gets the saved network on whichever radio reaches it (`sapp_n
 Wi-Fi radios").
 
 - **Adopting the C5 (since v0.30.0):** an app that uses Wi-Fi sets `CONFIG_SAPP_NET_C5=y` and
-  lists `sapp_radio` and `sapp_usbserial` in `EXTRA_COMPONENT_DIRS`; `net_start()` then opens a
+  lists `sapp_radio` and `sapp_usbserial` in `EXTRA_COMPONENT_DIRS`. On v0.30.0 it also sets
+  `CONFIG_SAPP_RADIO_IMAGE="none"`, so the launcher never re-flashes the C5 for it; from v0.30.1 that is the default
+  with `CONFIG_SAPP_NET_C5` (keeping the line does no harm). `net_start()` then opens a
   C5 on USB-A (any C5 adapter: the C5's own USB port, CH34x, CP210x) and registers its bridge,
   with no code in the app (`sapp_net.h`, "The C5 without app code"). Setting `c5_wifi`: `usb`
   (default), `uart` (the wiring from Kconfig) or `off`. The C5 carries Wi-Fi only while it runs
