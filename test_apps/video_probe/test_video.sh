@@ -157,6 +157,34 @@ S=$(run vstat)
 has "full screen: a tap on Return to Sentinel leaves" "full=0 bar=0 leaves=2" "$S"
 run vstop >/dev/null
 
+# ---- the same view drawn with LVGL paused (recipe B: the app reads its taps and calls the peek itself)
+has "paused view opens" "ok: vfull paused" "$(run vfull paused)"
+sleep 1.5
+S=$(run vstat)
+has "paused: LVGL paused, header away" "full=1 bar=0 leaves=2 paused=1" "$S"
+P1=$(field "$S" pframes)
+[ "${P1:-0}" -gt 3 ] 2>/dev/null && pass "paused: the app draws frames ($P1)" || fail "paused: the app draws frames" "$S"
+run vpeek >/dev/null
+sleep 0.8
+S=$(run vstat)
+has "paused: a peek shows the header and unpauses LVGL" "bar=1 leaves=2 paused=0" "$S"
+shot paused1
+color "paused: header drawn" "$OUT/paused1.png" 700 36 0d1014 12
+sleep 3.5
+S=$(run vstat)
+has "paused: header hides after 3 s, LVGL paused again" "bar=0 leaves=2 paused=1" "$S"
+P2=$(field "$S" pframes)
+sleep 1
+P3=$(field "$(run vstat)" pframes)
+[ "${P3:-0}" -gt "${P2:-0}" ] 2>/dev/null && pass "paused: the app draws again ($P2 -> $P3)" || fail "paused: the app draws again" "$P2 -> $P3"
+run vpeek hold >/dev/null
+sleep 1.2
+S=$(run vstat)
+has "paused: the lift of the finger that showed it does not hide it" "bar=1 paused=0" "$S"
+rkey 0x29
+S=$(run vstat)
+has "paused: Esc leaves" "full=0 bar=0 leaves=3 paused=0" "$S"
+
 # ---- frame rates, full screen
 for spec in "yuv420 640 360" "yuv420 1280 720" "rgb565 1280 720" "rgb565 1920 1080" "rgb888 640 360"; do
     run vstop >/dev/null

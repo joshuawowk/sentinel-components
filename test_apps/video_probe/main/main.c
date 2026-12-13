@@ -22,6 +22,12 @@
  *                          it and the full-screen header (gfx_fullscreen_bar): a tap or Esc shows the
  *                          header for 3 s, Esc again (or Return to Sentinel) leaves back to this screen.
  *                          vplay draws into it; while the header shows the window steps aside.
+ *   vfull paused           the same view drawn the paused way: gfx_pause(true) and solid green frames
+ *                          from a task, as a game or a mirror draws
+ *   vpeek [hold]           what such an app does on a tap or Esc it reads itself: gfx_fullscreen_peek()
+ *                          (its change callback stops the drawing and unpauses LVGL; when the header hides
+ *                          the task pauses LVGL and draws again). "hold": a finger is down for 600 ms
+ *                          from just before the peek, whose lift must not hide the header.
  *
  * plus sapp_gfx's commands (video, shot, kbd, tap, perf...).
  */
@@ -49,6 +55,8 @@ static lv_obj_t *s_area, *s_count, *s_dialog, *s_back;
 static lv_obj_t *s_main, *s_full, *s_full_bar;  /* vfull: the probe's screen, the full-screen view and its header */
 static lv_obj_t *volatile s_pic;                /* where the LVGL way draws: s_area, or s_full */
 static volatile uint32_t s_backs, s_leaves;
+static volatile bool s_pmode, s_pdraw, s_pbusy, s_presume;   /* vfull paused */
+static volatile uint32_t s_pframes;
 
 static struct {
     volatile bool run, stop;
@@ -151,6 +159,13 @@ static void full_off(void)
     if (!s_full) {
         return;
     }
+    if (s_pmode) {
+        s_pmode = s_pdraw = false;          /* the drawing task ends */
+        while (s_pbusy) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        gfx_pause(false);
+    }
     gfx_video_close();
     lv_screen_load(s_main);
     lv_obj_t *scr = lv_obj_get_screen(s_full);
@@ -165,6 +180,50 @@ static void on_full_leave(lv_event_t *e)
     (void)e;
     s_leaves++;
     full_off();
+}
+
+/* vfull paused: the frames, drawn by the CPU into the back buffer while LVGL is paused. */
+static void paused_task(void *arg)
+{
+    (void)arg;
+    while (s_pmode) {
+        if (s_presume) {
+            s_presume = false;
+            gfx_pause(true);
+            s_pdraw = true;
+        }
+        if (s_pdraw) {
+            s_pbusy = true;
+            if (s_pdraw) {
+                board_framebuffer_wait();
+                uint16_t *fb = board_framebuffer_back();
+                for (int i = 0; i < BOARD_LCD_W * BOARD_LCD_H; i++) {
+                    fb[i] = 0x07E0;         /* green */
+                }
+                board_framebuffer_commit(0, BOARD_LCD_H);
+                board_framebuffer_swap();
+                s_pframes++;
+            }
+            s_pbusy = false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    vTaskDelete(NULL);
+}
+
+/* The header's change callback for the paused view (recipe B). */
+static void on_paused_bar(bool shown, void *user)
+{
+    (void)user;
+    if (shown) {
+        s_pdraw = false;                    /* stop drawing, then give LVGL the panel */
+        while (s_pbusy) {
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        gfx_pause(false);
+    } else if (s_pmode) {
+        s_presume = true;                   /* the drawing task pauses LVGL and draws again */
+    }
 }
 
 static esp_err_t full_on(void)
@@ -184,6 +243,27 @@ static esp_err_t full_on(void)
     lv_screen_load(scr);
     s_pic = s_full;
     return gfx_video_open(0, 0, GFX_W, GFX_H);
+}
+
+static esp_err_t full_on_paused(void)
+{
+    if (s_full) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = full_on();
+    gfx_video_close();
+    if (err != ESP_OK) {
+        return err;
+    }
+    gfx_fullscreen_on_change(s_full_bar, on_paused_bar, NULL);
+    s_pframes = 0;
+    s_pmode = true;
+    s_presume = true;
+    if (xTaskCreate(paused_task, "vpaused", 4096, NULL, 4, NULL) != pdPASS) {
+        s_pmode = false;
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
 }
 
 /* ------------------------------------------------------------ pictures */
@@ -386,12 +466,15 @@ static void cmd_vback(int argc, char **argv)
 
 static void cmd_vfull(int argc, char **argv)
 {
-    bool on = argc > 1 && !strcmp(argv[1], "on");
+    const char *how = argc > 1 ? argv[1] : "off";
     gfx_lock();
     esp_err_t err = ESP_OK;
-    if (on) {
+    if (!strcmp(how, "on")) {
         err = full_on();
+    } else if (!strcmp(how, "paused")) {
+        err = full_on_paused();
     } else {
+        how = "off";
         full_off();
     }
     gfx_unlock();
@@ -399,7 +482,23 @@ static void cmd_vfull(int argc, char **argv)
         console_err("vfull %s", esp_err_to_name(err));
         return;
     }
-    console_ok("vfull %s", on ? "on" : "off");
+    console_ok("vfull %s", how);
+}
+
+static void cmd_vpeek(int argc, char **argv)
+{
+    if (!s_full) {
+        console_err("no full-screen view (vfull on|paused)");
+        return;
+    }
+    if (argc > 1 && !strcmp(argv[1], "hold")) {
+        gfx_inject_start(640, 500, 640, 500, 600);  /* a finger down for 600 ms, still down at the peek */
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    gfx_lock();
+    gfx_fullscreen_peek(s_full_bar);
+    gfx_unlock();
+    console_ok("vpeek");
 }
 
 static void cmd_vstat(int argc, char **argv)
@@ -413,10 +512,10 @@ static void cmd_vstat(int argc, char **argv)
     bool full = s_full != NULL, bar = full && gfx_fullscreen_shown(s_full_bar);
     gfx_unlock();
     console_ok("vstat playing=%d shown=%u aside=%u failed=%u fps=%u.%u last=%s backs=%u dialog=%d showing=%d "
-               "full=%d bar=%d leaves=%u",
+               "full=%d bar=%d leaves=%u paused=%d pframes=%u",
                s_play.run, (unsigned)s_play.shown, (unsigned)s_play.aside, (unsigned)s_play.failed, fps10 / 10,
                fps10 % 10, esp_err_to_name(s_play.last_err), (unsigned)s_backs, dlg, gfx_video_showing(), full, bar,
-               (unsigned)s_leaves);
+               (unsigned)s_leaves, gfx_paused(), (unsigned)s_pframes);
 }
 
 void app_main(void)
@@ -432,7 +531,8 @@ void app_main(void)
     console_register("vdialog", "vdialog on|off: a dialog over the screen", cmd_vdialog);
     console_register("vback", "vback: as if Back were tapped", cmd_vback);
     console_register("vstat", "vstat: playing state and counts", cmd_vstat);
-    console_register("vfull", "vfull on|off: a full-screen view with the full-screen header", cmd_vfull);
+    console_register("vfull", "vfull on|paused|off: a full-screen view with the full-screen header", cmd_vfull);
+    console_register("vpeek", "vpeek [hold]: show the full-screen header as a paused app does", cmd_vpeek);
     esp_err_t err = board_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "board init failed: %s", esp_err_to_name(err));

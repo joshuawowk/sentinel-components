@@ -411,6 +411,68 @@ static void test_leave_deletes_view(void)
     }
 }
 
+/* A paused view reads the tap itself and peeks while the finger is still down; when LVGL then sees the finger
+ * lift, that is not a tap on the picture (it would hide the header at once). The next tap is. */
+static void test_peek_finger_down(void)
+{
+    make_view();
+    s_ptr.x = 640;
+    s_ptr.y = 500;
+    s_ptr.down = true;
+    lv_indev_read(s_ptr_indev);
+    gfx_fullscreen_peek(s_bar);
+    lv_indev_read(s_ptr_indev);
+    s_ptr.down = false;
+    lv_indev_read(s_ptr_indev);
+    lv_timer_handler();
+    CHECK(gfx_fullscreen_shown(s_bar));
+    CHECK(s_hides == 0);
+    wait_ms(200);
+    tap_at(640, 500);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+
+    /* The same with LVGL seeing the finger only after the peek (it was paused until then). */
+    gfx_fullscreen_peek(s_bar);
+    wait_ms(50);
+    s_ptr.down = true;
+    lv_indev_read(s_ptr_indev);
+    wait_ms(400);                                   /* held a while */
+    s_ptr.down = false;
+    lv_indev_read(s_ptr_indev);
+    lv_timer_handler();
+    CHECK(gfx_fullscreen_shown(s_bar));
+}
+
+/* The view may be the screen itself: a tap and Esc show the header, Esc again leaves, and a screen deleted
+ * with its header shown takes the header along. */
+static void test_view_is_screen(void)
+{
+    s_left = 0;
+    lv_obj_t *home = lv_screen_active();
+    lv_obj_t *scr = lv_obj_create(NULL);
+    lv_screen_load(scr);
+    uint32_t n = lv_obj_get_child_count(lv_layer_top());
+    lv_obj_t *bar = gfx_fullscreen_bar(scr, "Game", NULL, on_leave, &s_left);
+    attach();
+    tap_at(640, 400);
+    CHECK(gfx_fullscreen_shown(bar));
+    tap_at(640, 400);                               /* a double tap: the second is the same touch */
+    CHECK(gfx_fullscreen_shown(bar));
+    wait_ms(200);
+    tap_at(640, 400);
+    CHECK(!gfx_fullscreen_shown(bar));
+    key(K_ESC);
+    CHECK(gfx_fullscreen_shown(bar));
+    key(K_ESC);
+    CHECK(s_left == 1);
+    key(K_ESC);
+    CHECK(gfx_fullscreen_shown(bar));
+    lv_screen_load(home);
+    lv_obj_delete(scr);
+    CHECK(lv_obj_get_child_count(lv_layer_top()) == n);
+    wait_ms(4000);
+}
+
 int main(void)
 {
     lv_init();
@@ -427,7 +489,8 @@ int main(void)
 
     void (*cases[])(void) = {test_hidden_at_start, test_esc_esc_leaves, test_esc_enter_leaves, test_tap_tap_leaves,
                              test_tap_picture_hides, test_other_key_hides, test_timeout, test_app_button, test_peek,
-                             test_not_in_front, test_delete, test_leave_deletes_view,
+                             test_not_in_front, test_delete, test_leave_deletes_view, test_peek_finger_down,
+                             test_view_is_screen,
                              test_default_leave};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         lv_obj_clean(lv_screen_active());

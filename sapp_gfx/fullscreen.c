@@ -14,6 +14,7 @@
 
 #define SLIDE_MS 180            /* the header's slide in from above */
 #define CHECK_MS 100            /* how often the timeout and the screen are checked while it shows */
+#define PRESS_GRACE_MS 150      /* a press on the picture this soon after the header showed is the one that showed it */
 
 /* HID usages the header's buttons hand back to kbd.c as navigation (gfx_kbd_set_raw). */
 enum {
@@ -27,6 +28,7 @@ typedef struct {
     gfx_fullscreen_cb_t cb;
     void *user;
     uint32_t timeout_ms;
+    uint32_t shown_ms, press_ms;    /* lv_tick_get() when it last showed, and of the last press on the view */
     bool shown;
 } fs_t;
 
@@ -157,6 +159,7 @@ static void show(fs_t *s)
     lv_obj_remove_flag(s->bar, LV_OBJ_FLAG_HIDDEN);
     raw_all(s, true);
     gfx_kbd_focus(s->ret);
+    s->shown_ms = lv_tick_get();
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, s->bar);
@@ -173,11 +176,19 @@ static void show(fs_t *s)
 static void view_clicked(lv_event_t *e)
 {
     fs_t *s = lv_event_get_user_data(e);
-    if (s->shown) {
-        hide(s);
-    } else {
+    if (!s->shown) {
         show(s);
+    } else if ((int32_t)(s->press_ms - s->shown_ms) >= PRESS_GRACE_MS) {
+        hide(s);
     }
+    /* else: the finger that showed it, still down when the header came (a paused view reads the tap itself and
+     * peeks before LVGL sees the finger lift). Its lift is not a tap on the picture. */
+}
+
+static void view_pressed(lv_event_t *e)
+{
+    fs_t *s = lv_event_get_user_data(e);
+    s->press_ms = lv_tick_get();
 }
 
 static void view_deleted(lv_event_t *e)
@@ -195,6 +206,7 @@ static void bar_deleted(lv_event_t *e)
     }
     lv_anim_delete(s->bar, NULL);
     if (s->view) {
+        lv_obj_remove_event_cb_with_user_data(s->view, view_pressed, s);
         lv_obj_remove_event_cb_with_user_data(s->view, view_clicked, s);
         lv_obj_remove_event_cb_with_user_data(s->view, view_deleted, s);
     }
@@ -235,6 +247,7 @@ lv_obj_t *gfx_fullscreen_bar(lv_obj_t *view, const char *title, lv_obj_t **actio
 
     lv_obj_add_flag(view, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(view, LV_OBJ_FLAG_CLICK_FOCUSABLE);
+    lv_obj_add_event_cb(view, view_pressed, LV_EVENT_PRESSED, s);
     lv_obj_add_event_cb(view, view_clicked, LV_EVENT_CLICKED, s);
     lv_obj_add_event_cb(view, view_deleted, LV_EVENT_DELETE, s);
     gfx_kbd_mark_escape(view);

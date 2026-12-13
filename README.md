@@ -628,8 +628,9 @@ gfx_video_open(0, 0, GFX_W, GFX_H);
   top 72 px. Return to Sentinel (`gfx_return_button()` with your `leave_cb`) is its right-most button and has the
   keyboard focus.
 - **A second Esc, Enter, or a tap on Return to Sentinel leaves.** `leave_cb` NULL calls
-  `sapp_return_to_launcher()`; a view reached from another screen (a camera from the grid, a game from the
-  library) passes a callback that goes back there, or asks first.
+  `sapp_return_to_launcher()`; pass your own to save or ask first. Where the second Esc goes in a view reached from
+  another screen (a camera from the grid, a game from the library) is still open (Sentinel-Tab5 `docs/design/ui.md`,
+  "Open: full-screen views").
 - **Any other key, a tap on the picture, or 3 s with no touch and no key** (`GFX_FULLSCREEN_MS`;
   `gfx_fullscreen_timeout()` changes it) hide the header. The key that hides it is used up. Tab and the arrows move
   between the header's buttons and keep it up. A header button hides the header before its own action runs.
@@ -639,13 +640,16 @@ gfx_video_open(0, 0, GFX_W, GFX_H);
   [Video window](#video-window)): draw the picture the LVGL way meanwhile, as for a dialog. The window comes back
   with the first picture after the header hides.
 - **With LVGL paused** (`gfx_pause(true)`, the app draws the panel and reads touch and keys itself): on a tap or Esc,
-  call `gfx_fullscreen_peek(bar)`. `gfx_fullscreen_on_change(bar, cb, user)` calls `cb(true, user)` before the
-  header shows (stop drawing, then `gfx_pause(false)`) and `cb(false, user)` after it hides, on the UI task (set a
-  flag; the drawing task calls `gfx_pause(true)` and draws again). LVGL shows the view's screen while the header is
-  up, so give it the last picture or a dark background.
+  call `gfx_fullscreen_peek(bar)` with `gfx_lock()` held. `gfx_fullscreen_on_change(bar, cb, user)` calls
+  `cb(true, user)` before the header shows: stop drawing, then `gfx_pause(false)`. It calls `cb(false, user)` after
+  the header hides: set a flag, and the drawing task calls `gfx_pause(true)` and draws again. The callback runs on
+  the task that showed or hid the header: yours for peek and hide, the UI task for a tap, a key or the timeout. A
+  finger still down when the header shows doesn't count as a tap on the picture when it lifts. LVGL shows the
+  view's screen while the header is up, so give it the last picture or a dark background.
 - `gfx_fullscreen_shown()`, `gfx_fullscreen_hide()`. Host tests: `tests/host/test_fullscreen.c` (Esc, Enter, taps,
-  other keys, the timeout, an app button, peek, a view not in front, deleting the view, the default way out).
-  Device test: `test_apps/video_probe`'s `vfull on|off`.
+  other keys, the timeout, an app button, peek with a finger down, a view not in front, the screen as the view,
+  deleting the view, the default way out). Device test: `test_apps/video_probe`'s `vfull on|paused|off` and `vpeek`
+  (`test_video.sh`).
 
 ## Audio
 
