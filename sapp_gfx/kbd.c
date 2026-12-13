@@ -56,6 +56,9 @@ static lv_obj_t *s_prompt;              /* "turn the screen?" */
 static bool s_offered;
 static void (*s_on_turn)(int);          /* gfx_kbd_offer_rotation(); NULL: never ask */
 static QueueHandle_t s_injected;        /* gfx_kbd_inject(): LVGL keys, delivered as they are */
+static lv_obj_t *s_resume_focus;        /* the focus when the keyboard went away, for when it comes back */
+static lv_obj_t *s_init_focus;          /* the control the app last focused with gfx_kbd_focus(), kept across syncs */
+static bool s_resuming;                 /* the keyboard went away and the group is empty: the next sync is a return */
 static volatile int64_t s_remote_until;  /* gfx_kbd_remote_key(): a keyboard elsewhere counts as attached until then */
 
 #define REMOTE_HOLD_US (60 * 1000000LL)
@@ -86,6 +89,12 @@ static void focus_watch(lv_event_t *e)
     }
     if (lv_event_get_target(e) == s_app_focus) {
         s_app_focus = NULL;     /* gone: a later object at the same address must not inherit the focus */
+    }
+    if (lv_event_get_target(e) == s_resume_focus) {
+        s_resume_focus = NULL;
+    }
+    if (lv_event_get_target(e) == s_init_focus) {
+        s_init_focus = NULL;
     }
 }
 
@@ -540,8 +549,35 @@ static void sync_group(void)
             kept = true;
         }
     }
+    /* The keyboard came back after the remote-key hold ran out (or was unplugged): the group was emptied,
+     * and the first control in it is not where the user was. Back to where the focus was, else to what the
+     * app focused first, else to the control Esc presses (issue 130); never to the first text field just
+     * because it is first. A dialog keeps its own default (its text field). */
+    lv_obj_t *esc = NULL;
+    if (s_resuming && !kept) {
+        for (int i = 0; i < n && !kept; i++) {
+            if (s_resume_focus && now[i] == s_resume_focus) {
+                keep = s_resume_focus;
+                kept = true;
+            }
+        }
+        for (int i = 0; i < n && !kept; i++) {
+            if (s_init_focus && now[i] == s_init_focus) {
+                keep = s_init_focus;
+                kept = true;
+            }
+        }
+        if (!kept && scope == lv_screen_active()) {
+            lv_obj_t *m = find_escape(scope);
+            for (int i = 0; i < n && m && !esc; i++) {
+                esc = now[i] == m && usable(m) ? m : NULL;
+            }
+        }
+    }
+    s_resuming = false;
+    s_resume_focus = NULL;
     s_focus_lost = false;
-    lv_obj_t *f = kept ? keep : default_focus(scope, now, n, false);
+    lv_obj_t *f = kept ? keep : esc ? esc : default_focus(scope, now, n, false);
     if (f) {
         lv_group_focus_obj(f);
     }
@@ -1267,6 +1303,8 @@ static void tick(lv_timer_t *t)
     if (present != s_connected) {
         s_connected = present;
         if (!present) {
+            s_resume_focus = s_focus_lost ? NULL : lv_group_get_focused(s_group);
+            s_resuming = true;
             lv_group_remove_all_objs(s_group);      /* no focus outlines without a keyboard */
             s_ncands = 0;
             s_scope = NULL;
@@ -1336,6 +1374,14 @@ static const char *first_words(lv_obj_t *o, int depth)
         }
     }
     return NULL;
+}
+
+/* What `kbd` calls a control: the name it is known by (a list row's title, not its tile's initials), else the
+ * first words inside it (issue 129). */
+static const char *name_of(lv_obj_t *o)
+{
+    const char *t = known_as(o, 0);
+    return t ? t : first_words(o, 0);
 }
 
 /* kbd                state and the last keys received
@@ -1408,13 +1454,13 @@ static void cmd_kbd(int argc, char **argv)
         lv_obj_get_coords(f, &a);
         /* the first words inside tell which control it is; never a password's */
 #if LV_USE_TEXTAREA
-        const char *text = is_textarea(f) ? lv_textarea_get_text(f) : first_words(f, 0);
+        const char *text = is_textarea(f) ? lv_textarea_get_text(f) : name_of(f);
         if (secret) {
             snprintf(hidden, sizeof(hidden), "(password, %u chars)", (unsigned)strlen(text ? text : ""));
             text = hidden;
         }
 #else
-        const char *text = first_words(f, 0);
+        const char *text = name_of(f);
         (void)hidden;
 #endif
         text = text ? text : "";
@@ -1485,6 +1531,10 @@ static void app_focus(lv_obj_t *obj, bool scroll)
         return;
     }
     s_app_focus = obj;
+    if (scroll) {
+        s_init_focus = obj;     /* gfx_kbd_focus(), not a tap on a field */
+        add_marker(obj, focus_watch);
+    }
     if (lv_obj_get_group(obj) == s_group && lv_group_get_focused(s_group) == obj) {
         return;     /* refocusing would send FOCUSED again, and a handler that calls this would recurse */
     }
