@@ -94,7 +94,9 @@ static void compact_rows(lv_obj_t *card)
 void app_main(void)
 {
     gfx_early_init();
-    sapp_init(&(sapp_info_t){.name = "Theme gallery", .id = "gallery"});
+    /* sapp_init() keeps the pointer: static, not a compound literal that ends with app_main. */
+    static const sapp_info_t info = {.name = "Theme gallery", .id = "gallery"};
+    sapp_init(&info);
     /* The order every app uses: gfx_init() needs the panel (board_display_init()) and touch. */
     esp_err_t err = board_init();
     if (err != ESP_OK) {
@@ -108,6 +110,7 @@ void app_main(void)
     }
     board_touch_init();
     gfx_init();
+    gfx_register_cmds();                /* shot, tap, drag, settle: the bench takes its screenshots with them */
 
     gfx_lock();
     lv_obj_t *scr = lv_screen_active();
