@@ -611,7 +611,16 @@ int radio_wifi_netif_scan(void *ctx, radio_wifi_netif_add_t add, void *arg, uint
         drive_end();
     }
     int count = -1;
-    if (rc == SRP_OK && xSemaphoreTake(s_scan_done, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) {
+    int64_t t0 = esp_timer_get_time();
+    bool done = rc == SRP_OK && xSemaphoreTake(s_scan_done, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
+    if (rc != SRP_OK) {
+        ESP_LOGW(TAG, "scan: not started (%s)", srp_err_str(rc));
+    } else if (!done) {
+        ESP_LOGW(TAG, "scan: no result from the C5 within %u ms", (unsigned)timeout_ms);
+    } else {
+        ESP_LOGI(TAG, "scan: the C5 took %u ms", (unsigned)((esp_timer_get_time() - t0) / 1000));
+    }
+    if (done) {
         srp_wifi_ap_t *page = heap_caps_malloc(8 * sizeof(*page), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         uint16_t off = 0, total = 0;
         size_t n = 0;

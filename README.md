@@ -355,7 +355,7 @@ Wi-Fi radios").
   alone from then on (`sapp_radio.h`, "Sharing the C5 with sapp_net"). The cost, measured on two
   apps (SSH, Screen Streamer): about 130 KB of flash and 9 KB of static internal RAM, plus the
   task stacks of the C5 link and the USB host (about 24 KB, internal RAM). Once opted in,
-  `net_scan()` asks the C5 too: up to 8 s longer and about 3 KB more stack on the calling task.
+  `net_scan()` asks the C5 too: up to 20 s longer and about 3 KB more stack on the calling task.
 - **By hand (before v0.30.0, still works):** `sapp_radio_wifi_netif.h` has the lines an app adds
   to register the bridge itself.
 - **Screen:** `sapp_netui` (`netui_wifi_open()`) is the shared Wi-Fi screen. It lists the

@@ -894,6 +894,8 @@ static bool c6_scan(scan_acc_t *a)
     return true;
 }
 
+#define NET_X_SCAN_MS 20000
+
 int net_scan(net_ap_t *out, int max)
 {
     char saved[33] = "";
@@ -902,7 +904,10 @@ int net_scan(net_ap_t *out, int max)
     bool any = c6_scan(&a);
     /* The second radio (the C5) also lists the 5 GHz networks the C6 cannot hear. */
     const net_extra_t *x = np_on() && !s_x_gone ? net_extra_get(s_wx) : NULL;
-    if (x && x->scan && x->scan(x->ctx, x_found, &a, 8000) >= 0) {
+    /* 20 s: the C5 scans both bands, and while it carries a network it returns to that
+     * network's channel between channels; 5 GHz DFS channels are listened to, not probed.
+     * On the bench (2026-12-13) that ran past 8 s. */
+    if (x && x->scan && x->scan(x->ctx, x_found, &a, NET_X_SCAN_MS) >= 0) {
         any = true;
     }
     if (!any) {

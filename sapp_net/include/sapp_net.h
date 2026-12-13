@@ -86,7 +86,8 @@ void net_c6_expected(char *out, size_t len);
 
 /* Blocking. Returns the number of networks found, strongest first, or -1 when the C6 is not up.
  * With a second Wi-Fi radio that can scan now (the C5), its networks are merged in, so 5 GHz-only
- * networks are listed too (net_ap_t.radios says which radio heard each); that adds a few seconds.
+ * networks are listed too (net_ap_t.radios says which radio heard each); that adds up to 20 s
+ * (the C5 scans both bands; while it carries a network, it returns to that channel between them).
  * Not from the event task. */
 int net_scan(net_ap_t *out, int max);
 /* Blocking. On success the credentials are saved and used at the next boot. */

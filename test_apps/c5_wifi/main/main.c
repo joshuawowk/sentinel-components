@@ -93,6 +93,7 @@ void app_main(void)
     }
     board_touch_init();
     gfx_init();
+    gfx_register_cmds();    /* shot, tap: the device test takes screenshots of the Wi-Fi screen */
     net_start();       /* opens the C5 too (CONFIG_SAPP_NET_C5) */
     net_register_cmds();
     console_register("c5claim", "c5claim: claim the C5 for the app (device test)", cmd_c5claim);
