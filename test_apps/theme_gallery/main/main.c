@@ -35,8 +35,9 @@ static void standard_rows(lv_obj_t *list)
 {
     lv_obj_t *r = gfx_list_row(list, "", "Retro Plus", "v0.1.0  " LV_SYMBOL_BULLET "  1.4 MB  " LV_SYMBOL_BULLET
                                "  started 3 days ago", "On the Tab5", on_row, NULL);
+    gfx_row_value_color(r, GFX_C_OK);
     gfx_row_action(r, NULL, on_action, "Retro Plus: actions");
-    r = gfx_list_row(list, "", "Room Sentry", "6f53cba  " LV_SYMBOL_BULLET "  3.0 MB  " LV_SYMBOL_BULLET
+    r = gfx_list_row(list, "", "Room Sentry", "6f53cba  " LV_SYMBOL_BULLET "  " LV_SYMBOL_SD_CARD "  3.0 MB  " LV_SYMBOL_BULLET
                      "  never started", "In the library", on_row, NULL);
     gfx_row_icon(r, NULL, gfx_app_color("Room Sentry"), true);
     gfx_row_action(r, NULL, on_action, "Room Sentry: actions");
@@ -52,12 +53,14 @@ static void standard_rows(lv_obj_t *list)
     static const char *const APPS[] = {"Camera Bench", "Asset Inventory", "Screen Streamer", "Audio Toolkit",
                                        "Field Reference", "MeshCore", "Network Toolkit", "Serial Console"};
     for (size_t i = 0; i < sizeof(APPS) / sizeof(APPS[0]); i++) {
-        char sub[48];
-        snprintf(sub, sizeof(sub), "v0.%u.0  " LV_SYMBOL_BULLET "  %u.%u MB", (unsigned)(i + 1), (unsigned)(1 + i % 3),
-                 (unsigned)(i * 3 % 10));
+        char sub[64];
+        snprintf(sub, sizeof(sub), "v0.%u.0  " LV_SYMBOL_BULLET "  %s%u.%u MB", (unsigned)(i + 1),
+                 i % 3 ? "" : LV_SYMBOL_SD_CARD "  ", (unsigned)(1 + i % 3), (unsigned)(i * 3 % 10));
         r = gfx_list_row(list, "", APPS[i], sub, i % 3 ? "On the Tab5" : "In the library", on_row, NULL);
         if (i % 3 == 0) {
             gfx_row_icon(r, NULL, gfx_app_color(APPS[i]), true);
+        } else {
+            gfx_row_value_color(r, GFX_C_OK);
         }
         gfx_row_action(r, NULL, on_action, (void *)APPS[i]);
     }
@@ -82,7 +85,7 @@ static void compact_rows(lv_obj_t *card)
     gfx_label(card, "lv_list", GFX_F_LG, GFX_C_ACCENT);
     lv_obj_t *ls = lv_list_create(card);
     lv_obj_set_width(ls, lv_pct(100));
-    lv_obj_set_height(ls, 2 * GFX_ROW_H_COMPACT + GFX_ROW_GAP + 12);
+    lv_obj_set_height(ls, 2 * GFX_ROW_H_COMPACT + GFX_ROW_GAP_COMPACT + 12);
     lv_list_add_text(ls, "Section");
     for (int i = 0; i < 3; i++) {
         char t[24];
@@ -94,7 +97,7 @@ static void compact_rows(lv_obj_t *card)
 void app_main(void)
 {
     gfx_early_init();
-    /* sapp_init() keeps the pointer: static, not a compound literal that ends with app_main. */
+    /* static: before v0.30.0 sapp_init() kept the pointer, and a compound literal died with app_main */
     static const sapp_info_t info = {.name = "Theme gallery", .id = "gallery"};
     sapp_init(&info);
     /* The order every app uses: gfx_init() needs the panel (board_display_init()) and touch. */

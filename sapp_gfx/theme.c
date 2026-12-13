@@ -344,14 +344,14 @@ static void init_styles(void)
 
     /* list: since v0.30.0 the launcher's compact rows (the Storage page): separate rows 10 px apart on the
      * list's surface, CARD (CARD_HI when the list is on a card), radius 14, at least 64 high, padding 20 at
-     * the sides. The list itself is transparent, with 6 px of room for the keyboard focus ring. */
+     * the sides, 16 apart. The list itself is transparent, with 6 px of room for the keyboard focus ring. */
     lv_style_init(&S.list);
     lv_style_set_bg_opa(&S.list, LV_OPA_TRANSP);
     lv_style_set_border_width(&S.list, 0);
     lv_style_set_radius(&S.list, 0);
     lv_style_set_pad_all(&S.list, GFX_ROW_RING_ROOM);
     lv_style_set_margin_hor(&S.list, -GFX_ROW_RING_ROOM);  /* as gfx_list(): in a flex column the rows end on its edges */
-    lv_style_set_pad_row(&S.list, GFX_ROW_GAP);
+    lv_style_set_pad_row(&S.list, GFX_ROW_GAP_COMPACT);
     lv_style_set_text_color(&S.list, COL(GFX_C_TEXT));
     lv_style_init(&S.list_btn);
     lv_style_set_border_width(&S.list_btn, 0);
@@ -1336,6 +1336,8 @@ static void rf_init(void)
     lv_style_set_pad_hor(&RF.compact, 20);
     lv_style_set_pad_ver(&RF.compact, 12);
     lv_style_set_pad_column(&RF.compact, GFX_GAP);
+    /* 16 px between compact rows in a gfx_list() (10): the Storage page's gap */
+    lv_style_set_margin_bottom(&RF.compact, GFX_ROW_GAP_COMPACT - GFX_ROW_GAP);
 }
 
 /* A row as a button: NORMAL's states, then the row's fill for its surface. Returns whether it is raised.
@@ -1843,6 +1845,21 @@ lv_obj_t *gfx_row_action(lv_obj_t *row, const char *symbol, lv_event_cb_t cb, vo
         lv_obj_add_event_cb(r->action, cb, LV_EVENT_CLICKED, user);
     }
     return r->action;
+}
+
+void gfx_row_value_color(lv_obj_t *row, uint32_t color)
+{
+    lv_obj_t *v = NULL;
+    lrow_t *r = lr_of(row);
+    if (r) {
+        v = r->value;
+    } else if (row && lv_obj_get_child_count(row) >= 2 && lv_obj_check_type(lv_obj_get_child(row, 1), &lv_label_class)) {
+        v = lv_obj_get_child(row, 1);                   /* gfx_row_button(): the value is child 1 */
+    }
+    if (v) {
+        /* A local style at the default state: CHECKED (ACCENT_FG) and PRESSED (TEXT) styles still win. */
+        lv_obj_set_style_text_color(v, COL(color), LV_STATE_DEFAULT);
+    }
 }
 
 /* ---- the compact row's colour marker */

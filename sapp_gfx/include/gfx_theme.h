@@ -91,7 +91,8 @@ extern "C" {
 #define GFX_ROW_H         84    /* a standard row (gfx_list_row): icon tile, title, second line */
 #define GFX_ROW_H_COMPACT 64    /* a compact row (gfx_row_button, the theme's lv_list): title and a value */
 #define GFX_ROW_ICON      52    /* a standard row's icon tile, and its row action button */
-#define GFX_ROW_GAP       10    /* between the rows of a list (gfx_list, lv_list) */
+#define GFX_ROW_GAP       10    /* between the standard rows of a list (gfx_list) */
+#define GFX_ROW_GAP_COMPACT 16  /* between compact rows (gfx_row_button in a gfx_list, lv_list): the Storage page's */
 #define GFX_RADIUS_ROW    14    /* a list row */
 
 /*
@@ -312,8 +313,9 @@ lv_obj_t *gfx_empty_state(lv_obj_t *parent, const char *text);
  * main text on the left (F_MD; TEXT, and ACCENT_FG once the row is CHECKED), one line that ends in "..." and
  * takes the free width. `value` (NULL or "" for none) is the secondary text at the right end (F_SM, MUTED; a
  * size, a date, "Saved"; end it with LV_SYMBOL_RIGHT for a row that opens something), whole and never
- * squeezed. `cb` (may be NULL) is called on LV_EVENT_CLICKED. Pressed is one step lighter (CARD_HI, or LINE on
- * a card); the row is focusable by the keyboard like any button, so its parent needs room for the ring
+ * squeezed. `cb` (may be NULL) is called on LV_EVENT_CLICKED. In a gfx_list() compact rows are 16 px apart
+ * (GFX_ROW_GAP_COMPACT, the Storage page's): the row has a 6 px bottom margin on top of the list's 10. Pressed
+ * is one step lighter (CARD_HI, or LINE on a card); the row is focusable by the keyboard like any button, so its parent needs room for the ring
  * (gfx_list(), or gfx_focus_room() on a container that does not scroll). gfx_row_marker() adds the Storage
  * page's colour square at its left.
  *
@@ -475,6 +477,7 @@ lv_obj_t *gfx_return_button(lv_obj_t *actions, lv_event_cb_t cb, void *user);
  *   - the title, F_MD, TEXT (ACCENT_FG when CHECKED), over the second line `detail`, F_SM MUTED, 2 px below.
  *     Both are one line that ends in "...". `detail` NULL or "": no second line, and the title centres;
  *   - `value` at the right, F_SM MUTED, whole ("On the Tab5", "1.4 MB", LV_SYMBOL_RIGHT for a chevron);
+ *     gfx_row_value_color() gives it a status colour (the Library's green "On the Tab5");
  *   - the row action, when gfx_row_action() adds one.
  * `cb` (may be NULL) is called on LV_EVENT_CLICKED. Pressed is one step lighter. CHECKED makes the row amber,
  * its second line and value ACCENT_FG; DISABLED is CARD_HI with MUTED text, as every button. The whole row is
@@ -511,6 +514,16 @@ lv_obj_t *gfx_row_action(lv_obj_t *row, const char *symbol, lv_event_cb_t cb, vo
  * children stay as gfx_row_button() documents. Calling it again changes the colour.
  */
 void gfx_row_marker(lv_obj_t *row, uint32_t color);
+/*
+ * The colour of a row's value (0xRRGGBB), on a gfx_list_row() or a gfx_row_button(): GFX_C_OK for a good
+ * state (the Library's "On the Tab5"), GFX_C_WARN, GFX_C_BAD, or GFX_C_MUTED back to the default. For a status
+ * only, never decoration. A chosen (amber) row still shows the value in ACCENT_FG, and a
+ * pressed compact row in TEXT. Ignored on a row without a value.
+ *
+ * The rest of a row's look is text the app gives: the Library's SD card before the size of an app that is
+ * only in the library is LV_SYMBOL_SD_CARD "  " at the start of `detail`.
+ */
+void gfx_row_value_color(lv_obj_t *row, uint32_t color);
 /* Up to two initials of a name, as the launcher's app tiles show them ("Field Reference" FR, "MeshCore" MC,
  * "files" F); "?" when the name has no letter or digit. `out` gets a terminated string. */
 void gfx_initials(const char *name, char out[3]);

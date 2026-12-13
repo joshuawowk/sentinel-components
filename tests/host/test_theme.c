@@ -757,7 +757,7 @@ static void page_bars(void)
     /* lv_list since v0.30.0: transparent, separate compact rows (CARD on the screen, pressed CARD_HI). */
     CHECK(lv_obj_get_style_bg_opa(ls, LV_PART_MAIN) == LV_OPA_TRANSP);
     CHECK(lv_obj_get_style_border_width(ls, LV_PART_MAIN) == 0);
-    CHECK(lv_obj_get_style_pad_row(ls, LV_PART_MAIN) == GFX_ROW_GAP);
+    CHECK(lv_obj_get_style_pad_row(ls, LV_PART_MAIN) == GFX_ROW_GAP_COMPACT);
     CHECK(lv_obj_get_style_bg_opa(lb1, LV_PART_MAIN) == LV_OPA_COVER);
     CHECK(c_of(lv_obj_get_style_bg_color(lb1, LV_PART_MAIN)) == GFX_C_CARD);
     CHECK(lv_obj_get_style_min_height(lb1, LV_PART_MAIN) == GFX_ROW_H_COMPACT);
@@ -1300,6 +1300,7 @@ static void page_lists(void)
                                    lr_click, NULL);
     gfx_row_icon(r_new, NULL, gfx_app_color("Room Sentry"), true);
     gfx_row_action(r_new, NULL, act_click, NULL);
+    gfx_row_value_color(r_app, GFX_C_OK);                       /* the Library's green "On the Tab5" */
     lv_obj_t *r_dir = gfx_list_row(list, LV_SYMBOL_DIRECTORY, "audio", "2026-12-04 16:36", "12 items", lr_click, NULL);
     gfx_row_icon(r_dir, NULL, GFX_C_INFO, false);
     gfx_row_action(r_dir, NULL, act_click, NULL);
@@ -1326,6 +1327,8 @@ static void page_lists(void)
     gfx_row_marker(c_plain, GFX_C_MUTED);
     lv_obj_t *c_chk = gfx_row_button(clist, "Chosen row", "Saved", lr_click, NULL);
     lv_obj_add_state(c_chk, LV_STATE_CHECKED);
+    gfx_row_value_color(c_chk, GFX_C_OK);                       /* a chosen row keeps ACCENT_FG */
+    gfx_row_value_color(c_plain, GFX_C_WARN);
     lv_obj_t *ls = lv_list_create(right);
     lv_obj_set_width(ls, lv_pct(100));
     lv_obj_set_height(ls, 160);
@@ -1346,6 +1349,27 @@ static void page_lists(void)
     CHECK(a2.y1 - a1.y2 - 1 == GFX_ROW_GAP);
     CHECK(lv_obj_get_width(r_app) == lv_obj_get_content_width(list));
     CHECK(lv_obj_get_height(c_mark) == GFX_ROW_H_COMPACT);
+    {   /* compact rows 16 apart (the Storage page's), standard rows 10 */
+        lv_area_t m1, m2;
+        lv_obj_get_coords(c_mark, &m1);
+        lv_obj_get_coords(c_plain, &m2);
+        CHECK(m2.y1 - m1.y2 - 1 == GFX_ROW_GAP_COMPACT);
+    }
+    {   /* value colours: green on a row, ACCENT_FG still wins on a chosen row, TEXT on a pressed compact row */
+        lv_obj_t *v_app = NULL;
+        for (uint32_t i = 0; i < lv_obj_get_child_count(r_app); i++) {
+            lv_obj_t *c = lv_obj_get_child(r_app, (int32_t)i);
+            if (lv_obj_check_type(c, &lv_label_class) && strcmp(lv_label_get_text(c), "On the Tab5") == 0) v_app = c;
+        }
+        CHECK(v_app && c_of(lv_obj_get_style_text_color(v_app, LV_PART_MAIN)) == GFX_C_OK);
+        CHECK(c_of(lv_obj_get_style_text_color(lv_obj_get_child(c_plain, 1), LV_PART_MAIN)) == GFX_C_WARN);
+        CHECK(c_of(lv_obj_get_style_text_color(lv_obj_get_child(c_chk, 1), LV_PART_MAIN)) == GFX_C_ACCENT_FG);
+        lv_obj_add_state(c_plain, LV_STATE_PRESSED);
+        CHECK(c_of(lv_obj_get_style_text_color(lv_obj_get_child(c_plain, 1), LV_PART_MAIN)) == GFX_C_TEXT);
+        lv_obj_remove_state(c_plain, LV_STATE_PRESSED);
+        gfx_row_value_color(c_plain, GFX_C_MUTED);
+        CHECK(c_of(lv_obj_get_style_text_color(lv_obj_get_child(c_plain, 1), LV_PART_MAIN)) == GFX_C_MUTED);
+    }
     CHECK(lv_obj_get_height(lb) == GFX_ROW_H_COMPACT);
     CHECK(lv_obj_get_style_radius(r_app, LV_PART_MAIN) == GFX_RADIUS_ROW);
     CHECK(lv_obj_get_style_radius(c_mark, LV_PART_MAIN) == GFX_RADIUS_ROW);
