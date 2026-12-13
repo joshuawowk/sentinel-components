@@ -610,6 +610,9 @@ bool gfx_fullscreen_touch_peeks(lv_obj_t *bar, int x, int y, int fingers);
  * Esc, Esc leaves the app).
  */
 void gfx_fullscreen_focus(lv_obj_t *bar, lv_obj_t *obj);
+/* A header button that keeps the header up (Prev and Next stepping through cameras): its action runs, the header
+ * stays, and its 3 s start again. Other buttons hide the header before their action. */
+void gfx_fullscreen_button_stay(lv_obj_t *btn, bool stay);
 
 #ifdef __cplusplus
 }

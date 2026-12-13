@@ -716,6 +716,41 @@ static void test_raw_slots_run_out(void)
     gfx_kbd_set_raw(s_view, NULL, NULL);
 }
 
+/* Prev and Next step through cameras with the header up: a "stay" button runs its action, keeps the header and
+ * restarts its 3 s, by tap and by Enter. Other buttons still hide it; the flag can be taken off. */
+static void test_button_stay(void)
+{
+    make_view();
+    lv_obj_t *prev = gfx_button(s_actions, "Prev", GFX_BTN_NORMAL, on_other, NULL);
+    lv_obj_t *menu = gfx_button(s_actions, "Menu", GFX_BTN_NORMAL, on_other, NULL);
+    gfx_fullscreen_button_stay(prev, true);
+    gfx_fullscreen_button_stay(prev, true);         /* twice is once */
+    key(K_ESC);
+    wait_ms(250);
+    tap(prev);
+    CHECK(s_other == 1 && gfx_fullscreen_shown(s_bar));
+    wait_ms(2500);
+    tap(prev);
+    CHECK(s_other == 2 && gfx_fullscreen_shown(s_bar));
+    wait_ms(2500);                                  /* 5 s after it showed: the tap restarted the 3 s */
+    CHECK(gfx_fullscreen_shown(s_bar));
+    gfx_kbd_focus(prev);
+    key(K_ENTER);
+    CHECK(s_other == 3 && gfx_fullscreen_shown(s_bar) && focused() == prev);
+    wait_ms(3200);
+    CHECK(!gfx_fullscreen_shown(s_bar));
+    key(K_ESC);
+    wait_ms(250);
+    tap(menu);
+    CHECK(s_other == 4 && !gfx_fullscreen_shown(s_bar));
+    gfx_fullscreen_button_stay(prev, false);
+    key(K_ESC);
+    wait_ms(250);
+    tap(prev);
+    CHECK(s_other == 5 && !gfx_fullscreen_shown(s_bar));
+    CHECK(s_left == 0);
+}
+
 int main(void)
 {
     lv_init();
@@ -734,7 +769,7 @@ int main(void)
                              test_tap_picture_hides, test_other_key_hides, test_timeout, test_app_button, test_peek,
                              test_not_in_front, test_delete, test_leave_deletes_view, test_peek_finger_down,
                              test_view_is_screen, test_touch_modes, test_esc_back, test_video_rows, test_ring, test_ring_no_keyboard, test_header_clear_of_window, test_six_buttons,
-                             test_raw_slots_run_out,
+                             test_raw_slots_run_out, test_button_stay,
                              test_default_leave};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         lv_obj_clean(lv_screen_active());

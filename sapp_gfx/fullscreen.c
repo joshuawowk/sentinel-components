@@ -53,10 +53,28 @@ static int32_t header_rows(fs_t *s)
 static void hide(fs_t *s);
 
 /* A header button was pressed: the header goes before whatever it opens (a dialog, another screen). */
+static void stay_marker(lv_event_t *e) { (void)e; }
+static bool has_cb(lv_obj_t *o, lv_event_cb_t cb);
+
 static void button_clicked(lv_event_t *e)
 {
     fs_t *s = lv_event_get_user_data(e);
+    if (has_cb(lv_event_get_current_target(e), stay_marker)) {
+        lv_display_trigger_activity(lv_obj_get_display(s->bar));     /* stays, for another 3 s */
+        return;
+    }
     hide(s);
+}
+
+void gfx_fullscreen_button_stay(lv_obj_t *btn, bool stay)
+{
+    if (btn && stay != has_cb(btn, stay_marker)) {
+        if (stay) {
+            lv_obj_add_event_cb(btn, stay_marker, LV_EVENT_DELETE, NULL);
+        } else {
+            lv_obj_remove_event_cb(btn, stay_marker);
+        }
+    }
 }
 
 static bool has_cb(lv_obj_t *o, lv_event_cb_t cb)

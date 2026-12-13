@@ -669,6 +669,8 @@ gfx_video_open(0, 0, GFX_W, GFX_H);
   - `gfx_fullscreen_focus(bar, back)` focuses the view's own Back (marked with `gfx_kbd_mark_escape()`) instead of
     Return to Sentinel, so Esc, Esc goes back to the previous screen. The default is Return to Sentinel: Esc, Esc
     leaves the app.
+- `gfx_fullscreen_button_stay(btn, true)` keeps the header up when that button is pressed (Prev and Next stepping
+  through cameras): its action runs and the 3 s start again. Other buttons hide the header before their action.
 - `gfx_fullscreen_shown()`, `gfx_fullscreen_hide()`. Host tests: `tests/host/test_fullscreen.c` (Esc, Enter, taps,
   other keys, the timeout, an app button, peek with a finger down, a view not in front, the screen as the view,
   deleting the view, the default way out). Device test: `test_apps/video_probe`'s `vfull on|paused|off` and `vpeek`
