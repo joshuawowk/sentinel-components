@@ -9,6 +9,7 @@
 #include "sapp_mirror.h"
 #include "sapp_tls.h"
 #include "sapp_net.h"
+#include "sapp_netui.h"
 #include "sapp_radio.h"
 #include "sapp_radio_wifi_netif.h"
 #include "rfdec.h"
@@ -38,6 +39,8 @@ static const void *const used[] = {
     (const void *)gfx_init,         /* sapp_gfx */
     (const void *)gfx_kbd_set_raw,  /* sapp_gfx: raw keys */
     (const void *)net_start,        /* sapp_net */
+    (const void *)netui_wifi_open,  /* sapp_netui: the shared Wi-Fi screen */
+    (const void *)net_c5_state,     /* sapp_net: the C5's state for a Wi-Fi screen */
     (const void *)usbhid_init,      /* sapp_usbhid */
     (const void *)blehid_init,      /* sapp_blehid */
     (const void *)mirror_init,      /* sapp_mirror */

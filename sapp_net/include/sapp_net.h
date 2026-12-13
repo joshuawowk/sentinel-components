@@ -16,11 +16,14 @@ extern "C" {
 
 typedef struct {
     char ssid[33];
-    int8_t rssi;
-    uint8_t channel;
+    int8_t rssi;            /* the strongest any radio heard */
+    uint8_t channel;        /* ... on this channel; above 14: 5 GHz */
     bool secure;
     bool known;
+    uint8_t radios;         /* NET_AP_C6 and/or NET_AP_EXTRA: which radios found it */
 } net_ap_t;
+#define NET_AP_C6    0x01u
+#define NET_AP_EXTRA 0x02u  /* the second Wi-Fi radio (the C5): "Two Wi-Fi radios" below */
 
 typedef enum {
     NET_OFF = 0,        /* co-processor link not up (yet) */
@@ -81,7 +84,11 @@ void net_c6_summary(char *out, size_t len);
 /* "2.12": the version the host's esp_hosted component was built to talk to. */
 void net_c6_expected(char *out, size_t len);
 
-/* Blocking. Returns the number of networks found, strongest first. */
+/* Blocking. Returns the number of networks found, strongest first, or -1 when the C6 is not up.
+ * With a second Wi-Fi radio that can scan now (the C5), its networks are merged in, so 5 GHz-only
+ * networks are listed too (net_ap_t.radios says which radio heard each); that adds up to 20 s
+ * (the C5 scans both bands; while it carries a network, it returns to that channel between them).
+ * Not from the event task. */
 int net_scan(net_ap_t *out, int max);
 /* Blocking. On success the credentials are saved and used at the next boot. */
 esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms);
@@ -139,6 +146,10 @@ typedef struct {
     bool (*assoc)(void *ctx, uint8_t *channel, uint8_t *bandwidth, uint8_t *wifi_gen, int8_t *rssi);
     /* The radio's word in the settings and on the console ("c5"); NULL: "x". */
     const char *key;
+    /* Optional, for net_scan(): scan, wait up to timeout_ms, call add() for each network found;
+     * the count, or -1 when the radio cannot scan now. Blocks; called from net_scan()'s task. */
+    int (*scan)(void *ctx, void (*add)(void *arg, const char *ssid, int8_t rssi, uint8_t channel, bool secure),
+                void *arg, uint32_t timeout_ms);
 } net_extra_t;
 
 typedef struct {
@@ -184,12 +195,38 @@ int net_active_extra(void);     /* the id when net_active() is NET_IF_EXTRA, els
  *
  * The Wi-Fi calls above then describe the network on whichever radio carries it: net_state(),
  * net_wifi_ip(), net_rssi(); net_active() says NET_IF_WIFI for both, and net_active_netif()
- * gives the carrying radio's netif. net_scan() scans with the C6. Register the radio after
+ * gives the carrying radio's netif. net_scan() scans with the C6 and, when the radio has a
+ * scan() and the choice is on, with it too (net_ap_t.radios). Register the radio after
  * net_start() or before; it joins the saved network at start like the C6. The choice runs on
  * the default event task, which makes the C6's join calls: give it the stack the apps use
  * (CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096, as test_apps/build_all).
  */
 typedef enum { NET_RADIO_NONE = 0, NET_RADIO_C6, NET_RADIO_EXTRA } net_radio_t;
+
+/*
+ * The C5 without app code (CONFIG_SAPP_NET_C5, menu "Sentinel app networking"). An app built with
+ * it, and with sapp_radio and sapp_usbserial in its component dirs, gets the C5 as its second
+ * Wi-Fi radio when one is attached: net_start() opens the C5's link (any C5 adapter on USB-A, or
+ * the UART wiring with the setting c5_wifi uart; c5_wifi off: never) and registers the bridge
+ * (RADIO_WIFI_NETIF_EXTRA). The rule for sharing the C5 is in sapp_radio.h ("Sharing the C5"):
+ * the C5 carries Wi-Fi only while it runs Sentinel's radio service with the Wi-Fi mode and the app
+ * has not claimed it (radio_init(), radio_set_mode() or radio_on_event()). After a claim the C6
+ * carries every network, a network pinned to c5 included, until the app restarts. Apps that use
+ * the C5, or a USB serial adapter, for something else leave CONFIG_SAPP_NET_C5 off.
+ * net_c5_state() says where the C5 stands, and net_c5_state_text() says it in one line for a
+ * Wi-Fi screen (sapp_netui shows it).
+ */
+typedef enum {
+    NET_C5_NONE = 0,    /* not built in (CONFIG_SAPP_NET_C5 off) and no second radio registered */
+    NET_C5_OFF,         /* setting c5_wifi off, or net = eth */
+    NET_C5_APP,         /* the app uses the C5 for something else */
+    NET_C5_ABSENT,      /* no C5 adapter on USB-A (or the UART is not set up) */
+    NET_C5_WAIT,        /* a C5 adapter is there and has not answered yet */
+    NET_C5_OTHER,       /* it does not answer as the radio service with Wi-Fi: another image */
+    NET_C5_READY,       /* the C5 can carry Wi-Fi */
+} net_c5_state_t;
+net_c5_state_t net_c5_state(void);
+const char *net_c5_state_text(net_c5_state_t s);    /* one short sentence */
 typedef enum { NET_PICK_AUTO = 0, NET_PICK_C6, NET_PICK_EXTRA } net_pick_t;
 
 /* Which radio carries Wi-Fi now. */

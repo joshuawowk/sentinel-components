@@ -91,10 +91,19 @@ void radio_wifi_netif_leave(void *ctx);
  * Thread-safe. The shape of net_extra_t.assoc. */
 bool radio_wifi_netif_assoc(void *ctx, uint8_t *channel, uint8_t *bandwidth, uint8_t *wifi_gen, int8_t *rssi);
 
+/* Scan with the C5, both bands, for sapp_net's network list: sets the C5's Wi-Fi mode if needed,
+ * waits up to timeout_ms for the scan, then calls add() once per network found (hidden ones left
+ * out; secure: not open). Returns the count, or -1 when the C5 cannot scan now: no C5, not the
+ * radio service with Wi-Fi, joining a network, or the app claimed it (on a link sapp_net opened).
+ * Blocks: not from the event task. About 3 KB of stack. The shape of net_extra_t.scan. */
+typedef void (*radio_wifi_netif_add_t)(void *arg, const char *ssid, int8_t rssi, uint8_t channel, bool secure);
+int radio_wifi_netif_scan(void *ctx, radio_wifi_netif_add_t add, void *arg, uint32_t timeout_ms);
+
 /* net_extra_t's fields for sapp_net's second Wi-Fi radio (after radio_wifi_netif_start()). */
 #define RADIO_WIFI_NETIF_EXTRA                                                                          \
     .name = "C5 Wi-Fi", .key = "c5", .netif = radio_wifi_netif(), .status = radio_wifi_netif_status,   \
-    .join = radio_wifi_netif_join, .leave = radio_wifi_netif_leave, .assoc = radio_wifi_netif_assoc
+    .join = radio_wifi_netif_join, .leave = radio_wifi_netif_leave, .assoc = radio_wifi_netif_assoc,   \
+    .scan = radio_wifi_netif_scan
 
 #ifdef __cplusplus
 }

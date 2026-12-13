@@ -23,6 +23,7 @@
 #include "sapp_settings.h"
 #include "net_pick.h"
 #include "net_priv.h"
+#include "net_c5_rule.h"
 
 static const char *TAG = "net";
 
@@ -66,6 +67,7 @@ static volatile int s_np_active;        /* np_radio_t */
 static volatile bool s_np_want, s_np_hopeless, s_np_x_on;
 static volatile bool s_c6_settled;      /* the C6's bring-up finished, well or not */
 static volatile bool s_c6_blocked;      /* test hook: the radio choice treats the C6 as down */
+static volatile bool s_x_gone;          /* the app claimed the C5 (net_wifi_radio_gone) */
 static esp_timer_handle_t s_np_timer;
 static SemaphoreHandle_t s_pref_lock;   /* the per-network radio settings */
 
@@ -319,6 +321,7 @@ enum {
     SN_NET_PICK_STOP,       /* net_forget() */
     SN_NET_PICK_CONFIG,     /* the target network's radio setting changed */
     SN_NET_PICK_RESUME,     /* a scan interrupted the C6's attempt */
+    SN_NET_PICK_GONE,       /* the app claimed the second radio (the C5) */
 };
 
 typedef struct {
@@ -747,6 +750,7 @@ void net_start(void)
     esp_event_handler_instance_register(SN_NET_EVENT, SN_NET_EXTRA, on_extra, NULL, NULL);
     esp_event_handler_instance_register(SN_NET_EVENT, SN_NET_C6_READY, on_c6_ready, NULL, NULL);
     np_register();
+    net_c5_start(s_mode == MODE_ETH);
     if (s_mode == MODE_ETH) {
         ESP_LOGI(TAG, "net is eth: the ESP32-C6 stays off");
         net_mdns_start();
@@ -838,10 +842,23 @@ static void c6_resume(void)
     }
 }
 
-int net_scan(net_ap_t *out, int max)
+typedef struct {
+    net_ap_t *out;
+    int n, max;
+    const char *saved;
+} scan_acc_t;
+
+static void x_found(void *arg, const char *ssid, int8_t rssi, uint8_t channel, bool secure)
+{
+    scan_acc_t *a = arg;
+    net_ap_merge(a->out, &a->n, a->max, ssid, rssi, channel, secure, NET_AP_EXTRA, !strcmp(a->saved, ssid));
+}
+
+/* The C6's scan into a; false when it could not scan. */
+static bool c6_scan(scan_acc_t *a)
 {
     if (s_state == NET_OFF) {
-        return -1;
+        return false;
     }
     wifi_scan_config_t sc = {.show_hidden = false};
     esp_err_t e = esp_wifi_scan_start(&sc, true);
@@ -861,39 +878,43 @@ int net_scan(net_ap_t *out, int max)
         if (interrupted) {
             c6_resume();
         }
-        return -1;
+        return false;
     }
-    char saved[33] = "";
-    cfg_get_str("wifi_ssid", saved, sizeof(saved));
-    int count = 0;
     if (esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
-        for (int i = 0; i < n && count < max; i++) {
-            if (!recs[i].ssid[0]) {
-                continue;
-            }
-            bool dup = false;
-            for (int j = 0; j < count; j++) {
-                if (!strcmp(out[j].ssid, (char *)recs[i].ssid)) {
-                    dup = true;     /* records arrive strongest first: keep the first */
-                    break;
-                }
-            }
-            if (dup) {
-                continue;
-            }
-            strlcpy(out[count].ssid, (char *)recs[i].ssid, sizeof(out[count].ssid));
-            out[count].rssi = recs[i].rssi;
-            out[count].channel = recs[i].primary;
-            out[count].secure = recs[i].authmode != WIFI_AUTH_OPEN;
-            out[count].known = !strcmp(saved, out[count].ssid);
-            count++;
+        for (int i = 0; i < n; i++) {
+            const char *ssid = (const char *)recs[i].ssid;
+            net_ap_merge(a->out, &a->n, a->max, ssid, recs[i].rssi, recs[i].primary,
+                         recs[i].authmode != WIFI_AUTH_OPEN, NET_AP_C6, !strcmp(a->saved, ssid));
         }
     }
     free(recs);
     if (interrupted) {
         c6_resume();
     }
-    return count;
+    return true;
+}
+
+#define NET_X_SCAN_MS 20000
+
+int net_scan(net_ap_t *out, int max)
+{
+    char saved[33] = "";
+    cfg_get_str("wifi_ssid", saved, sizeof(saved));
+    scan_acc_t a = {.out = out, .n = 0, .max = max, .saved = saved};
+    bool any = c6_scan(&a);
+    /* The second radio (the C5) also lists the 5 GHz networks the C6 cannot hear. */
+    const net_extra_t *x = np_on() && !s_x_gone ? net_extra_get(s_wx) : NULL;
+    /* 20 s: the C5 scans both bands, and while it carries a network it returns to that
+     * network's channel between channels; 5 GHz DFS channels are listened to, not probed.
+     * On the bench (2026-12-13) that ran past 8 s. */
+    if (x && x->scan && x->scan(x->ctx, x_found, &a, NET_X_SCAN_MS) >= 0) {
+        any = true;
+    }
+    if (!any) {
+        return -1;
+    }
+    net_ap_sort(out, a.n);
+    return a.n;
 }
 
 /* ------------------------------------------------------------ two Wi-Fi radios (net_pick.h) */
@@ -1074,7 +1095,7 @@ static void c6_leave_now(void)
 static void np_sync(void)
 {
     s_np.c6_ok = !s_dead && s_state != NET_OFF && !s_c6_blocked;
-    s_np.x_ok = np_on();
+    s_np.x_ok = np_on() && !s_x_gone;
 }
 
 static const char *np_name(np_radio_t r)
@@ -1262,6 +1283,13 @@ static void on_pick(void *arg, esp_event_base_t base, int32_t id, void *data)
             c6_join_now();
         }
         return;
+    case SN_NET_PICK_GONE:
+        s_x_gone = true;
+        if (np_on()) {
+            ESP_LOGI(TAG, "%s is the app's now: the ESP32-C6 carries Wi-Fi", np_name(NP_X));
+            np_c6_changed();    /* x_ok false: the C6 takes over, the C5 leaves (without radio calls) */
+        }
+        return;
     default:
         return;
     }
@@ -1274,7 +1302,7 @@ static void np_register(void)
     if (!s_pref_lock) {
         s_pref_lock = xSemaphoreCreateMutex();
     }
-    for (int id = SN_NET_PICK_ADOPT; id <= SN_NET_PICK_RESUME; id++) {
+    for (int id = SN_NET_PICK_ADOPT; id <= SN_NET_PICK_GONE; id++) {
         esp_event_handler_instance_register(SN_NET_EVENT, id, on_pick, NULL, NULL);
     }
     atomic_store(&s_np_ready, true);
@@ -1282,6 +1310,19 @@ static void np_register(void)
     if (x >= 0) {
         esp_event_post(SN_NET_EVENT, SN_NET_PICK_ADOPT, &x, sizeof(x), pdMS_TO_TICKS(1000));
     }
+}
+
+void net_wifi_radio_gone(void)
+{
+    if (esp_event_post(SN_NET_EVENT, SN_NET_PICK_GONE, NULL, 0, pdMS_TO_TICKS(1000)) != ESP_OK) {
+        s_x_gone = true;        /* the next tick's np_sync() picks it up */
+        ESP_LOGW(TAG, "event queue full: the C5 drops out at the next tick");
+    }
+}
+
+bool net_wifi_radio_registered(void)
+{
+    return s_wx_pending >= 0 || s_wx >= 0;
 }
 
 void net_wifi_radio_added(int id)

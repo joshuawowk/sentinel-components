@@ -10,6 +10,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_core/` | App lifecycle, console, settings, app password, crash log, SD-card settings import, app handoff |
 | `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, a video window that bypasses LVGL, screenshot and input-injection commands |
 | `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted) and, as a second radio with failover, the C5; USB Ethernet, extra interfaces, network console, mDNS |
+| `sapp_netui/` | The shared Wi-Fi screen: scan with both radios, join, forget, and the Wi-Fi radio choice (Auto, C6, C5) per network |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
 | `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
 | `sapp_tls/` | The Tab5's self-signed TLS certificate, shared by an app's HTTPS servers |
@@ -341,7 +342,25 @@ The Tab5's ESP32-C6 does 2.4 GHz only. Many enterprise networks are 5 GHz only o
 off 2.4 GHz; the C5 joins those (2.4 and 5 GHz, Wi-Fi 6) and bridges them to the Tab5 over its
 link, which carries a few Mbit/s on UART. An app that registers the C5's bridge as sapp_net's
 second Wi-Fi radio gets the saved network on whichever radio reaches it (`sapp_net.h`, "Two
-Wi-Fi radios"; `sapp_radio_wifi_netif.h` has the lines an app adds).
+Wi-Fi radios").
+
+- **Adopting the C5 (since v0.30.0):** an app that uses Wi-Fi sets `CONFIG_SAPP_NET_C5=y` and
+  lists `sapp_radio` and `sapp_usbserial` in `EXTRA_COMPONENT_DIRS`; `net_start()` then opens a
+  C5 on USB-A (any C5 adapter: the C5's own USB port, CH34x, CP210x) and registers its bridge,
+  with no code in the app (`sapp_net.h`, "The C5 without app code"). Setting `c5_wifi`: `usb`
+  (default), `uart` (the wiring from Kconfig) or `off`. The C5 carries Wi-Fi only while it runs
+  the radio service with Wi-Fi; with another image the app stays on the C6, and
+  `net_c5_state_text()` says why. An app with its own use of the C5 keeps it: its first
+  `radio_init()`, `radio_set_mode()` or `radio_on_event()` claims the C5 and sapp_net leaves it
+  alone from then on (`sapp_radio.h`, "Sharing the C5 with sapp_net"). The cost, measured on two
+  apps (SSH, Screen Streamer): about 130 KB of flash and 9 KB of static internal RAM, plus the
+  task stacks of the C5 link and the USB host (about 24 KB, internal RAM). Once opted in,
+  `net_scan()` asks the C5 too: up to 20 s longer and about 3 KB more stack on the calling task.
+- **By hand (before v0.30.0, still works):** `sapp_radio_wifi_netif.h` has the lines an app adds
+  to register the bridge itself.
+- **Screen:** `sapp_netui` (`netui_wifi_open()`) is the shared Wi-Fi screen. It lists the
+  networks both radios hear (5 GHz-only ones marked "C5 only"), joins, forgets, shows the band,
+  channel and PHY of the link, and has "Wi-Fi radio: Auto, C6, C5" per network.
 
 - **Per network**, setting `wr_<hash of the SSID>` or `wifi radio [auto|c6|c5] ["SSID"]` on the
   console (`net_wifi_set_pick()`): `auto` (the default), `c6` or `c5` only.
@@ -358,9 +377,12 @@ Wi-Fi radios"; `sapp_radio_wifi_netif.h` has the lines an app adds).
   gives the carrying netif (sapp_wg follows it). `net_wifi_radio()` names the radio and
   `net_wifi_link()` reports the band, channel, width, PHY and the association's top PHY rate; the
   C5's status line adds its link to the Tab5 and that link's rate. The `wifi` command prints both.
-- **Test:** `test_apps/c5_wifi` is a probe app and `test_c5_wifi.sh` its device test (a C5 on the
-  Tab5's USB-A port or wiring); `tests/host/test_net_pick.c` covers the choice itself
-  (`sapp_net/net_pick.c`, plain C).
+- **Scan:** `net_scan()` asks both radios and merges the lists by SSID (`net_ap_t.radios`), so
+  5 GHz-only networks show up; the `wifi scan` command prints which radio heard each.
+- **Test:** `test_apps/c5_wifi` is a probe app built the way an app adopts the C5, and
+  `test_c5_wifi.sh` its device test (a C5 on the Tab5's USB-A port or wiring);
+  `tests/host/test_net_pick.c` covers the choice itself (`sapp_net/net_pick.c`, plain C),
+  `test_net_c5.c` the C5's states and the scan merge, `test_radio_share.c` the claim rule.
 
 ## VPN (WireGuard)
 
