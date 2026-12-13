@@ -37,6 +37,7 @@ static radio_cfg_t s_cfg;
 static volatile bool s_up;
 static volatile bool s_restarted;   /* the C5 announced a start */
 static srp_hello_t s_hello;
+static volatile uint32_t s_caps;       /* s_hello.caps, read without the lock (radio_caps()) */
 static radio_event_cb_t s_cb;
 static void *s_cb_ctx;
 static char s_err[64];
@@ -406,6 +407,7 @@ static int connect(void)
         }
     }
     s_hello = h;
+    s_caps = h.caps;
     rc = apply_region(h.region);        /* every connect: the C5 keeps what the last app set */
     if (rc < 0) {
         return rc;
@@ -548,11 +550,17 @@ bool radio_claimed(void)
     return s_share.claimed;
 }
 
+bool radio_caps(uint32_t *caps)
+{
+    *caps = s_caps;
+    return s_up;
+}
+
 bool radio_wifi_usable(void)
 {
-    srp_hello_t h;
-    bool hello = radio_info(&h);
-    return rshare_wifi_ok(&s_share, hello, hello ? h.caps : 0);
+    uint32_t caps;
+    bool hello = radio_caps(&caps);
+    return rshare_wifi_ok(&s_share, hello, caps);
 }
 
 bool radio_link_open(void)

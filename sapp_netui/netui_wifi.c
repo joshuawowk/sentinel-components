@@ -23,14 +23,16 @@
 #define WORKER_STACK 6144       /* net_scan() with the C5's scan pages */
 
 static netui_wifi_cfg_t s_cfg;
-static lv_obj_t *s_panel, *s_list, *s_status;
+static lv_obj_t *s_panel, *s_list, *s_status, *s_link_status;
 static lv_obj_t *s_name, *s_state, *s_link, *s_radio_box, *s_radio[3], *s_note, *s_forget;
 static lv_timer_t *s_timer;
 static net_ap_t s_aps[MAX_APS];     /* the list on screen (UI task) */
 static volatile bool s_busy;        /* a worker runs */
+static char s_pick_ssid[33];        /* the network s_pick belongs to ("" none): the pick is read */
+static net_pick_t s_pick;           /* from the settings only when the network changes */
 
 /* The join dialog. */
-static lv_obj_t *s_dlg, *s_pw, *s_kb, *s_dradio[3];
+static lv_obj_t *s_dlg, *s_pw, *s_kb, *s_derr, *s_dradio[3];
 static char s_dssid[33];
 static bool s_dsecure;
 static net_pick_t s_dpick;
@@ -134,7 +136,14 @@ static void refresh(void)
     }
     if (s_radio_box) {
         net_c5_state_t c5 = net_c5_state();
-        show_pick(s_radio, have ? net_wifi_pick(NULL) : NET_PICK_AUTO, c5);
+        if (!have) {
+            s_pick_ssid[0] = 0;
+            s_pick = NET_PICK_AUTO;
+        } else if (strcmp(s_pick_ssid, ssid)) {
+            strlcpy(s_pick_ssid, ssid, sizeof(s_pick_ssid));
+            s_pick = net_wifi_pick(ssid);
+        }
+        show_pick(s_radio, s_pick, c5);
         if (!have) {
             for (int i = 0; i < 3; i++) {
                 lv_obj_add_state(s_radio[i], LV_STATE_DISABLED);
@@ -160,14 +169,15 @@ static void on_card_pick(lv_event_t *e)
     net_pick_t p = (net_pick_t)(intptr_t)lv_event_get_user_data(e);
     esp_err_t err = net_wifi_set_pick(NULL, p);
     if (err != ESP_OK) {
-        gfx_status_set(s_status, GFX_ST_BAD, err == ESP_ERR_NVS_INVALID_STATE ? "Settings are not available." :
+        gfx_status_set(s_link_status, GFX_ST_BAD, err == ESP_ERR_NVS_INVALID_STATE ? "Settings are not available." :
                                              err == ESP_ERR_NOT_FOUND ? "No network is saved." :
                                              err == ESP_ERR_INVALID_STATE ? "The C5 cannot carry Wi-Fi now." :
                                              "The radio choice was not saved.");
     } else {
+        s_pick = p;
         char t[64];
         snprintf(t, sizeof(t), "Wi-Fi radio: %s.", PICK_TEXT[p]);
-        gfx_status_set(s_status, GFX_ST_MUTED, t);
+        gfx_status_set(s_link_status, GFX_ST_MUTED, t);
     }
     refresh();
 }
@@ -179,7 +189,7 @@ static void on_forget(lv_event_t *e)
         return;
     }
     net_forget();
-    gfx_status_set(s_status, GFX_ST_MUTED, "Saved network forgotten.");
+    gfx_status_set(s_link_status, GFX_ST_MUTED, "Saved network forgotten.");
     refresh();
 }
 
@@ -269,7 +279,7 @@ static void dlg_close(void)
         /* The shade, with the card and the keyboard; later, since this runs in their own events. */
         lv_obj_delete_async(lv_obj_get_parent(s_dlg));
     }
-    s_dlg = s_pw = s_kb = NULL;
+    s_dlg = s_pw = s_kb = s_derr = NULL;
     memset(s_dradio, 0, sizeof(s_dradio));
 }
 
@@ -279,6 +289,22 @@ static void on_dlg_cancel(lv_event_t *e)
     dlg_close();
 }
 
+/* WPA: a passphrase of 8 to 63 characters, or the key as 64 hex digits. */
+static bool pass_ok(const char *pw)
+{
+    size_t n = strlen(pw);
+    if (n == 64) {
+        for (size_t i = 0; i < n; i++) {
+            char c = pw[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return n >= 8 && n <= 63;
+}
+
 static void on_dlg_join(lv_event_t *e)
 {
     (void)e;
@@ -286,9 +312,10 @@ static void on_dlg_join(lv_event_t *e)
         return;
     }
     const char *pw = s_pw ? lv_textarea_get_text(s_pw) : "";
-    size_t pl = strlen(pw);
-    if (s_dsecure && (pl < 8 || pl > 64)) {
-        gfx_status_set(s_status, GFX_ST_BAD, "A Wi-Fi password has 8 to 64 characters.");
+    if (s_dsecure && !pass_ok(pw)) {
+        /* In the dialog: the screen's status line is behind its shade. */
+        lv_label_set_text(s_derr, "A Wi-Fi password has 8 to 63 characters, or 64 hex digits.");
+        lv_obj_remove_flag(s_derr, LV_OBJ_FLAG_HIDDEN);
         return;
     }
     job_t *j = calloc(1, sizeof(*j));
@@ -354,6 +381,10 @@ static void dlg_open(const net_ap_t *ap)
         lv_textarea_set_max_length(s_pw, 64);
         lv_obj_set_width(s_pw, LV_PCT(100));
         lv_obj_add_event_cb(s_pw, on_pw_clicked, LV_EVENT_CLICKED, NULL);
+        s_derr = gfx_label(body, "", GFX_F_SM, GFX_C_BAD);      /* BAD text on CARD: 4.9:1 */
+        lv_obj_set_width(s_derr, LV_PCT(100));
+        lv_label_set_long_mode(s_derr, LV_LABEL_LONG_WRAP);
+        lv_obj_add_flag(s_derr, LV_OBJ_FLAG_HIDDEN);
     }
     if (c5_built()) {
         s_dpick = net_wifi_pick(ap->ssid);
@@ -369,9 +400,7 @@ static void dlg_open(const net_ap_t *ap)
         lv_keyboard_set_textarea(s_kb, s_pw);
         lv_obj_add_event_cb(s_kb, on_kb, LV_EVENT_ALL, NULL);
         gfx_dialog_keyboard(s_dlg, s_kb);
-        if (gfx_kbd_present()) {
-            lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
-        }
+        lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);      /* shown on a tap of the field (on_pw_clicked) */
         gfx_kbd_focus(s_pw);
     }
 }
@@ -405,8 +434,9 @@ static void fill_list(const net_ap_t *aps, int n)
         char v[64];
         ap_value(&s_aps[i], v, sizeof(v));
         lv_obj_t *r = gfx_row_button(s_list, s_aps[i].ssid, v, on_ap, (void *)(intptr_t)i);
-        if (s_aps[i].known) {
-            lv_obj_add_state(r, LV_STATE_CHECKED);
+        const char *cur = net_ssid();
+        if (net_state() == NET_CONNECTED && cur && !strcmp(cur, s_aps[i].ssid)) {
+            lv_obj_add_state(r, LV_STATE_CHECKED);      /* the network in use */
         }
     }
     char t[48];
@@ -433,7 +463,7 @@ void netui_wifi_close(void)
         s_timer = NULL;
     }
     lv_obj_delete_async(s_panel);   /* Back's own event may be running */
-    s_panel = s_list = s_status = s_name = s_state = s_link = s_radio_box = s_note = s_forget = NULL;
+    s_panel = s_list = s_status = s_link_status = s_name = s_state = s_link = s_radio_box = s_note = s_forget = NULL;
     memset(s_radio, 0, sizeof(s_radio));
     if (s_cfg.on_close) {
         s_cfg.on_close(s_cfg.ctx);
@@ -451,6 +481,7 @@ void netui_wifi_open(const netui_wifi_cfg_t *cfg)
         return;
     }
     memset(&s_cfg, 0, sizeof(s_cfg));
+    s_pick_ssid[0] = 0;
     if (cfg) {
         s_cfg = *cfg;
     }
@@ -465,16 +496,24 @@ void netui_wifi_open(const netui_wifi_cfg_t *cfg)
 
     lv_obj_t *actions = NULL;
     gfx_topbar(s_panel, "Wi-Fi", &actions);
-    gfx_button(actions, LV_SYMBOL_REFRESH "  Scan", GFX_BTN_NORMAL, on_scan, NULL);
+    gfx_button(actions, LV_SYMBOL_REFRESH "  Scan", GFX_BTN_PRIMARY, on_scan, NULL);
     gfx_kbd_mark_escape(gfx_button(actions, LV_SYMBOL_LEFT "  Back", GFX_BTN_NORMAL, on_back, NULL));
 
     lv_obj_t *body = gfx_body(s_panel);
     lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(body, GFX_GAP, 0);
 
-    /* Left: the network in use. */
-    lv_obj_t *card = gfx_card(body);
-    lv_obj_set_size(card, LV_PCT(40), LV_PCT(100));
+    /* Left: the network in use. The column ends with a status line of its own, like the list's, so
+     * the card ends level with the list (ui.md, rule 2). */
+    lv_obj_t *left = lv_obj_create(body);
+    lv_obj_remove_style_all(left);
+    lv_obj_set_size(left, LV_PCT(40), LV_PCT(100));
+    lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(left, 8, 0);
+    gfx_focus_room(left);
+    lv_obj_t *card = gfx_card(left);
+    lv_obj_set_width(card, LV_PCT(100));
+    lv_obj_set_flex_grow(card, 1);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(card, 8, 0);
     gfx_label(card, "Network", GFX_F_SM, GFX_C_MUTED);
@@ -501,6 +540,8 @@ void netui_wifi_open(const netui_wifi_cfg_t *cfg)
     lv_obj_set_width(grow, 1);
     lv_obj_set_flex_grow(grow, 1);
     s_forget = gfx_button(card, LV_SYMBOL_TRASH "  Forget this network", GFX_BTN_DANGER, on_forget, NULL);
+    lv_obj_set_width(s_forget, LV_PCT(100));
+    s_link_status = gfx_status_line(left);
 
     /* Right: the networks in reach, and the status line under them. */
     lv_obj_t *col = lv_obj_create(body);

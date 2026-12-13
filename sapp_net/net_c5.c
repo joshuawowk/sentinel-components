@@ -77,8 +77,8 @@ void net_c5_start(bool eth_only)
 
 net_c5_state_t net_c5_state(void)
 {
-    srp_hello_t h;
-    bool open = radio_link_open(), hello = open && radio_info(&h);
+    uint32_t caps = 0;
+    bool open = radio_link_open(), hello = open && radio_caps(&caps);    /* never waits: UIs poll this */
     int64_t now = esp_timer_get_time() / 1000;
     if (!open || hello) {
         s_open_since = 0;
@@ -91,7 +91,7 @@ net_c5_state_t net_c5_state(void)
         .app_has_it = s_app || radio_share_lost(),
         .link_open = open,
         .hello = hello,
-        .caps_wifi = hello && (h.caps & SRP_CAP_WIFI),
+        .caps_wifi = hello && (caps & SRP_CAP_WIFI),
         .open_ms = s_open_since ? (uint32_t)(now - s_open_since) : 0,
     };
     return net_c5_classify(&in);

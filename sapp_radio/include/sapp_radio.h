@@ -154,6 +154,9 @@ bool radio_share_lost(void);    /* sapp_net opened the link and the app has clai
 bool radio_claimed(void);       /* the app has claimed the C5 (any of the calls above) */
 /* sapp_net may carry Wi-Fi over the C5 now: radio_shared(), and the C5's hello names the Wi-Fi mode. */
 bool radio_wifi_usable(void);
+/* The C5 answered its hello on this link (*caps: its SRP_CAP_* bits). Unlike radio_info() it never
+ * waits for a radio call in progress, so a UI may call it every second. */
+bool radio_caps(uint32_t *caps);
 /* The link is open: on USB, a C5 adapter is attached and its port open (it may not answer). */
 bool radio_link_open(void);
 /* Called once, on the claiming task, when the app claims a C5 that sapp_net opened. */

@@ -353,7 +353,9 @@ Wi-Fi radios").
   `net_c5_state_text()` says why. An app with its own use of the C5 keeps it: its first
   `radio_init()`, `radio_set_mode()` or `radio_on_event()` claims the C5 and sapp_net leaves it
   alone from then on (`sapp_radio.h`, "Sharing the C5 with sapp_net"). The cost, measured on two
-  apps: about 120 KB of flash, 9 KB of static RAM and 24 KB of task stacks.
+  apps (SSH, Screen Streamer): about 130 KB of flash and 9 KB of static internal RAM, plus the
+  task stacks of the C5 link and the USB host (about 24 KB, internal RAM). Once opted in,
+  `net_scan()` asks the C5 too: up to 8 s longer and about 3 KB more stack on the calling task.
 - **By hand (before v0.30.0, still works):** `sapp_radio_wifi_netif.h` has the lines an app adds
   to register the bridge itself.
 - **Screen:** `sapp_netui` (`netui_wifi_open()`) is the shared Wi-Fi screen. It lists the

@@ -77,7 +77,9 @@ static void show(lv_obj_t *label)
 void app_main(void)
 {
     gfx_early_init();
-    sapp_init(&(sapp_info_t){.name = "C5 Wi-Fi probe", .id = "c5wifi"});
+    /* sapp_core keeps the pointer: static, not a compound literal that dies with app_main. */
+    static const sapp_info_t info = {.name = "C5 Wi-Fi probe", .id = "c5wifi"};
+    sapp_init(&info);
     /* The order every app uses: gfx_init() needs the panel (board_display_init()) and touch. */
     esp_err_t err = board_init();
     if (err != ESP_OK) {
