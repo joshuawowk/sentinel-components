@@ -197,8 +197,11 @@ bool radio_wifi_handle_event(const srp_frame_t *f)
     switch (f->type) {
     case SRP_T_WIFI_SCAN: {
         srp_wifi_scan_done_t d;
-        if (s_cb.scan && srp_wifi_scan_done_get(f->payload, f->len, &d)) {
-            s_cb.scan(s_cb.scan_ctx, &d);
+        if (srp_wifi_scan_done_get(f->payload, f->len, &d)) {
+            radio_wifi_netif_on_scan_done();    /* a scan sapp_net asked for (net_scan) */
+            if (s_cb.scan) {
+                s_cb.scan(s_cb.scan_ctx, &d);
+            }
         }
         break;
     }

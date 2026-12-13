@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Device test of sapp_net's two Wi-Fi radios (sapp_net.h, "Two Wi-Fi radios") with the C5 Wi-Fi
 # probe on a Tab5 plugged into this Linux PC (USB-C). Needs:
-#   - a C5 running the C5 radio service (firmware/c5_radio) on the Tab5: by default a Waveshare C5
-#     kit's CH343 port on the Tab5's USB-A (RADIO_USB=1a86:55d3; the kit runs the default build,
-#     link on UART0); RADIO_USB= (empty) for the wiring from Kconfig
+#   - a C5 running the C5 radio service (firmware/c5_radio) on the Tab5: any C5 adapter on the
+#     Tab5's USB-A (a Waveshare C5 kit's CH343, the kit running the default build, link on UART0;
+#     a XIAO's own USB with the bench build), found by sapp_net itself (CONFIG_SAPP_NET_C5);
+#     C5_WIFI=uart for the wiring from Kconfig
 #   - the Tab5's saved network (the launcher's shared one) in reach, and this PC on it
 #
 #   test_apps/c5_wifi/test_c5_wifi.sh [build/sentinel-c5-wifi-probe.bin]
@@ -15,9 +16,9 @@ set -u
 cd "$(dirname "$0")"
 KVM_TOOLS=${KVM_TOOLS:-$HOME/Repos/sentinel-kvm/tools}
 BIN=${1:-build/sentinel-c5-wifi-probe.bin}
-RADIO_USB=${RADIO_USB-1a86:55d3}
+C5_WIFI=${C5_WIFI:-usb}
 SINK_PORT=${SINK_PORT:-5299}
-export KVM_TOOLS RADIO_USB SINK_PORT
+export KVM_TOOLS C5_WIFI SINK_PORT
 
 exec python3 "$KVM_TOOLS/devrun.py" "$BIN" "C5 Wi-Fi probe" -- bash -c '
 set -u
@@ -64,7 +65,8 @@ while c.recv(65536): pass
 }
 
 timeout 60 $C wait 30 >/dev/null || { echo "FAIL app did not answer"; exit 1; }
-if [ -n "$RADIO_USB" ]; then cmd cfg radio_usb "$RADIO_USB" >/dev/null; else cmd cfg -d radio_usb >/dev/null; fi
+cmd cfg c5_wifi "$C5_WIFI" >/dev/null
+cmd cfg -d radio_usb >/dev/null
 cmd cfg -d c5_off >/dev/null
 cmd restart >/dev/null
 sleep 4
@@ -74,10 +76,18 @@ timeout 60 $C wait 30 >/dev/null || { echo "FAIL app did not answer after the re
 S=$(all netif); echo "$S" | sed "s/^/INFO /"
 echo "$S" | grep -q "extra 0 \"C5 Wi-Fi\"" && pass "the C5 bridge is registered" || fail "the C5 bridge is registered"
 S=$(all radio); echo "$S" | sed "s/^/INFO /"
+end=$(( $(date +%s) + 30 )); S=""
+while [ "$(date +%s)" -lt "$end" ]; do S=$(all wifi | grep "^c5 "); echo "$S" | grep -q "^c5 ready" && break; sleep 2; done
+echo "INFO $S"; echo "$S" | grep -q "^c5 ready" && pass "sapp_net found the C5 by itself (c5 ready)" || fail "c5 ready"
 
 # ---- start: the saved network comes up (the C6 first in auto)
 S=$(wait_wifi any 90) && pass "Wi-Fi up at start on $(word "$S" radio)" || { fail "Wi-Fi up at start"; echo "INFO $S"; }
 all wifi | grep "^link" | sed "s/^/INFO /"
+
+# ---- the network list includes what the C5 hears (5 GHz too)
+S=$(all wifi scan); echo "$S" | grep "^ap " | sed "s/^/INFO /"
+echo "$S" | grep -q "^ap .*radios [c6+]*c5 " && pass "wifi scan lists networks from the C5" || fail "wifi scan lists networks from the C5"
+echo "$S" | grep -Eq "^ap .*ch +(3[6-9]|[4-9][0-9]|1[0-9][0-9]) " && echo "INFO 5 GHz networks listed" || echo "INFO no 5 GHz network in reach"
 
 # ---- pinned to the C5
 cmd wifi radio c5 >/dev/null
@@ -119,6 +129,17 @@ sleep 20
 S=$(cmd wifi); [ "$(word "$S" radio)" = c5 ] && pass "the C6 back: the C5 keeps the network" || { fail "C6 back"; echo "INFO $S"; }
 all cfg | grep "wr_" | sed "s/^/INFO /"
 all cfg | grep -q "wr_.* auto c5" && pass "learned: the network came up on the C5" || fail "learned setting"
+
+# ---- the app claims the C5 for another mode: sapp_net lets go, the C6 carries, the C5 keeps the mode
+S=$(cmd c5claim); echo "INFO $S"
+M=$(word "$S" mode)
+echo "$S" | grep -q "claimed 1" && pass "the app claimed the C5 ($M)" || fail "c5claim"
+S=$(wait_wifi c6 90) && pass "after the claim the C6 carries the network" || { fail "C6 after the claim"; echo "INFO $S"; }
+all wifi | grep "^c5 " | grep -q "^c5 app" && pass "c5 app: sapp_net reports the C5 as the app'"'"'s" || fail "c5 app"
+sleep 15
+S=$(all radio | grep "mode"); echo "INFO $S"
+echo "$S" | grep -q "mode $M" && pass "15 s later the C5 is still in the app'"'"'s mode ($M)" || fail "the C5 kept the app'"'"'s mode"
+S=$(all netif); echo "$S" | grep -q "extra 0 \"C5 Wi-Fi\" down" && pass "the C5 bridge is down" || { fail "C5 bridge down after the claim"; echo "$S"; }
 
 [ $R = 0 ] || all log 80 | sed "s/^/LOG /"
 $C launcher >/dev/null 2>&1

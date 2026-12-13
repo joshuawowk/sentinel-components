@@ -34,3 +34,10 @@ bool net_post_extra(int id, bool up);
 void net_wifi_radio_added(int id);
 /* net.c: the C6 has an address (for cmds_net.c, which asks the C6 about its access point). */
 bool net_c6_connected(void);
+/* net.c: the app claimed the C5 that net_c5.c registered (sapp_radio.h, "Sharing the C5"): the
+ * radio choice stops using the second radio for the rest of the run. Any task. */
+void net_wifi_radio_gone(void);
+/* net.c: a second Wi-Fi radio is registered (or about to be adopted). */
+bool net_wifi_radio_registered(void);
+/* net_c5.c (CONFIG_SAPP_NET_C5): open the C5 and register it as the second radio; from net_start(). */
+void net_c5_start(bool eth_only);

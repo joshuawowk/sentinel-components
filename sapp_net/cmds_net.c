@@ -71,8 +71,10 @@ static void cmd_wifi(int argc, char **argv)
         static net_ap_t aps[24];
         int n = net_scan(aps, 24);
         for (int i = 0; i < n; i++) {
-            console_line("ap %4d ch %2d %s%s \"%s\"", aps[i].rssi, aps[i].channel, aps[i].secure ? "secure" : "open",
-                         aps[i].known ? " known" : "", aps[i].ssid);
+            console_line("ap %4d ch %2d %s%s radios %s%s%s \"%s\"", aps[i].rssi, aps[i].channel,
+                         aps[i].secure ? "secure" : "open", aps[i].known ? " known" : "",
+                         aps[i].radios & NET_AP_C6 ? "c6" : "", aps[i].radios == (NET_AP_C6 | NET_AP_EXTRA) ? "+" : "",
+                         aps[i].radios & NET_AP_EXTRA ? net_wifi_radio_key(NET_RADIO_EXTRA) : "", aps[i].ssid);
         }
         console_ok("%d networks", n);
         return;
@@ -134,6 +136,9 @@ static void cmd_wifi(int argc, char **argv)
     const char *psn = esp_wifi_get_ps(&ps) != ESP_OK ? "?" : ps == WIFI_PS_NONE ? "none" : ps == WIFI_PS_MIN_MODEM ? "min" : "max";
     char wip[16];
     net_wifi_ip(wip);
+    static const char *const c5names[] = {"none", "off", "app", "absent", "wait", "other", "ready"};
+    net_c5_state_t c5 = net_c5_state();
+    console_line("c5 %s: %s", c5names[c5], net_c5_state_text(c5));
     console_ok("wifi %s ssid \"%s\" ip %s rssi %d radio %s wifi_ip %s c6 %s host %s ps %s tcp_kicks %lu",
                names[net_state()], net_ssid(), ip[0] ? ip : "-", net_rssi(), net_wifi_radio_key(net_wifi_radio()),
                wip[0] ? wip : "-", c6[0] ? c6 : "-", net_hostname(), psn, (unsigned long)net_tcp_kicks());

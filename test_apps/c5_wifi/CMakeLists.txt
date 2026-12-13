@@ -5,6 +5,6 @@
 cmake_minimum_required(VERSION 3.16)
 set(SC ${CMAKE_CURRENT_LIST_DIR}/../..)
 set(EXTRA_COMPONENT_DIRS ${SC}/sapp_core ${SC}/tab5_board ${SC}/sapp_gfx ${SC}/sapp_net ${SC}/sapp_radio
-                         ${SC}/sapp_usbserial)
+                         ${SC}/sapp_usbserial ${SC}/sapp_netui)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(sentinel-c5-wifi-probe)

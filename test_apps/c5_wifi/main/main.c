@@ -1,17 +1,21 @@
 /*
  * C5 Wi-Fi probe for device tests of sapp_net's two Wi-Fi radios (sapp_net.h, "Two Wi-Fi radios").
  *
- * Not an app for people. It starts sapp_net (the ESP32-C6) and the C5 radio service's link, and
- * registers the C5's Wi-Fi bridge as sapp_net's second radio, the way an app does. The saved
- * network is the launcher's shared one unless the app has its own. Everything else is sapp_net's
- * and sapp_radio's console: wifi, wifi radio, netif, radio, tcpblast.
+ * Not an app for people. It is built the way a Wi-Fi app adopts the C5 (CONFIG_SAPP_NET_C5, with
+ * sapp_radio and sapp_usbserial in its component dirs): no radio code of its own, sapp_net opens
+ * the C5 and registers its bridge. The saved network is the launcher's shared one unless the app
+ * has its own. Everything else is sapp_net's and sapp_radio's console: wifi, wifi radio, netif,
+ * radio, tcpblast.
  *
- * Settings:
- *   radio_usb  "VID:PID": the C5 on the Tab5's USB-A port (a Waveshare C5 kit's CH343 is
- *              1a86:55d3, a C5's own USB port 303a:1001); unset, the wiring from Kconfig
- *   c5_off     1: do not register the C5 (sapp_net with the C6 only)
+ * Settings (sapp_net's): c5_wifi  usb (default: any C5 adapter on USB-A), uart (the wiring from
+ * Kconfig) or off.
  *
- * The screen shows the state once a second, and has no controls.
+ * Console, for the device test: c5claim  the app claims the C5 the way an app with its own radio
+ * use does (radio_set_mode() to 802.15.4, or idle on an image without it); sapp_net must then
+ * leave the C5 alone (sapp_radio.h, "Sharing the C5 with sapp_net").
+ *
+ * The screen shows the state once a second. Its Wi-Fi button opens the shared Wi-Fi screen
+ * (sapp_netui): scan with both radios, join, and the Wi-Fi radio choice (Auto, C6, C5).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,55 +26,33 @@
 #include "lvgl.h"
 #include "board.h"
 #include "gfx.h"
+#include "gfx_theme.h"
 #include "sapp.h"
-#include "sapp_settings.h"
+#include "sapp_console.h"
 #include "sapp_net.h"
+#include "sapp_netui.h"
 #include "sapp_radio.h"
-#include "sapp_radio_wifi.h"
-#include "sapp_radio_wifi_netif.h"
 
 static const char *TAG = "c5probe";
 
-static int s_c5 = -1;
-
-static void c5_changed(void *ctx, bool up)
+static void cmd_c5claim(int argc, char **argv)
 {
-    (void)ctx;
-    net_extra_changed(s_c5, up);
+    (void)argc;
+    (void)argv;
+    srp_hello_t h;
+    uint8_t mode = radio_info(&h) && (h.caps & SRP_CAP_802154) ? SRP_MODE_802154 : SRP_MODE_IDLE;
+    int rc = radio_set_mode(mode);
+    if (rc != SRP_OK) {
+        console_err("c5claim: %s", srp_err_str(rc));
+        return;
+    }
+    console_ok("c5claim mode %s claimed %d", srp_mode_str(mode), radio_claimed());
 }
 
-static void on_radio_event(void *ctx, const srp_frame_t *f)
+static void open_wifi(lv_event_t *e)
 {
-    (void)ctx;
-    radio_wifi_handle_event(f);
-}
-
-static void start_radio(void)
-{
-    radio_cfg_t rc = RADIO_CFG_DEFAULT();
-    char usb[16];
-    unsigned vid, pid;
-    if (cfg_get_str("radio_usb", usb, sizeof(usb)) && sscanf(usb, "%x:%x", &vid, &pid) == 2) {
-        rc.link = RADIO_LINK_USB;
-        rc.usb_vid = (uint16_t)vid;
-        rc.usb_pid = (uint16_t)pid;
-    }
-    esp_err_t e = radio_init(&rc);
-    if (e != ESP_OK) {
-        ESP_LOGE(TAG, "radio_init: %s", esp_err_to_name(e));
-        return;
-    }
-    radio_on_event(on_radio_event, NULL);
-    if (radio_wifi_netif_start(&(radio_wifi_netif_cfg_t){.on_change = c5_changed}) != ESP_OK) {
-        ESP_LOGE(TAG, "no C5 Wi-Fi interface");
-        return;
-    }
-    if (cfg_get_int("c5_off", 0)) {
-        ESP_LOGI(TAG, "c5_off: the C5 is not a Wi-Fi radio for sapp_net");
-        return;
-    }
-    s_c5 = net_extra_add(&(net_extra_t){RADIO_WIFI_NETIF_EXTRA});
-    net_extra_changed(s_c5, radio_wifi_netif_up());
+    (void)e;
+    netui_wifi_open(NULL);
 }
 
 static void show(lv_obj_t *label)
@@ -78,8 +60,9 @@ static void show(lv_obj_t *label)
     static const char *const states[] = {"off", "idle", "connecting", "connected", "failed"};
     char ip[16], text[320];
     net_ip(ip);
-    int n = snprintf(text, sizeof(text), "C5 Wi-Fi probe\n\nWi-Fi %s \"%s\"\nradio %s, address %s\n",
-                     states[net_state()], net_ssid(), net_wifi_radio_key(net_wifi_radio()), ip[0] ? ip : "-");
+    int n = snprintf(text, sizeof(text), "C5 Wi-Fi probe\n\nWi-Fi %s \"%s\"\nradio %s, address %s\n%s\n",
+                     states[net_state()], net_ssid(), net_wifi_radio_key(net_wifi_radio()), ip[0] ? ip : "-",
+                     net_c5_state_text(net_c5_state()));
     net_wifi_link_t l;
     if (net_wifi_link(&l) && n > 0 && n < (int)sizeof(text)) {
         snprintf(text + n, sizeof(text) - n, "%s: %s channel %u, %s %u MHz, %d dBm, PHY up to %lu Mbit/s\n",
@@ -108,15 +91,18 @@ void app_main(void)
     }
     board_touch_init();
     gfx_init();
-    net_start();
+    net_start();       /* opens the C5 too (CONFIG_SAPP_NET_C5) */
     net_register_cmds();
-    start_radio();
+    console_register("c5claim", "c5claim: claim the C5 for the app (device test)", cmd_c5claim);
+    ESP_LOGI(TAG, "C5: %s", net_c5_state_text(net_c5_state()));
 
     gfx_lock();
     lv_obj_t *label = lv_label_create(lv_screen_active());
-    lv_obj_set_width(label, lv_pct(90));
+    lv_obj_set_width(label, lv_pct(70));
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
     lv_obj_align(label, LV_ALIGN_TOP_LEFT, 24, 24);
+    lv_obj_t *wifi = gfx_button(lv_screen_active(), LV_SYMBOL_WIFI "  Wi-Fi", GFX_BTN_PRIMARY, open_wifi, NULL);
+    lv_obj_align(wifi, LV_ALIGN_TOP_RIGHT, -24, 16);
     gfx_unlock();
     for (;;) {
         show(label);
