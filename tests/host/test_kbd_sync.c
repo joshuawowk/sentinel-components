@@ -43,9 +43,17 @@ uint32_t board_kbd_connects(void) { return 0; }
 uint32_t board_kbd_events(void) { return 0; }
 int board_kbd_history(board_kbd_event_t *out, uint32_t *age_ms, int max) { (void)out; (void)age_ms; (void)max; return 0; }
 void console_register(const char *name, const char *help, console_fn_t fn) { (void)name; (void)help; (void)fn; }
+static char s_console[512];         /* every console_line() since the test cleared it */
 void console_ok(const char *fmt, ...) { (void)fmt; }
 void console_err(const char *fmt, ...) { (void)fmt; }
-void console_line(const char *fmt, ...) { (void)fmt; }
+void console_line(const char *fmt, ...)
+{
+    size_t n = strlen(s_console);
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s_console + n, sizeof(s_console) - n, fmt, ap);
+    va_end(ap);
+}
 void gfx_lock(void) {}
 void gfx_unlock(void) {}
 void gfx_set_rotation(int quarter_turns) { (void)quarter_turns; }
@@ -983,6 +991,155 @@ static void test_list_rows(void)
 }
 #endif
 
+/* ---- issue 129: `kbd` names a list row by its title, not its tile's initials */
+#ifndef KBD_TEST_OLD_THEME
+
+static const char *kbd_says(lv_obj_t *f)
+{
+    lv_group_focus_obj(f);
+    char *argv[] = {"kbd"};
+    s_console[0] = 0;
+    cmd_kbd(1, argv);
+    return s_console;
+}
+
+static void test_kbd_names_list_row(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *list = gfx_list(scr);
+    lv_obj_set_size(list, 800, 400);
+    lv_obj_t *row = gfx_list_row(list, "", "uikey", "a key", NULL, on_click, NULL);
+    lv_obj_t *icon_row = gfx_list_row(list, LV_SYMBOL_DIRECTORY, "audio", NULL, NULL, on_click, NULL);
+    lv_obj_t *ok = button(scr, 20, 500);
+    lv_obj_t *lbl = lv_label_create(ok);
+    lv_label_set_text(lbl, "OK");
+    lv_obj_t *dd = lv_dropdown_create(scr);
+    lv_dropdown_set_options(dd, "Alpha\nBeta");
+    lv_obj_t *ta = field(scr, 400, 500);
+    lv_textarea_set_text(ta, "typed");
+    sync_group();
+    CHECK(strstr(kbd_says(row), "\"uikey\"") != NULL);
+    CHECK(strstr(kbd_says(icon_row), "\"audio\"") != NULL);
+    CHECK(strstr(kbd_says(ok), "\"OK\"") != NULL);               /* two characters: no name, the first words */
+    CHECK(strstr(kbd_says(dd), "\"Alpha\"") != NULL);
+    CHECK(strstr(kbd_says(ta), "text field") != NULL && strstr(s_console, "\"typed\"") != NULL);
+}
+
+#endif
+
+/* ---- issue 130: the focus after the remote-key hold ran out */
+
+/* The screen of an app with a search field: Return to Sentinel in the header, then the field, then a few
+ * buttons. Returns the buttons in b[]. The keyboard is attached and the app has focused b[1]. */
+static lv_obj_t *s_rf_field, *s_rf_ret;
+static int s_rf_presses;
+static lv_obj_t *resume_page(lv_obj_t *b[3])
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *actions = NULL;
+    gfx_topbar(scr, "Vault", &actions);
+    s_rf_ret = gfx_return_button(actions, count, &s_rf_presses);
+    s_rf_field = field(scr, 20, 120);
+    b[0] = button(scr, 20, 220);
+    b[1] = button(scr, 300, 220);
+    b[2] = button(scr, 600, 220);
+    attach();
+    return scr;
+}
+
+/* The hold runs out (the group is emptied) and a key comes (the group is rebuilt). */
+static void hold_runs_out_then_key(void)
+{
+    s_t_present = false;
+    tick(NULL);
+    CHECK(lv_group_get_obj_count(s_group) == 0);
+    s_t_present = true;
+    sync_group();                       /* what handle() does for the key */
+}
+
+/* Back where it was. */
+static void test_resume_where_it_was(void)
+{
+    lv_obj_t *b[3];
+    resume_page(b);
+    CHECK(focused() == s_rf_field);     /* the first attach: the text field, as before */
+    gfx_kbd_focus(b[1]);
+    sync_group();
+    lv_group_focus_obj(b[2]);           /* the user moved on with the arrow keys */
+    hold_runs_out_then_key();
+    CHECK(focused() == b[2]);
+}
+
+/* The control it was on is gone: what the app focused first. */
+static void test_resume_app_focus(void)
+{
+    lv_obj_t *b[3];
+    resume_page(b);
+    gfx_kbd_focus(b[1]);
+    sync_group();
+    lv_group_focus_obj(b[2]);
+    s_t_present = false;
+    tick(NULL);
+    lv_obj_delete(b[2]);                /* the page changed while no key came */
+    s_t_present = true;
+    sync_group();
+    CHECK(focused() == b[1]);
+}
+
+/* Neither is there: the control Esc presses, not the first text field. */
+static void test_resume_esc_control(void)
+{
+    lv_obj_t *b[3];
+    resume_page(b);
+    gfx_kbd_focus(b[1]);
+    sync_group();
+    s_t_present = false;
+    tick(NULL);
+    lv_obj_delete(b[1]);
+    s_t_present = true;
+    sync_group();
+    CHECK(focused() == s_rf_ret);
+    s_rf_presses = 0;
+    key(K_ESC);                         /* the first Esc leaves: no second press */
+    CHECK(s_rf_presses == 1);
+}
+
+/* An app that never called gfx_kbd_focus(), the focus on the field when the hold ran out: the field again. */
+static void test_resume_field_stays(void)
+{
+    lv_obj_t *b[3];
+    resume_page(b);
+    CHECK(focused() == s_rf_field);
+    hold_runs_out_then_key();
+    CHECK(focused() == s_rf_field);
+}
+
+/* A dialog open when the hold ran out keeps its focus, and a dialog opened meanwhile gets its own default. */
+static void test_resume_dialog(void)
+{
+    lv_obj_t *b[3];
+    resume_page(b);
+    gfx_kbd_focus(b[1]);
+    sync_group();
+    lv_obj_t *d = open_dialog();
+    sync_group();
+    lv_obj_t *in_dialog = focused();
+    CHECK(in_dialog != b[1]);
+    hold_runs_out_then_key();
+    CHECK(front_scope() == d && focused() == in_dialog);
+    lv_obj_delete(d);
+    sync_group();
+    CHECK(focused() == b[1]);
+}
+
+/* The first attach and an unplug and plug again are told apart: a plain attach is the default as before. */
+static void test_attach_default_unchanged(void)
+{
+    lv_obj_t *b[3];
+    resume_page(b);
+    CHECK(focused() == s_rf_field);
+}
+
 int main(void)
 {
     lv_init();
@@ -1004,6 +1161,11 @@ int main(void)
 #ifndef KBD_TEST_OLD_THEME
                              test_form_dialog, test_list_rows,
 #endif
+#ifndef KBD_TEST_OLD_THEME
+                             test_kbd_names_list_row,
+#endif
+                             test_resume_where_it_was, test_resume_app_focus, test_resume_esc_control,
+                             test_resume_field_stays, test_resume_dialog, test_attach_default_unchanged,
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         /* A fresh page for each case: the screen's children and the top layer go, the group is rebuilt. */
@@ -1013,7 +1175,8 @@ int main(void)
         s_scope = NULL;
         s_ncands = 0;
         s_dirty = true;
-        s_page_focus = s_app_focus = NULL;
+        s_page_focus = s_app_focus = s_resume_focus = s_init_focus = NULL;
+        s_resuming = false;
         s_focus_lost = false;
         s_t_present = s_connected = false;
         s_qh = s_qt = 0;
