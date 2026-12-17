@@ -127,12 +127,15 @@ void gfx_kbd_mark_any_key(lv_obj_t *obj) { add_marker(obj, anykey_marker); }
 
 /* ------------------------------------------------------------ raw keys (terminals) */
 
-#define MAX_RAW 4
+/* Eight: a terminal or a view's own, and a full-screen header's buttons (fullscreen.c takes one per
+ * button, Return to Sentinel first). 96 bytes on the P4; raw_find() reads them all per key. */
+#define MAX_RAW 8
 static struct {
     lv_obj_t *obj;
     gfx_kbd_raw_fn_t fn;
     void *arg;
 } s_raw[MAX_RAW];
+static unsigned s_raw_refused;          /* gfx_kbd_set_raw() calls that found no slot (said once) */
 
 static int raw_find(lv_obj_t *o)
 {
@@ -169,7 +172,14 @@ void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg)
                 i = j;
             }
         }
-        if (i < 0 || !obj) {
+        if (!obj) {
+            return;
+        }
+        if (i < 0) {
+            if (!s_raw_refused++) {
+                printf("W gfx_kbd: gfx_kbd_set_raw: all %d raw-key slots are taken; a control gets no raw keys\n",
+                       MAX_RAW);
+            }
             return;
         }
         s_raw[i].obj = obj;

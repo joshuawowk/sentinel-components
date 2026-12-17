@@ -36,6 +36,7 @@ static const char *TAG = "gfx_video";
 
 #define FB_BYTES ((uint32_t)BOARD_LCD_W * BOARD_LCD_H * 2)
 #define PENDING_US 80000        /* LVGL's changes wait this long for a picture to go out with */
+#define REGROW_US 500000        /* rows a full-screen header gave back wait this long for a picture */
 #define PPA_TIMEOUT_MS 500
 
 typedef struct {
@@ -52,9 +53,13 @@ typedef struct {
 
 static struct {
     bool open, live, broken, repaint, pending;
-    lv_area_t win;              /* logical */
+    lv_area_t app;              /* logical: the window as opened */
+    lv_area_t win;              /* logical: the part that shows pictures, below a full-screen header's rows */
+    int32_t header_h;           /* rows at the top of the screen a full-screen header covers (vid_header) */
     lv_obj_t *screen;           /* the screen when opened: another one loaded steps the window aside */
     int64_t pending_us;         /* when an LVGL refresh started waiting for a picture */
+    bool regrow;                /* the header gave rows back and no picture has filled them yet */
+    int64_t regrow_us;
     vid_key_t key[BOARD_FB_COUNT];
     bool key_ok[BOARD_FB_COUNT];
     vid_key_t cur;              /* the latest picture's: what the front buffer's window holds */
@@ -214,6 +219,16 @@ static esp_err_t blit(const gfx_video_pic_t *p, int stride, const vid_fit_t *f, 
 
 /* ------------------------------------------------------------ state */
 
+/* The window as shown: the app's, less the rows of a full-screen header over its top (vid_header),
+ * unless that leaves too little of it (then the header covers it and the window steps aside). */
+static void set_win(void)
+{
+    s_vid.win = s_vid.app;
+    if (s_vid.header_h > s_vid.win.y1 && s_vid.app.y2 - s_vid.header_h + 1 >= 16) {
+        s_vid.win.y1 = s_vid.header_h;
+    }
+}
+
 /* Something LVGL draws over the window, or the screen it was opened on is not the one shown. */
 static bool covered(void)
 {
@@ -250,6 +265,29 @@ static void stop_showing(void)
     s_vid.live = false;
     s_vid.repaint = true;           /* vid_ui_tick() */
     memset(s_vid.key_ok, 0, sizeof(s_vid.key_ok));
+}
+
+void vid_header(int32_t rows)
+{
+    if (rows == s_vid.header_h) {
+        return;
+    }
+    lv_area_t old = s_vid.win;
+    s_vid.header_h = rows;
+    set_win();
+    if (!memcmp(&old, &s_vid.win, sizeof(old))) {
+        return;
+    }
+    /* Every buffer's picture has the old shape: the next picture fills the window again. Rows that
+     * leave the window are LVGL's from the next refresh on (the header is drawn there); rows that join
+     * it get the next picture, or LVGL's repaint if none comes first (vid_ui_tick). */
+    memset(s_vid.key_ok, 0, sizeof(s_vid.key_ok));
+    if (s_vid.live && old.y1 < s_vid.win.y1) {
+        lv_area_t band = {old.x1, old.y1, old.x2, s_vid.win.y1 - 1};
+        lv_obj_invalidate_area(lv_screen_active(), &band);
+    }
+    s_vid.regrow = s_vid.live && s_vid.win.y1 < old.y1;
+    s_vid.regrow_us = esp_timer_get_time();
 }
 
 bool vid_clip(lv_area_t *win)
@@ -289,15 +327,31 @@ void vid_ui_tick(void)
         s_vid.repaint = false;
         lv_obj_invalidate_area(lv_screen_active(), &s_vid.win);
     }
+    if (s_vid.regrow && s_vid.live && esp_timer_get_time() - s_vid.regrow_us > REGROW_US) {
+        /* The rows a full-screen header gave back still hold it (no picture came): LVGL repaints the
+         * window, and the next picture takes it back. */
+        s_vid.regrow = false;
+        s_vid.st.covered++;
+        stop_showing();
+        return;
+    }
     if (s_vid.pending && s_vid.live && esp_timer_get_time() - s_vid.pending_us > PENDING_US) {
-        /* No picture came to take LVGL's changes out: put the latest picture in and show it. */
+        /* No picture came to take LVGL's changes out: put the latest picture in and show it. Since a
+         * full-screen header changed the window's shape (vid_header), only the rows both shapes share hold
+         * a picture in the front buffer: copy those, and the next picture fills the rest. */
         lv_area_t n = s_vid.win;
         lv_display_rotate_area(gfx_display(), &n);
+        bool same = !memcmp(&n, &s_vid.cur.win_n, sizeof(n));
+        if (!same && !lv_area_intersect(&n, &n, &s_vid.cur.win_n)) {
+            s_vid.st.covered++;
+            stop_showing();
+            return;
+        }
         gfx_priv_back_ready();
         int b = board_framebuffer_back_index();
         if (copy_from_front(&n) == ESP_OK) {
             s_vid.key[b] = s_vid.cur;
-            s_vid.key_ok[b] = true;
+            s_vid.key_ok[b] = same;
         } else {
             stop_showing();         /* LVGL repaints the window in this buffer before it swaps */
             return;
@@ -332,10 +386,11 @@ esp_err_t gfx_video_open(int x, int y, int w, int h)
     }
     if (err == ESP_OK) {
         lv_area_t a = {x, y, x + w - 1, y + h - 1};
-        if (s_vid.open && memcmp(&a, &s_vid.win, sizeof(a))) {
+        if (s_vid.open && memcmp(&a, &s_vid.app, sizeof(a))) {
             stop_showing();             /* repaints the old place */
         }
-        s_vid.win = a;
+        s_vid.app = a;
+        set_win();
         s_vid.screen = lv_screen_active();
         s_vid.open = true;
     }
@@ -388,14 +443,23 @@ esp_err_t gfx_video_show(const gfx_video_pic_t *p)
     }
     vid_fit_t f;
     unsigned fl = (p->fmt == GFX_VIDEO_YUV420 ? VID_FIT_EVEN : 0) | ((p->flags & GFX_VIDEO_FILL) ? VID_FIT_FILL : 0);
-    if (!vid_fit(p->x, p->y, p->w, p->h, aw(&s_vid.win), ah(&s_vid.win), fl, &f)) {
+    const lv_area_t *app = &s_vid.app;
+    if (!vid_fit(p->x, p->y, p->w, p->h, aw(app), ah(app), fl, &f)) {
         err = ESP_ERR_INVALID_ARG;
         s_vid.st.bad++;
         goto out;
     }
+    /* Under a full-screen header the picture keeps its place and size, and its top rows are left out. */
+    if (!vid_crop_top(&f, s_vid.win.y1 - app->y1, fl)) {
+        if (s_vid.live) {
+            s_vid.st.covered++;
+        }
+        stop_showing();
+        goto out;
+    }
     vid_key_t key = {.rot = (int)lv_display_get_rotation(d), .win_n = s_vid.win};
-    key.out_n = (lv_area_t){s_vid.win.x1 + f.out_x, s_vid.win.y1 + f.out_y, s_vid.win.x1 + f.out_x + f.out_w - 1,
-                            s_vid.win.y1 + f.out_y + f.out_h - 1};
+    key.out_n = (lv_area_t){app->x1 + f.out_x, app->y1 + f.out_y, app->x1 + f.out_x + f.out_w - 1,
+                            app->y1 + f.out_y + f.out_h - 1};
     lv_display_rotate_area(d, &key.win_n);
     lv_display_rotate_area(d, &key.out_n);
 
@@ -420,6 +484,7 @@ esp_err_t gfx_video_show(const gfx_video_pic_t *p)
     }
     uint32_t blit_us = (uint32_t)(esp_timer_get_time() - t1);
     board_framebuffer_swap();
+    s_vid.regrow = false;
     if (s_vid.pending) {
         s_vid.pending = false;
         s_vid.st.merged++;
@@ -470,11 +535,13 @@ static void print_stats(bool more)
 {
     gfx_lock();
     vid_stats_t st = s_vid.st;
-    lv_area_t w = s_vid.win;
+    lv_area_t w = s_vid.app;
+    int32_t under = s_vid.win.y1 - s_vid.app.y1;
     vid_fit_t f = s_vid.fit;
     const char *state = s_vid.broken ? "broken" : !s_vid.open ? "closed" : s_vid.live ? "live" : "open";
     gfx_unlock();
-    console_line("video state=%s win=%d,%d,%dx%d", state, (int)w.x1, (int)w.y1, (int)aw(&w), (int)ah(&w));
+    console_line("video state=%s win=%d,%d,%dx%d under_header=%d", state, (int)w.x1, (int)w.y1, (int)aw(&w),
+                 (int)ah(&w), (int)under);
     if (st.frames) {
         uint32_t span = (uint32_t)(st.last_us - st.first_us);
         unsigned fps10 = st.frames > 1 && span ? (unsigned)((uint64_t)(st.frames - 1) * 10000000ull / span) : 0;

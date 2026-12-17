@@ -56,6 +56,9 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   (right-most) button of the `gfx_topbar()` actions row is `gfx_return_button(actions, NULL, NULL)`:
   a house icon and "Return to Sentinel", pressed by Esc, calling `sapp_return_to_launcher()`. An app
   that must ask or save first passes its own callback and calls `sapp_return_to_launcher()` when ready.
+- **A full-screen view keeps its way out one tap or one Esc away** (Josh, 2026-12-13): the picture has no header,
+  and `gfx_fullscreen_bar()` shows the standard header with Return to Sentinel for about 3 s on a tap or the first
+  Esc; a second Esc leaves. See [Full-screen views](#full-screen-views).
 - **tab5_board holds both I2C controllers**: controller 0 is the system bus (GPIO31/32) and
   controller 1 the keyboard connector (GPIO0/1), claimed in `board_init()`. An app never opens an
   I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before
@@ -599,6 +602,9 @@ gfx_video_close();                               /* LVGL draws the place again *
   (a dialog, a menu, an on-screen keyboard), while another screen is loaded, and during
   `gfx_pause()`; `gfx_video_show()` returns `ESP_ERR_INVALID_STATE` then, and the app shows its
   picture the LVGL way (an `lv_image`) until a picture goes through again.
+- **Under a full-screen header it keeps playing** ([Full-screen views](#full-screen-views)): the
+  window shows pictures below the header's rows, in the same place and size with their top rows
+  left out (`vid_crop_top()`), and the `video` command shows `under_header=`.
 - Console: `video` (state, the last picture's geometry, frames, fps, accelerator and wait times;
   `video reset`), and `video demo [s] [fmt] [w h] [fill]` (a moving test picture full screen).
 - **Measured** (2026-12-04, both bench Tab5s, ESP-IDF 6.1 and 5.4.1; accelerator time per picture
@@ -607,6 +613,68 @@ gfx_video_close();                               /* LVGL draws the place again *
   grows with the picture's size. LVGL keeps refreshing around the window meanwhile.
 - `test_apps/video_probe` is the device test (`test_video.sh`): a header around the window,
   pictures in each format, a dialog over it, Esc, and the frame rates.
+
+## Full-screen views
+
+A view whose picture fills the screen (a game, a video, a mirror, one camera) has no header, so the picture stays
+clear. Its way out is the standard header, shown on demand (Josh, 2026-12-13: "a tap shows the header for a few
+seconds"; Sentinel-Tab5 `docs/design/ui.md`, "Full-screen views"). `gfx_fullscreen_bar()` in `sapp_gfx`
+(`fullscreen.c`, since v0.31.0) does it:
+
+```c
+lv_obj_t *view = lv_obj_create(scr);              /* the picture: the whole screen */
+lv_obj_remove_style_all(view);
+lv_obj_set_size(view, GFX_W, GFX_H);
+lv_obj_t *actions;
+lv_obj_t *bar = gfx_fullscreen_bar(view, cam_name, &actions, on_back_to_grid, NULL);
+gfx_button(actions, "Snapshot", GFX_BTN_NORMAL, on_snapshot, NULL);   /* optional; Return stays right-most */
+gfx_video_open(0, 0, GFX_W, GFX_H);
+```
+
+- **A tap on the picture, or the first Esc,** slides the header (`gfx_topbar()`, on `lv_layer_top()`) down over the
+  top 72 px. Return to Sentinel (`gfx_return_button()` with your `leave_cb`) is its right-most button and has the
+  keyboard focus.
+- **A second Esc, Enter, or a tap on Return to Sentinel leaves.** `leave_cb` NULL calls
+  `sapp_return_to_launcher()`; pass your own to save or ask first. Where the second Esc goes in a view reached from
+  another screen (a camera from the grid, a game from the library) is still open (Sentinel-Tab5 `docs/design/ui.md`,
+  "Open: full-screen views").
+- **Any other key, a tap on the picture, or 3 s with no touch and no key** (`GFX_FULLSCREEN_MS`;
+  `gfx_fullscreen_timeout()` changes it) hide the header. The key that hides it is used up. Tab and the arrows move
+  between the header's buttons and keep it up. A header button hides the header before its own action runs.
+- **Raw-key slots.** While the header shows, each of its buttons takes one of `gfx_kbd_set_raw()`'s eight slots,
+  Return to Sentinel first. With a view's own raw keys, that leaves room for six app buttons. Past that, a
+  button gets no raw keys, and the console logs it once.
+- **The view** is made clickable and marked with `gfx_kbd_mark_escape()`. An app that reads keys on it
+  (`gfx_kbd_set_raw()`) returns false for Esc, so that Esc reaches it. The header is deleted with the view.
+- **With the video window,** the picture keeps playing under the header. While it shows, the window shows pictures
+  only below its 80 rows (the 72 px header and the 8 it keeps below it for its buttons' focus rings), in the same
+  place and size, with their top rows left out. `gfx_video_show()` goes on returning `ESP_OK`, so the app changes
+  nothing. A window with fewer than 16 rows below the header steps aside instead, as for a dialog ([Video
+  window](#video-window)).
+- **The focus ring** shows on Return to Sentinel (or the focused header button) whenever the header shows, from a
+  tap too: `kbd.c` hides its own ring after a touch, and the header is where the keyboard is.
+- **With LVGL paused** (`gfx_pause(true)`, the app draws the panel and reads touch and keys itself): on a tap or Esc,
+  call `gfx_fullscreen_peek(bar)` with `gfx_lock()` held. `gfx_fullscreen_on_change(bar, cb, user)` calls
+  `cb(true, user)` before the header shows: stop drawing, then `gfx_pause(false)`. It calls `cb(false, user)` after
+  the header hides: set a flag, and the drawing task calls `gfx_pause(true)` and draws again. The callback runs on
+  the task that showed or hid the header: yours for peek and hide, the UI task for a tap, a key or the timeout. A
+  finger still down when the header shows doesn't count as a tap on the picture when it lifts. LVGL shows the
+  view's screen while the header is up, so give it the last picture or a dark background.
+- **Per view, two switches** (the defaults follow Josh's rule; the two questions are open on the dashboard,
+  items `fullscreen-second-esc` and `fullscreen-touch-input`):
+  - `gfx_fullscreen_touch(bar, GFX_FS_TOUCH_ANY | GFX_FS_TOUCH_TOP | GFX_FS_TOUCH_TWO)` sets which touches show
+    the header where taps are input: any tap (the default), a tap in the top 24 px, or a two-finger tap (seen only
+    by a view that reads touch itself: ask `gfx_fullscreen_touch_peeks(bar, x, y, fingers)`, then peek). Esc always
+    shows it.
+  - `gfx_fullscreen_focus(bar, back)` focuses the view's own Back (marked with `gfx_kbd_mark_escape()`) instead of
+    Return to Sentinel, so Esc, Esc goes back to the previous screen. The default is Return to Sentinel: Esc, Esc
+    leaves the app.
+- `gfx_fullscreen_button_stay(btn, true)` keeps the header up when that button is pressed (Prev and Next stepping
+  through cameras): its action runs and the 3 s start again. Other buttons hide the header before their action.
+- `gfx_fullscreen_shown()`, `gfx_fullscreen_hide()`. Host tests: `tests/host/test_fullscreen.c` (Esc, Enter, taps,
+  other keys, the timeout, an app button, peek with a finger down, a view not in front, the screen as the view,
+  deleting the view, the default way out). Device test: `test_apps/video_probe`'s `vfull on|paused|off` and `vpeek`
+  (`test_video.sh`).
 
 ## Audio
 

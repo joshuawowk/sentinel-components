@@ -528,6 +528,92 @@ void gfx_row_value_color(lv_obj_t *row, uint32_t color);
  * "files" F); "?" when the name has no letter or digit. `out` gets a terminated string. */
 void gfx_initials(const char *name, char out[3]);
 
+/*
+ * ---- helpers added in v0.31.0: the way out of a full-screen view ----
+ *
+ * Rule: Josh, 2026-12-13 ("a tap shows the header for a few seconds"); ui.md "Full-screen views".
+ */
+
+#define GFX_FULLSCREEN_MS 3000      /* how long the header shows with no input */
+
+/*
+ * For a view whose picture fills the screen with no header: a game, a video, a mirror, one camera. The picture
+ * stays clear. A tap on it, or the first Esc, slides the standard header (gfx_topbar(), on lv_layer_top()) down
+ * over its top 72 px; Return to Sentinel is its right-most button and has the keyboard focus. Then:
+ *   - a second Esc, Enter (on the focused button) or a tap on Return to Sentinel leaves: `leave_cb` as for
+ *     gfx_return_button() (NULL: sapp_return_to_launcher(); else your callback with `user`, which leaves when
+ *     it is ready, or goes back to the app's previous screen);
+ *   - Tab and the arrows move between the header's buttons, as on any header;
+ *   - any other key, a tap on the picture, or GFX_FULLSCREEN_MS (3 s) with no touch and no key hide it again.
+ *     The key that hides it is used up.
+ * Pressing any header button hides the header first, so what the button opens is not under it.
+ *
+ * `view` is the object that shows the picture (a full-screen container on the view's screen, or the screen
+ * itself). This makes it clickable (a tap is a CLICKED, which shows or hides the header) and marks it with
+ * gfx_kbd_mark_escape(), so Esc presses it while the header is away. An app that reads keys on the view itself
+ * (gfx_kbd_set_raw) hands Esc back (returns false) so that it reaches the view. `title` is the header's title
+ * (the game, the camera). `*actions` gets the header's button row: add the view's own buttons there (Back to the
+ * camera grid, Menu); Return to Sentinel stays right-most. gfx_topbar_status(bar) adds a status slot.
+ * Returns the header, hidden. It is deleted with `view`. While it shows, only the header takes keys.
+ *
+ * With the gfx_video window (LVGL running): the picture keeps playing under the header. While it shows, the window
+ * shows pictures only below its 80 rows (the 72 px header and the 8 it keeps below it for its buttons' focus
+ * rings), in the same place and size with their top rows left out; gfx_video_show() goes on returning ESP_OK. (A
+ * window with fewer than 16 rows below them steps aside instead, as for a dialog: gfx.h, "Video window".)
+ *
+ * The focused header button shows the focus ring whenever the header shows, from a tap too.
+ *
+ * With LVGL paused (gfx_pause(true), the app draws the panel and reads touch and keys itself): call
+ * gfx_fullscreen_peek() (with gfx_lock held) on a tap or Esc it reads, and set gfx_fullscreen_on_change(). Its
+ * callback gets `shown` true before the header shows: stop drawing there, then gfx_pause(false) (LVGL repaints the
+ * view's screen with the header over it). It gets false after the header hides: the drawing task then calls
+ * gfx_pause(true) and draws again. The callback runs on the task that showed or hid the header: yours for
+ * gfx_fullscreen_peek() and gfx_fullscreen_hide(), the UI task for a tap, a key or the timeout, so on false set a
+ * flag for the drawing task. A finger still down when the header shows is not a tap on the picture when it lifts.
+ * LVGL shows the view's screen while the header shows: give it the last picture (an lv_image) or a dark
+ * background. Since v0.31.0. Not in theme.c: it is in fullscreen.c, with the keyboard and gfx_return_button().
+ */
+lv_obj_t *gfx_fullscreen_bar(lv_obj_t *view, const char *title, lv_obj_t **actions, lv_event_cb_t leave_cb,
+                             void *user);
+/* Show the header now, or restart its 3 s when it shows (for a view that reads taps and keys itself). Nothing
+ * when the view is not on the screen in front. */
+void gfx_fullscreen_peek(lv_obj_t *bar);
+/* Hide it now (the view starts something that needs the whole screen). */
+void gfx_fullscreen_hide(lv_obj_t *bar);
+bool gfx_fullscreen_shown(lv_obj_t *bar);
+/* `cb(shown, user)` when the header starts to show and after it hides (not when it is deleted). One per bar. */
+typedef void (*gfx_fullscreen_cb_t)(bool shown, void *user);
+void gfx_fullscreen_on_change(lv_obj_t *bar, gfx_fullscreen_cb_t cb, void *user);
+/* Another time with no input before it hides, in ms (0: GFX_FULLSCREEN_MS). Keep it near 3 s. */
+void gfx_fullscreen_timeout(lv_obj_t *bar, uint32_t ms);
+/*
+ * Which touches on the picture show the header, for a view whose taps are input (a PC's mouse, a DOS game, a
+ * keypad). Any of (Josh, 2026-12-13, items fullscreen-touch-input and fullscreen-second-esc, defaults):
+ *   GFX_FS_TOUCH_ANY  a tap anywhere on the picture (the default);
+ *   GFX_FS_TOUCH_TOP  a tap in the top GFX_FS_TOP_STRIP (24) px, the strip the header slides out of;
+ *   GFX_FS_TOUCH_TWO  a tap with two fingers. LVGL sees one finger, so only a view that reads touch itself (LVGL
+ *                     paused) can see it: it asks gfx_fullscreen_touch_peeks() and calls gfx_fullscreen_peek().
+ * 0: no touch shows it (Esc still does). The helper applies ANY and TOP to taps LVGL sees on the view; a tap on the
+ * picture while the header shows always hides it. Set it right after gfx_fullscreen_bar().
+ */
+enum { GFX_FS_TOUCH_ANY = 1 << 0, GFX_FS_TOUCH_TOP = 1 << 1, GFX_FS_TOUCH_TWO = 1 << 2 };
+#define GFX_FS_TOP_STRIP 24
+void gfx_fullscreen_touch(lv_obj_t *bar, unsigned touches);
+/* For a view that reads touch itself: true when a tap at (x, y) (logical) with `fingers` fingers should show the
+ * header, by gfx_fullscreen_touch(). Call gfx_fullscreen_peek() then. */
+bool gfx_fullscreen_touch_peeks(lv_obj_t *bar, int x, int y, int fingers);
+/*
+ * The header button that has the focus when it shows, instead of Return to Sentinel: one in `actions`. For a view
+ * reached from another screen whose second Esc goes back there: add Back to the actions, mark it with
+ * gfx_kbd_mark_escape() (which wins over Return to Sentinel's mark) and focus it here. Esc, Esc then goes Back, and
+ * Return to Sentinel stays right-most, one Right or Tab away. NULL: Return to Sentinel (the default, Josh's rule:
+ * Esc, Esc leaves the app).
+ */
+void gfx_fullscreen_focus(lv_obj_t *bar, lv_obj_t *obj);
+/* A header button that keeps the header up (Prev and Next stepping through cameras): its action runs, the header
+ * stays, and its 3 s start again. Other buttons hide the header before their action. */
+void gfx_fullscreen_button_stay(lv_obj_t *btn, bool stay);
+
 #ifdef __cplusplus
 }
 #endif

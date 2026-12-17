@@ -262,6 +262,14 @@ target_include_directories(test_kbd_sync PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/s
 target_link_libraries(test_kbd_sync PRIVATE lvgl_host m)
 add_test(NAME test_kbd_sync COMMAND test_kbd_sync)
 
+# sapp_gfx's way out of a full-screen view (fullscreen.c) over the real kbd.c (included, as above), theme.c,
+# return_btn.c and LVGL: Esc, taps, other keys and the 3 s timeout.
+add_executable(test_fullscreen test_fullscreen.c ${GFX}/fullscreen.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
+target_include_directories(test_fullscreen PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/stub ${GFX} ${GFX}/include ${CORE}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_fullscreen PRIVATE lvgl_host m)
+add_test(NAME test_fullscreen COMMAND test_fullscreen)
+
 # sapp_thread's plain-C layers: HDLC-lite and FCS, the Spinel start check, the dataset TLV codec.
 set(THREAD ${CMAKE_CURRENT_LIST_DIR}/../../sapp_thread)
 add_executable(test_thread test_thread.c ${THREAD}/spinel_link.c ${THREAD}/thread_codec.c)
