@@ -542,6 +542,7 @@ int srp_mesh_cfg_params_len(uint8_t op)
     case SRP_MESH_CFG_TTL_SET:
         return 1;
     case SRP_MESH_CFG_MODEL_PUB_GET:
+    case SRP_MESH_CFG_MODEL_SUB_GET:
         return 6;
     default:
         return -1;
@@ -558,8 +559,11 @@ int srp_mesh_msg_params_len(uint8_t op)
     case SRP_MESH_MSG_HEALTH_ATTENTION_SET:
         return 1;
     case SRP_MESH_MSG_HEALTH_FAULT_GET:
+    case SRP_MESH_MSG_HEALTH_FAULT_CLEAR:
         return 2;
-    default:
+    case SRP_MESH_MSG_HEALTH_FAULT_TEST:
+        return 3;
+    default:                    /* (HEALTH_CURRENT is an event, never a request) */
         return -1;
     }
 }

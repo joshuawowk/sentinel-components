@@ -126,6 +126,10 @@
  *         8 TTL_SET        u8 default TTL.
  *         9 MODEL_PUB_GET  u16 element address, u16 model ID, u16 company ID. data: u16 publish
  *                          address, u16 app key index, u8 TTL, u8 period, u8 retransmit.
+ *        10 MODEL_SUB_GET  u16 element address, u16 model ID, u16 company ID (0xFFFF: SIG Model
+ *                          Subscription Get, else Vendor Model Subscription Get). data: the
+ *                          model's subscription list, u16 addresses (none: empty). Only in images
+ *                          whose hello has SRP_CAP_MESH_MODELS.
  *   0x3E MESH_MSG     Health and Generic OnOff clients. req: u8 op, u16 destination (unicast or
  *                     group), u16 app key index, then the op's parameters. reply: empty, or
  *                     SRP_ERR_BUSY while another acknowledged message waits.
@@ -138,6 +142,18 @@
  *         3 ONOFF_SET_UNACK      u8 on/off. No event (a group answers nothing).
  *         4 HEALTH_FAULT_GET     u16 company ID. data: u8 test ID, u16 company ID, then fault codes.
  *         5 HEALTH_ATTENTION_SET u8 seconds. data: u8 attention left.
+ *       Only in images whose hello has SRP_CAP_MESH_MODELS:
+ *         6 HEALTH_FAULT_TEST    u8 test ID, u16 company ID. The node runs the test; data as
+ *                                HEALTH_FAULT_GET (its registered faults afterwards).
+ *         7 HEALTH_FAULT_CLEAR   u16 company ID. The node clears its registered faults; data as
+ *                                HEALTH_FAULT_GET.
+ *         8 HEALTH_CURRENT       event only, unsolicited: a node's Health Current Status (its
+ *                                current faults), which it publishes when its Health Server's
+ *                                publication points at the C5 (MESH_CFG MODEL_PUB_SET, model
+ *                                0x0002). data as HEALTH_FAULT_GET. Older images report these as
+ *                                unsolicited HEALTH_FAULT_GET events.
+ *       A Health Fault Status is the node's registered faults (kept until cleared); its current
+ *       faults come only as HEALTH_CURRENT publications.
  *   0x3F MESH_ADMIN   req: u8 op, then its parameters. reply: inline, at once:
  *         1 KEYS      reply, 38 bytes: net key[16] (index 0), app key[16] (index 0), u32 IV
  *                     index, u16 own address.
@@ -242,6 +258,7 @@ enum {
     SRP_MESH_CFG_NODE_RESET = 7,
     SRP_MESH_CFG_TTL_SET = 8,
     SRP_MESH_CFG_MODEL_PUB_GET = 9,
+    SRP_MESH_CFG_MODEL_SUB_GET = 10,    /* SRP_CAP_MESH_MODELS */
 };
 enum {
     SRP_MESH_MSG_ONOFF_GET = 1,
@@ -249,6 +266,9 @@ enum {
     SRP_MESH_MSG_ONOFF_SET_UNACK = 3,
     SRP_MESH_MSG_HEALTH_FAULT_GET = 4,
     SRP_MESH_MSG_HEALTH_ATTENTION_SET = 5,
+    SRP_MESH_MSG_HEALTH_FAULT_TEST = 6,     /* SRP_CAP_MESH_MODELS */
+    SRP_MESH_MSG_HEALTH_FAULT_CLEAR = 7,    /* SRP_CAP_MESH_MODELS */
+    SRP_MESH_MSG_HEALTH_CURRENT = 8,        /* event only (SRP_CAP_MESH_MODELS) */
 };
 enum {
     SRP_MESH_ADMIN_KEYS = 1,
@@ -474,8 +494,8 @@ size_t srp_mesh_keys_put(uint8_t *out, size_t cap, const srp_mesh_keys_t *k);
 bool srp_mesh_keys_get(const uint8_t *in, size_t len, srp_mesh_keys_t *k);
 
 /* The params each MESH_CFG / MESH_MSG op takes: its exact length, or -1 for an unknown op.
- * (MESH_CFG ops 1, 7: 0; 2: 4; 3: 8; 4: 13; 5, 6: 8; 8: 1; 9: 6. MESH_MSG 1: 0; 2, 3: 1; 4: 2;
- * 5: 1.) */
+ * (MESH_CFG ops 1, 7: 0; 2: 4; 3: 8; 4: 13; 5, 6: 8; 8: 1; 9, 10: 6. MESH_MSG 1: 0; 2, 3: 1;
+ * 4: 2; 5: 1; 6: 3; 7: 2. MESH_MSG 8 is an event only: -1.) */
 int srp_mesh_cfg_params_len(uint8_t op);
 int srp_mesh_msg_params_len(uint8_t op);
 

@@ -362,6 +362,8 @@ typedef enum {
 #define SRP_CAP_SX1262  (1u << 10)
 #define SRP_CAP_LR2021  (1u << 11)
 #define SRP_CAP_ZIGBEE  (1u << 12)  /* the Zigbee mode (firmware/c5_zigbee only) */
+#define SRP_CAP_MESH_MODELS (1u << 13)  /* with SRP_CAP_BLE_MESH: MESH_CFG MODEL_SUB_GET, MESH_MSG
+                                         * HEALTH_FAULT_TEST / _CLEAR and HEALTH_CURRENT events (srp_ble.h) */
 
 typedef struct {
     uint8_t proto_major;
