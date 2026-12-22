@@ -229,6 +229,11 @@ void gfx_register_cmds(void);
  * held, except gfx_kbd_inject().
  */
 void gfx_kbd_mark_escape(lv_obj_t *obj);
+/*
+ * A text field that holds a secret and can show it ("Show password"): the console's `kbd` never prints
+ * its text or the keys typed into it, shown or not. A field in password mode needs no mark.
+ */
+void gfx_kbd_mark_secret(lv_obj_t *obj);
 /* Any key presses `obj` (LV_EVENT_PRESSED) and is used up, e.g. to stop a countdown. */
 void gfx_kbd_mark_any_key(lv_obj_t *obj);
 /*

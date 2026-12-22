@@ -364,6 +364,37 @@ static void on_kb(lv_event_t *e)
     }
 }
 
+static void on_show_pw(lv_event_t *e)
+{
+    if (s_pw) {
+        lv_textarea_set_password_mode(s_pw, !lv_obj_has_state(lv_event_get_current_target_obj(e), LV_STATE_CHECKED));
+    }
+}
+
+/* The password field and "Show password" beside it: hidden until asked, each time the dialog opens. */
+static void password_row(lv_obj_t *body)
+{
+    lv_obj_t *row = lv_obj_create(body);
+    lv_obj_remove_style_all(row);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, GFX_GAP, 0);
+    gfx_focus_room(row);
+    s_pw = lv_textarea_create(row);
+    lv_textarea_set_one_line(s_pw, true);
+    lv_textarea_set_password_mode(s_pw, true);
+    gfx_kbd_mark_secret(s_pw);              /* `kbd` never prints it, also while it is shown */
+    lv_textarea_set_max_length(s_pw, 64);
+    lv_obj_set_height(s_pw, GFX_BTN_H);
+    lv_obj_set_flex_grow(s_pw, 1);
+    lv_obj_add_event_cb(s_pw, on_pw_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *show = gfx_button(row, "Show password", GFX_BTN_NORMAL, NULL, NULL);
+    lv_obj_add_flag(show, LV_OBJ_FLAG_CHECKABLE);
+    lv_obj_remove_flag(show, LV_OBJ_FLAG_CLICK_FOCUSABLE);     /* a tap leaves the field its focus */
+    lv_obj_add_event_cb(show, on_show_pw, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
 static void dlg_open(const net_ap_t *ap)
 {
     dlg_close();
@@ -378,12 +409,7 @@ static void dlg_open(const net_ap_t *ap)
     gfx_label_line(body, v, GFX_F_SM, GFX_C_MUTED);
     if (ap->secure) {
         gfx_label(body, "Password", GFX_F_SM, GFX_C_MUTED);
-        s_pw = lv_textarea_create(body);
-        lv_textarea_set_one_line(s_pw, true);
-        lv_textarea_set_password_mode(s_pw, false);     /* typed on a screen in your hand: show it */
-        lv_textarea_set_max_length(s_pw, 64);
-        lv_obj_set_width(s_pw, LV_PCT(100));
-        lv_obj_add_event_cb(s_pw, on_pw_clicked, LV_EVENT_CLICKED, NULL);
+        password_row(body);
         s_derr = gfx_label(body, "", GFX_F_SM, GFX_C_BAD);      /* BAD text on CARD: 4.9:1 */
         lv_obj_set_width(s_derr, LV_PCT(100));
         lv_label_set_long_mode(s_derr, LV_LABEL_LONG_WRAP);

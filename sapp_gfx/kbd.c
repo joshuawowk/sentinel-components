@@ -78,6 +78,7 @@ static void return_marker(lv_event_t *e) { (void)e; }
 static void anykey_marker(lv_event_t *e) { (void)e; }
 static void styled_marker(lv_event_t *e) { (void)e; }
 static void hidden_marker(lv_event_t *e) { (void)e; }
+static void secret_marker(lv_event_t *e) { (void)e; }
 
 /* LVGL moves the focus on by itself when the focused control is deleted (a page
  * rebuilt, a list reloaded); the next sync puts it on the default instead. */
@@ -124,6 +125,7 @@ static void on_focus(lv_group_t *g)
 void gfx_kbd_mark_escape(lv_obj_t *obj) { add_marker(obj, escape_marker); }
 void gfx_kbd_mark_return(lv_obj_t *obj) { add_marker(obj, return_marker); }
 void gfx_kbd_mark_any_key(lv_obj_t *obj) { add_marker(obj, anykey_marker); }
+void gfx_kbd_mark_secret(lv_obj_t *obj) { add_marker(obj, secret_marker); }
 
 /* ------------------------------------------------------------ raw keys (terminals) */
 
@@ -247,12 +249,12 @@ static bool is_textarea(lv_obj_t *o)
 #endif
 }
 
-/* A text field that hides what is typed (a password): `kbd` shows neither its text nor the keys
- * typed into it. */
+/* A text field that hides what is typed (a password), or one marked with gfx_kbd_mark_secret() because
+ * it can show it: `kbd` shows neither its text nor the keys typed into it. */
 static bool is_secret(lv_obj_t *o)
 {
 #if LV_USE_TEXTAREA
-    return o && is_textarea(o) && lv_textarea_get_password_mode(o);
+    return o && is_textarea(o) && (lv_textarea_get_password_mode(o) || has_marker(o, secret_marker));
 #else
     (void)o;
     return false;
@@ -952,6 +954,9 @@ static const char *dropdown_name(lv_obj_t *o)
 /* What a control is known by: its first label that is a word, not an icon or initials. */
 static const char *known_as(lv_obj_t *o, int depth)
 {
+    if (is_secret(o)) {
+        return NULL;
+    }
     const char *dd = dropdown_name(o);
     if (dd) {
         return strlen(dd) > 0 && isalnum((unsigned char)dd[0]) ? dd : NULL;
@@ -1394,6 +1399,9 @@ static const char *key_name(const board_kbd_event_t *e, char *buf, size_t n)
 /* The text of the first label with words in it, after any icon in front of them. */
 static const char *first_words(lv_obj_t *o, int depth)
 {
+    if (is_secret(o)) {
+        return NULL;
+    }
     const char *dd = dropdown_name(o);
     if (dd) {
         return dd;
@@ -1451,6 +1459,13 @@ static void cmd_kbd(int argc, char **argv)
         if (board_kbd_regs(sys, mode, hid) < 0) {
             console_err("keyboard not present");
             return;
+        }
+        /* The keyboard's HID registers hold the key that is down: not one typed into a password. */
+        gfx_lock();
+        bool in_secret = s_group && is_secret(lv_group_get_focused(s_group));
+        gfx_unlock();
+        if (in_secret) {
+            hid[0] = hid[1] = 0;
         }
         console_ok("kbd int_cfg %02x int_status %02x events %u brightness %u mode %u rgb_mode %u hid %02x %02x", sys[0],
                    sys[1], sys[2], sys[3], mode[0], mode[1], hid[0], hid[1]);

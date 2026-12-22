@@ -144,7 +144,7 @@ static void ptr_read(lv_indev_t *indev, lv_indev_data_t *data)
     data->point.y = s_ptr.y;
     data->state = s_ptr.down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
-__attribute__((unused)) static void tap(lv_obj_t *o)
+static void tap(lv_obj_t *o)
 {
     lv_obj_update_layout(o);
     lv_area_t a;
@@ -168,7 +168,7 @@ static void key_mod(uint8_t code, uint8_t mod)
     }
     tick(NULL);
 }
-__attribute__((unused)) static void key(uint8_t code) { key_mod(code, 0); }
+static void key(uint8_t code) { key_mod(code, 0); }
 static lv_obj_t *focused(void) { return lv_group_get_focused(s_group); }
 
 /* ---- the screen ---- */
@@ -258,6 +258,181 @@ static void test_scan_leaves_other_focus(void)
     check_rows_in_group(3);
 }
 
+/* ---- issue 132: the join dialog's password */
+
+static lv_obj_t *find_button(lv_obj_t *o, const char *text)
+{
+    if (lv_obj_check_type(o, &lv_button_class) && lv_obj_get_child_count(o) > 0 &&
+        lv_obj_check_type(lv_obj_get_child(o, 0), &lv_label_class) &&
+        !strcmp(lv_label_get_text(lv_obj_get_child(o, 0)), text)) {
+        return o;
+    }
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *b = find_button(lv_obj_get_child(o, (int32_t)i), text);
+        if (b) {
+            return b;
+        }
+    }
+    return NULL;
+}
+
+static const char *kbd_cmd(const char *sub)
+{
+    char cmd[] = "kbd", arg[8];
+    snprintf(arg, sizeof(arg), "%s", sub);
+    char *argv[] = {cmd, arg};
+    s_console[0] = 0;
+    cmd_kbd(sub[0] ? 2 : 1, argv);
+    return s_console;
+}
+
+/* The dialog for "beta" open, "secretpw" in its field. */
+static lv_obj_t *open_join(void)
+{
+    open_screen();
+    lv_group_focus_obj(row(1));
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(s_dlg && s_pw && focused() == s_pw);
+    lv_textarea_set_text(s_pw, "secretpw");
+    return s_dlg ? find_button(s_dlg, "Show password") : NULL;
+}
+
+static void check_status_hides_it(void)
+{
+    const char *out = kbd_cmd("");
+    CHECK(strstr(out, "secretpw") == NULL);
+    CHECK(strstr(out, "(password, 8 chars)") != NULL);
+    CHECK(strstr(out, "key (hidden") != NULL && strstr(out, "key enter") == NULL);
+    CHECK(strstr(kbd_cmd("regs"), "hid 00 17") == NULL);
+}
+
+static void test_password_masked_and_shown(void)
+{
+    lv_obj_t *show = open_join();
+    CHECK(lv_textarea_get_password_mode(s_pw));
+    check_status_hides_it();
+    CHECK(show != NULL);
+    if (!show) {
+        return;
+    }
+    key(K_TAB);
+    CHECK(focused() == show);
+    key(K_ENTER);
+    CHECK(!lv_textarea_get_password_mode(s_pw));
+    CHECK(focused() == show);
+    key_mod(K_TAB, 0x02);                       /* Shift+Tab: back to the field, shown */
+    CHECK(focused() == s_pw);
+    check_status_hides_it();
+    key(K_TAB);
+    key(K_ENTER);
+    CHECK(lv_textarea_get_password_mode(s_pw));
+    key(K_ENTER);                               /* shown again, then closed and opened: masked */
+    CHECK(!lv_textarea_get_password_mode(s_pw));
+    key(K_ESC);
+    CHECK(s_dlg == NULL);
+    lv_timer_handler();
+    tick(NULL);
+    lv_group_focus_obj(row(1));
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(s_pw && lv_textarea_get_password_mode(s_pw));
+    lv_obj_t *again = s_dlg ? find_button(s_dlg, "Show password") : NULL;
+    CHECK(again && !lv_obj_has_state(again, LV_STATE_CHECKED));
+}
+
+/* Arrows: up from the radio choice into the field's row, left and back down; Enter in the field joins. */
+static void test_password_arrows_and_join(void)
+{
+    lv_obj_t *show = open_join();
+    if (!show) {
+        CHECK(show != NULL);
+        return;
+    }
+    key(K_DOWN);                                /* from the field to what is under it */
+    CHECK(focused() != s_pw && focused() != show);
+    lv_group_focus_obj(s_dradio[2]);
+    key(K_UP);
+    CHECK(focused() == show || focused() == s_pw);
+    lv_group_focus_obj(show);
+    key(K_LEFT);
+    CHECK(focused() == s_pw);
+    key(K_ENTER);
+    CHECK(s_dlg == NULL);
+    run_worker();
+    CHECK(!strcmp(s_joined_pass, "secretpw"));
+}
+
+/* Touch only, no keyboard: the field opens the on-screen keyboard, the button toggles and it stays. */
+static void test_password_touch(void)
+{
+    air(&AP_A, &AP_B, &AP_C);
+    netui_wifi_open(NULL);
+    run_worker();
+    lv_obj_update_layout(s_list);
+    tap(row(1));
+    CHECK(s_pw && lv_textarea_get_password_mode(s_pw));
+    lv_obj_t *show = s_dlg ? find_button(s_dlg, "Show password") : NULL;
+    CHECK(show != NULL);
+    if (!show) {
+        return;
+    }
+    lv_refr_now(NULL);
+    tap(s_pw);
+    lv_refr_now(NULL);
+    CHECK(!lv_obj_has_flag(s_kb, LV_OBJ_FLAG_HIDDEN));
+    tap(show);
+    CHECK(!lv_textarea_get_password_mode(s_pw));
+    CHECK(!lv_obj_has_flag(s_kb, LV_OBJ_FLAG_HIDDEN));
+    tap(show);
+    CHECK(lv_textarea_get_password_mode(s_pw));
+}
+
+/* ui.md: 56 px controls in one row, nothing clipped, above the on-screen keyboard; both orientations. */
+static void layout(int32_t w, int32_t h)
+{
+    lv_display_set_resolution(lv_display_get_default(), w, h);
+    lv_obj_set_size(lv_screen_active(), w, h);
+    air(&AP_A, &AP_B, &AP_C);
+    netui_wifi_open(NULL);
+    run_worker();
+    dlg_open(&s_aps[1]);
+    lv_obj_t *show = find_button(s_dlg, "Show password");
+    CHECK(show != NULL);
+    if (!show) {
+        return;
+    }
+    lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < 3; i++) {
+        lv_refr_now(NULL);
+    }
+    lv_area_t f, b, k, body, label;
+    lv_obj_get_coords(s_pw, &f);
+    lv_obj_get_coords(show, &b);
+    lv_obj_get_coords(s_kb, &k);
+    lv_obj_get_coords(gfx_dialog_body(s_dlg), &body);
+    lv_obj_get_coords(lv_obj_get_child(show, 0), &label);
+    CHECK(lv_area_get_height(&f) >= GFX_BTN_H && lv_area_get_height(&b) >= GFX_BTN_H);
+    CHECK(f.y1 == b.y1 && f.y2 == b.y2);                        /* one row, one size */
+    CHECK(f.x2 < b.x1 && lv_area_get_width(&f) >= 240);
+    CHECK(label.x1 >= b.x1 && label.x2 <= b.x2 && lv_area_get_height(&label) < 40);      /* one line */
+    CHECK(f.x1 >= body.x1 + 5 && b.x2 <= body.x2 - 5);          /* room for the focus ring */
+    CHECK(f.y1 >= body.y1 + 5 && b.y2 <= body.y2 - 5);
+    CHECK(b.y2 < k.y1 && f.x1 >= 0 && b.x2 < w);
+}
+
+static void test_password_layout(void)
+{
+    layout(1280, 720);
+    netui_wifi_close();
+    lv_timer_handler();
+    layout(720, 1280);
+    netui_wifi_close();
+    lv_timer_handler();
+    lv_display_set_resolution(lv_display_get_default(), 1280, 720);
+    lv_obj_set_size(lv_screen_active(), 1280, 720);
+}
+
 int main(void)
 {
     lv_init();
@@ -272,7 +447,8 @@ int main(void)
     lv_indev_set_display(s_ptr_indev, disp);
     gfx_kbd_init(disp);
 
-    void (*cases[])(void) = {test_scan_keeps_network, test_scan_leaves_other_focus};
+    void (*cases[])(void) = {test_scan_keeps_network, test_scan_leaves_other_focus, test_password_masked_and_shown,
+                             test_password_arrows_and_join, test_password_touch, test_password_layout};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         netui_wifi_close();
         lv_timer_handler();                     /* the view's deferred deletion */
