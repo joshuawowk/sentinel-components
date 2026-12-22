@@ -45,6 +45,10 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   keyboards hidden while it is attached (`gfx.h` has the details). An app does not read
   `board_kbd_get()` itself while LVGL runs; it marks each dialog's way out with
   `gfx_kbd_mark_escape()`. Check typing into the app's text fields on a device before a release.
+  A page or tab switch that takes the focused control away puts the focus on what the app last gave
+  `gfx_kbd_focus()`, else on the control Esc presses, not on a text field because it is first
+  (`gfx.h`). A field with a "Show password" control is marked with `gfx_kbd_mark_secret()`, so the
+  console's `kbd` never prints it.
   A terminal that needs every key (Ctrl chords, Tab, Esc, function keys) registers its view with
   `gfx_kbd_set_raw()` and hands one key back as its way out, which then presses the control
   marked with `gfx_kbd_mark_escape()` as usual. A game that needs keys held together (two
