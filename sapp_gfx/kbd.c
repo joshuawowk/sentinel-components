@@ -1457,6 +1457,10 @@ static void cmd_kbd(int argc, char **argv)
     lv_obj_t *f = s_group ? lv_group_get_focused(s_group) : NULL;
     int members = s_group ? (int)lv_group_get_obj_count(s_group) : 0;
     char what[96] = "none focused", hidden[32];
+    /* Is a ring on the screen: the focused control's own style says, not s_ring_hidden. A full-screen header
+     * draws its ring also after a tap (fullscreen.c), when kbd.c's is hidden (issue 136). */
+    bool ring = f && lv_obj_get_style_outline_width(f, LV_PART_MAIN) > 0 &&
+                lv_obj_get_style_outline_opa(f, LV_PART_MAIN) > LV_OPA_TRANSP;
     bool secret = is_secret(f);
     int64_t secret_us = secret ? INT64_MAX : s_secret_us;
     if (f) {
@@ -1492,7 +1496,7 @@ static void cmd_kbd(int argc, char **argv)
         console_line("key %-9s code 0x%02x mod 0x%02x %u ms ago", key_name(&ev[i], nb, sizeof(nb)), ev[i].keycode,
                      ev[i].modifier, (unsigned)age[i]);
     }
-    console_line("focus %d controls, %s, outline %s", members, what, s_ring_hidden ? "hidden" : "shown");
+    console_line("focus %d controls, %s, outline %s", members, what, ring ? "shown" : "hidden");
     console_ok("kbd %s firmware 0x%02x found_in_mode %u connects %u events %u",
                board_kbd_present() ? "present" : "absent", board_kbd_version(), board_kbd_mode_found(),
                (unsigned)board_kbd_connects(), (unsigned)board_kbd_events());
