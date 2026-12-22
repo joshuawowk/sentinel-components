@@ -512,6 +512,20 @@ static void sync_group(void)
         s_app_focus = NULL;
         return;
     }
+#if LV_USE_DROPDOWN
+    /* Rebuilding sends the focused control DEFOCUSED, and LVGL closes a dropdown's list on that: while the
+     * list is open the rebuild waits, and runs once it closed (issue 122). */
+    lv_obj_t *open = lv_group_get_focused(s_group);
+    if (scope == s_scope && !s_focus_lost && open && lv_obj_check_type(open, &lv_dropdown_class) &&
+        lv_dropdown_is_open(open)) {
+        for (int i = 0; i < n; i++) {
+            if (now[i] == open) {
+                s_app_focus = NULL;
+                return;
+            }
+        }
+    }
+#endif
     bool new_scope = scope != s_scope;
     lv_obj_t *keep = lv_group_get_focused(s_group);
     if (new_scope && s_scope == lv_screen_active() && !s_page_focus) {

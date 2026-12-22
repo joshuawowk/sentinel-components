@@ -1140,6 +1140,45 @@ static void test_attach_default_unchanged(void)
     CHECK(focused() == s_rf_field);
 }
 
+/* Issue 122: a button enabled or disabled while a dropdown list is open rebuilds the group. The list stays
+ * open; the rebuild comes once it closes. */
+static void test_rebuild_keeps_dropdown_open(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *dd = lv_dropdown_create(scr);
+    lv_obj_set_pos(dd, 400, 300);
+    lv_dropdown_set_options(dd, "9600\n19200\n115200");
+    lv_obj_t *other = button(scr, 20, 300);
+    lv_obj_t *late = button(scr, 20, 420);
+    lv_obj_add_state(late, LV_STATE_DISABLED);
+    attach();
+    gfx_kbd_focus(dd);
+    tick(NULL);
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd));
+    lv_obj_remove_state(late, LV_STATE_DISABLED);       /* a scan finished, say */
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd) && focused() == dd);
+    lv_obj_add_state(other, LV_STATE_DISABLED);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd) && focused() == dd);
+    key(K_DOWN);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd));
+    key(K_ENTER);                                       /* picks and closes: now the rebuild */
+    tick(NULL);
+    CHECK(!lv_dropdown_is_open(dd) && lv_dropdown_get_selected(dd) == 1);
+    CHECK(focused() == dd);
+    CHECK(lv_obj_get_group(late) == s_group && lv_obj_get_group(other) == NULL);
+    /* A dropdown that is hidden while open does not hold the rebuild. */
+    key(K_ENTER);
+    tick(NULL);
+    lv_obj_add_flag(dd, LV_OBJ_FLAG_HIDDEN);
+    tick(NULL);
+    CHECK(lv_obj_get_group(dd) == NULL && focused() != dd);
+}
+
 int main(void)
 {
     lv_init();
@@ -1166,6 +1205,7 @@ int main(void)
 #endif
                              test_resume_where_it_was, test_resume_app_focus, test_resume_esc_control,
                              test_resume_field_stays, test_resume_dialog, test_attach_default_unchanged,
+                             test_rebuild_keeps_dropdown_open,
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         /* A fresh page for each case: the screen's children and the top layer go, the group is rebuilt. */
