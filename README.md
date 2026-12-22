@@ -59,6 +59,11 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
 - **A full-screen view keeps its way out one tap or one Esc away** (Josh, 2026-12-13): the picture has no header,
   and `gfx_fullscreen_bar()` shows the standard header with Return to Sentinel for about 3 s on a tap or the first
   Esc; a second Esc leaves. See [Full-screen views](#full-screen-views).
+- **No settings writes from a capture path.** `cfg_set_*()` and `cfg_erase()` erase and write flash, and ESP-IDF turns
+  the flash cache off for that time. Overlapping camera capture or hardware JPEG encoding, such writes have reset a Tab5
+  with no panic and no core dump (reset reason 7, issue 83; the cause is not proven). Keep the values in RAM while
+  frames are captured or encoded, and write them in one go when capture is idle: on stop, or on leaving the screen.
+  The same goes for any other flash write.
 - **tab5_board holds both I2C controllers**: controller 0 is the system bus (GPIO31/32) and
   controller 1 the keyboard connector (GPIO0/1), claimed in `board_init()`. An app never opens an
   I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before
@@ -718,6 +723,7 @@ answers on the system I2C bus (0x36) and starts esp_video; the sensor module has
 `camera_status()`). `camera_to_grey()` makes a grey picture, optionally scaled down, for code
 reading and motion detection.
 
+- No settings writes while frames are captured or encoded ([Rules for apps](#rules-for-apps)).
 - An app adds the `CONFIG_CAMERA_SC202CS*` and `CONFIG_ESP_VIDEO_*` lines of
   `test_apps/build_all/sdkconfig.defaults`.
 - The CSI PHY shares LDO channel 3 (2.5 V) with the display; the camera takes it too, so it also
