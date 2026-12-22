@@ -464,25 +464,30 @@ static void focus(lv_obj_t *o)
  * field, else the way out (Cancel: a confirmation is never answered by a stray
  * Enter), else the top-left control. A dialog without a way out (an install in
  * progress, whose one button cancels it) starts with nothing focused, unless an
- * arrow key asks for a starting point. */
-static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked)
+ * arrow key asks for a starting point.
+ * `again`: a page that had the focus before (a page or tab switch hid the control,
+ * or it was disabled or deleted). A text field is not picked for being first there:
+ * the way out, else the top-left other control, else a field (issue 128). */
+static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked, bool again)
 {
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n && !again; i++) {
         if (is_textarea(c[i])) {
             return c[i];
         }
     }
     for (int i = 0; i < n; i++) {
-        if (takes_keys(c[i])) {
+        if (takes_keys(c[i]) && !is_textarea(c[i])) {
             return c[i];
         }
     }
-    if (scope != lv_screen_active()) {
+    if (scope != lv_screen_active() || again) {
         lv_obj_t *esc = find_escape(scope);
-        if (esc && usable(esc)) {
-            return esc;
+        for (int i = 0; i < n && esc; i++) {
+            if (c[i] == esc && usable(esc)) {
+                return esc;
+            }
         }
-        if (!asked) {
+        if (scope != lv_screen_active() && !asked) {
             return NULL;
         }
     }
@@ -491,12 +496,15 @@ static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked)
     for (int i = 0; i < n; i++) {
         lv_area_t a;
         lv_obj_get_coords(c[i], &a);
+        if (again && is_textarea(c[i])) {
+            continue;
+        }
         if (!best || a.y1 < bb.y1 || (a.y1 == bb.y1 && a.x1 < bb.x1)) {
             best = c[i];
             bb = a;
         }
     }
-    return best;
+    return best ? best : n > 0 && again ? c[0] : NULL;
 }
 
 /* Keep the group equal to the controls of the front-most scope. */
@@ -533,6 +541,9 @@ static void sync_group(void)
          * already, when the app moved the focus into the dialog before this sync. */
         s_page_focus = s_focus_lost ? NULL : keep;
     }
+    /* A page that had the focus before: not a first build (nothing was focused, no dialog or other screen
+     * was in front), which opens on its text field as it always did. */
+    bool again = scope == lv_screen_active() && (s_resuming || s_focus_lost || keep || (s_scope && new_scope));
     lv_obj_t *back_to = NULL;
     if (scope == lv_screen_active()) {
         back_to = s_page_focus;                         /* ... and closes: back where we were */
@@ -575,33 +586,32 @@ static void sync_group(void)
     }
     /* The keyboard came back after the remote-key hold ran out (or was unplugged): the group was emptied,
      * and the first control in it is not where the user was. Back to where the focus was, else to what the
-     * app focused first, else to the control Esc presses (issue 130); never to the first text field just
-     * because it is first. A dialog keeps its own default (its text field). */
+     * app focused, else to the control Esc presses (issue 130). The same for a page whose focused control
+     * went with a page or tab switch (issue 128), except that a control that reads keys comes before Esc's.
+     * A dialog keeps its own default (its text field). */
     lv_obj_t *esc = NULL;
-    if (s_resuming && !kept) {
-        for (int i = 0; i < n && !kept; i++) {
-            if (s_resume_focus && now[i] == s_resume_focus) {
-                keep = s_resume_focus;
-                kept = true;
-            }
+    for (int i = 0; i < n && s_resuming && !kept; i++) {
+        if (s_resume_focus && now[i] == s_resume_focus) {
+            keep = s_resume_focus;
+            kept = true;
         }
-        for (int i = 0; i < n && !kept; i++) {
-            if (s_init_focus && now[i] == s_init_focus) {
-                keep = s_init_focus;
-                kept = true;
-            }
+    }
+    for (int i = 0; i < n && (s_resuming || again) && !kept; i++) {
+        if (s_init_focus && now[i] == s_init_focus) {
+            keep = s_init_focus;
+            kept = true;
         }
-        if (!kept && scope == lv_screen_active()) {
-            lv_obj_t *m = find_escape(scope);
-            for (int i = 0; i < n && m && !esc; i++) {
-                esc = now[i] == m && usable(m) ? m : NULL;
-            }
+    }
+    if (s_resuming && !kept && scope == lv_screen_active()) {
+        lv_obj_t *m = find_escape(scope);
+        for (int i = 0; i < n && m && !esc; i++) {
+            esc = now[i] == m && usable(m) ? m : NULL;
         }
     }
     s_resuming = false;
     s_resume_focus = NULL;
     s_focus_lost = false;
-    lv_obj_t *f = kept ? keep : esc ? esc : default_focus(scope, now, n, false);
+    lv_obj_t *f = kept ? keep : esc ? esc : default_focus(scope, now, n, false, again);
     if (f) {
         lv_group_focus_obj(f);
     }
@@ -645,7 +655,7 @@ static bool move(lv_dir_t dir)
     int n = 0;
     collect(scope, scope, c, &n);
     if (!from) {
-        lv_obj_t *start = default_focus(scope, c, n, true);
+        lv_obj_t *start = default_focus(scope, c, n, true, false);
         focus(start);
         return start != NULL;
     }

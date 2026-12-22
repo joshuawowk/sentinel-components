@@ -1179,6 +1179,122 @@ static void test_rebuild_keeps_dropdown_open(void)
     CHECK(lv_obj_get_group(dd) == NULL && focused() != dd);
 }
 
+/* Issue 128 (point 1): a page or tab switch hides the focused control. The focus goes to what the app
+ * focused, else to the control Esc presses, never to the first text field because it is first. */
+static lv_obj_t *s_sw_ret, *s_sw_nav, *s_sw_a, *s_sw_b, *s_sw_go, *s_sw_field, *s_sw_ok;
+static int s_sw_presses;
+
+static lv_obj_t *panel(lv_obj_t *scr)
+{
+    lv_obj_t *p = lv_obj_create(scr);
+    lv_obj_set_pos(p, 200, 120);
+    lv_obj_set_size(p, 800, 500);
+    return p;
+}
+
+/* A header with Return to Sentinel, a tab button, page A (one button) and the hidden page B (a field and
+ * a button). */
+static void switch_page(bool with_return)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *actions = NULL;
+    gfx_topbar(scr, "Meter", &actions);
+    s_sw_presses = 0;
+    s_sw_ret = with_return ? gfx_return_button(actions, count, &s_sw_presses) : NULL;
+    s_sw_nav = button(scr, 20, 120);
+    s_sw_a = panel(scr);
+    s_sw_go = button(s_sw_a, 0, 0);
+    s_sw_b = panel(scr);
+    s_sw_field = field(s_sw_b, 0, 0);
+    s_sw_ok = button(s_sw_b, 0, 100);
+    lv_obj_add_flag(s_sw_b, LV_OBJ_FLAG_HIDDEN);
+    attach();
+}
+
+static void show_b(void)
+{
+    lv_obj_add_flag(s_sw_a, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_sw_b, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+}
+
+static void test_switch_goes_to_escape(void)
+{
+    switch_page(true);
+    lv_group_focus_obj(s_sw_go);
+    show_b();
+    CHECK(focused() == s_sw_ret);
+    key(K_ESC);                             /* one Esc leaves */
+    CHECK(s_sw_presses == 1);
+}
+
+static void test_switch_goes_to_app_focus(void)
+{
+    switch_page(true);
+    gfx_kbd_focus(s_sw_nav);
+    sync_group();
+    lv_group_focus_obj(s_sw_go);
+    show_b();
+    CHECK(focused() == s_sw_nav);
+}
+
+/* Nothing marked and nothing focused by the app: another control before the field; only fields: the field. */
+static void test_switch_without_escape(void)
+{
+    switch_page(false);
+    lv_group_focus_obj(s_sw_go);
+    lv_obj_add_flag(s_sw_nav, LV_OBJ_FLAG_HIDDEN);
+    show_b();
+    CHECK(focused() == s_sw_ok);
+    lv_group_focus_obj(s_sw_ok);
+    lv_obj_add_flag(s_sw_ok, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    CHECK(focused() == s_sw_field);
+}
+
+/* The focused control is disabled (Scan while it scans), or deleted (a list reloaded). */
+static void test_switch_disabled_and_deleted(void)
+{
+    switch_page(true);
+    lv_obj_t *f = field(lv_screen_active(), 20, 640);
+    sync_group();
+    lv_group_focus_obj(s_sw_go);
+    lv_obj_add_state(s_sw_go, LV_STATE_DISABLED);
+    sync_group();
+    CHECK(focused() == s_sw_ret && focused() != f);
+    lv_group_focus_obj(s_sw_nav);
+    lv_obj_delete(s_sw_nav);
+    sync_group();
+    CHECK(focused() == s_sw_ret);
+}
+
+/* A dialog's OK rebuilds the page under it: the control that opened it is gone. */
+static void test_switch_after_dialog(void)
+{
+    switch_page(true);
+    lv_obj_t *f = field(lv_screen_active(), 20, 640);
+    sync_group();
+    lv_group_focus_obj(s_sw_go);
+    lv_obj_t *d = open_dialog();
+    sync_group();
+    CHECK(lv_obj_check_type(focused(), &lv_textarea_class));    /* a dialog still opens on its field */
+    lv_obj_delete(d);
+    lv_obj_delete(s_sw_go);
+    sync_group();
+    CHECK(focused() == s_sw_ret && focused() != f);
+}
+
+/* A page that reads keys itself (a PIN pad) still gets the focus when it is switched to. */
+static void test_switch_to_keys_page(void)
+{
+    switch_page(true);
+    lv_obj_t *pad = button(s_sw_b, 0, 200);
+    lv_obj_add_event_cb(pad, count, LV_EVENT_KEY, &s_sw_presses);
+    lv_group_focus_obj(s_sw_go);
+    show_b();
+    CHECK(focused() == pad);
+}
+
 int main(void)
 {
     lv_init();
@@ -1205,6 +1321,12 @@ int main(void)
 #endif
                              test_resume_where_it_was, test_resume_app_focus, test_resume_esc_control,
                              test_resume_field_stays, test_resume_dialog, test_attach_default_unchanged,
+                             test_switch_goes_to_escape,
+                             test_switch_goes_to_app_focus,
+                             test_switch_without_escape,
+                             test_switch_disabled_and_deleted,
+                             test_switch_after_dialog,
+                             test_switch_to_keys_page,
                              test_rebuild_keeps_dropdown_open,
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

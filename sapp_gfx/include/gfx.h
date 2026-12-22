@@ -177,8 +177,17 @@ void gfx_register_cmds(void);
  *   - a text field takes the keys (held keys repeat); on a one-line field Enter does what its
  *     on-screen keyboard's OK key does: LV_EVENT_READY to the lv_keyboard bound to it, wherever
  *     on the screen that is and hidden or not, then to the field. With no keyboard Enter goes
- *     to the field. A dialog opens with its first text field focused;
+ *     to the field. A dialog opens with its first text field focused, and so does a page the
+ *     first time;
  *   - on-screen keyboards (lv_keyboard) are hidden while the keyboard is attached.
+ *
+ * When a page's focused control is hidden, disabled or deleted (a page or tab switch, a button
+ * that disables itself), or a dialog closes and the control it was opened from is gone, the focus
+ * goes to what the app last gave gfx_kbd_focus(), if it is there; else to a control that reads
+ * keys itself (not a text field); else to the control Esc presses; else to the top-left control
+ * that is not a text field. A text field is picked only when there is nothing else. An app that
+ * wants a field focused after a switch calls gfx_kbd_focus() on it.
+ * While a dropdown's list is open the group is not rebuilt; it is once the list closes.
  *
  * Esc. One press is one event for the app:
  *   - an on-screen keyboard shows (only on the first key after the A164 attaches, or a remote
