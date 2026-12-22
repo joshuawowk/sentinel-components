@@ -77,6 +77,21 @@ the SD library is installed first. Needs Sentinel Bootloader v0.1.14 or later
 `sapp_core/shared/sn_handoff.h`. Console: `handoff` shows how the app was started, and
 `handoff APP "ARG"` starts another.
 
+## Console transfers
+
+A command that sends bytes (`shot`, an app's file pull) calls `console_send_blob()`, in one piece or several, and then
+`console_ok()`. Its last line then ends in ` bytes=N crc=HEX`: the number of bytes, and their CRC-32 as zlib's `crc32`
+in eight hex digits. The app does not add them, and an app that ends its reply in `bytes=N` itself gets it only once.
+A host compares both and asks again when they differ (Sentinel KVM's `tools/sappctl.py blob` does). Apps on older
+components send neither or only `bytes=N`, so a host must take a reply without them.
+
+A reply over USB-C waits up to 200 ms a line for a host that seems gone, because ESP-IDF's "connected" flag drops for a
+few milliseconds when the computer is late (issue 133). Without the computer taking anything, one command waits 1 s at
+most. Log lines do not wait for the flag. `info` counts all of it since the start:
+`usb_console held 3 held_max_ms 4 dropped_gone 0 dropped_full 0 dropped_log 12`. `held` are the replies that waited and
+went out; `dropped_gone` and `dropped_full` are replies lost because the port stayed unconnected or nobody read it.
+`dropped_log` also counts up while no computer is attached.
+
 ## Bluetooth keyboard and mouse
 
 `sapp_blehid` makes the Tab5 a Bluetooth LE keyboard, mouse and media remote through the

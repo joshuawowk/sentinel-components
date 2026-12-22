@@ -30,6 +30,11 @@ static void cmd_info(int argc, char **argv)
                  chip.revision % 100, chip.cores, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     console_line("mode %s reset %s", sapp_under_sentinel() ? "sentinel" : "standalone", sapp_reset_reason_str());
     console_line("usb_c %s", sapp_usb_c_is_otg() ? "otg" : "console");
+    console_usj_stats_t u;
+    console_usj_stats(&u);
+    console_line("usb_console held %lu held_max_ms %lu dropped_gone %lu dropped_full %lu dropped_log %lu",
+                 (unsigned long)u.held, (unsigned long)u.held_max_ms, (unsigned long)u.dropped_gone,
+                 (unsigned long)u.dropped_full, (unsigned long)u.dropped_log);
     console_line("heap_internal %u min %u largest_dma %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));

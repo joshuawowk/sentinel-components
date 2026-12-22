@@ -11,6 +11,7 @@
 #include "driver/usb_serial_jtag_vfs.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "sapp.h"
 #include "sapp_console.h"
 
 #define MAX_CMDS 64
@@ -34,6 +35,40 @@ static console_tp_t *s_tps;
 static console_tp_t *volatile s_cur;    /* transport of the running command */
 static console_tp_t s_usj;
 static bool s_started;
+
+/* The data console_send_blob() sent for the running command: its last line, "@ok", carries the
+ * length and the CRC-32, so the host can tell a transfer that lost lines. */
+static struct {
+    bool sent;
+    size_t len;
+    uint32_t crc;       /* running value, before the final inversion */
+} s_blob;
+
+/* What the USB-Serial-JTAG writers waited for and dropped; see console_usj_stats_t. */
+static console_usj_stats_t s_usj_stats;
+/* Time the running command's replies have waited since the host last took something. */
+static TickType_t s_usj_idle;
+
+/* CRC-32 (IEEE 802.3, as zlib's crc32) in pieces: start with ~0, invert the result. */
+static uint32_t crc32_add(uint32_t crc, const uint8_t *p, size_t n)
+{
+    static const uint32_t T[16] = {
+        0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
+        0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c, 0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
+    };
+    while (n--) {
+        crc ^= *p++;
+        crc = (crc >> 4) ^ T[crc & 15];
+        crc = (crc >> 4) ^ T[crc & 15];
+    }
+    return crc;
+}
+
+static void reply_begin(void)
+{
+    memset(&s_blob, 0, sizeof(s_blob));
+    s_usj_idle = 0;
+}
 
 void console_register(const char *name, const char *help, console_fn_t fn)
 {
@@ -70,28 +105,42 @@ static void out(const char *s, size_t n)
     }
 }
 
-static void vline(const char *prefix, const char *fmt, va_list ap)
+/* `tail` (may be "") ends the line whatever the length of the text before it. */
+static void vline(const char *prefix, const char *tail, const char *fmt, va_list ap)
 {
     /* Start on a fresh line: a log message from another task may be half printed,
      * and a reply glued to its tail would not be recognised by the host. */
     char buf[400];
     int n = snprintf(buf, sizeof(buf), "\n%s", prefix);
-    int m = vsnprintf(buf + n, sizeof(buf) - (size_t)n - 2, fmt, ap);
+    /* The text ends at buf[end - 1] at the latest, with its NUL after it: a longer reply is cut
+     * there. The tail and the newline take the rest. */
+    const int end = (int)(sizeof(buf) - 3 - strlen(tail));
+    int m = vsnprintf(buf + n, (size_t)(end - n) + 1, fmt, ap);
     n += m > 0 ? m : 0;
-    /* vsnprintf stores at most sizeof(buf) - 3 characters in all, then its NUL: a longer reply is
-     * cut there, so the NUL is not sent. */
-    if (n > (int)sizeof(buf) - 3) {
-        n = sizeof(buf) - 3;
+    if (n > end) {
+        n = end;
     }
+    /* An app that ends its reply in the length itself ("bytes=N") does not get it twice. */
+    const char *crc = strstr(tail, " crc=");
+    if (crc && n >= crc - tail && !strncmp(buf + n - (crc - tail), tail, (size_t)(crc - tail))) {
+        tail = crc;
+    }
+    memcpy(buf + n, tail, strlen(tail));
+    n += (int)strlen(tail);
     buf[n++] = '\n';
     out(buf, (size_t)n);
 }
 
 void console_ok(const char *fmt, ...)
 {
+    char tail[40] = "";
+    if (s_blob.sent) {
+        snprintf(tail, sizeof(tail), " bytes=%lu crc=%08lx", (unsigned long)s_blob.len,
+                 (unsigned long)(uint32_t)~s_blob.crc);
+    }
     va_list ap;
     va_start(ap, fmt);
-    vline("@ok ", fmt, ap);
+    vline("@ok ", tail, fmt, ap);
     va_end(ap);
 }
 
@@ -99,7 +148,7 @@ void console_err(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    vline("@err ", fmt, ap);
+    vline("@err ", "", fmt, ap);
     va_end(ap);
 }
 
@@ -107,7 +156,7 @@ void console_line(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    vline("@ ", fmt, ap);
+    vline("@ ", "", fmt, ap);
     va_end(ap);
 }
 
@@ -116,6 +165,12 @@ void console_send_blob(const uint8_t *data, size_t len)
     static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     char line[7 + 4 * 300 + 2];
     size_t pos = 0;
+    if (!s_blob.sent) {
+        s_blob.sent = true;
+        s_blob.crc = 0xffffffffu;
+    }
+    s_blob.len += len;
+    s_blob.crc = crc32_add(s_blob.crc, data, len);
     while (pos < len) {
         size_t chunk = len - pos > 900 ? 900 : len - pos;       /* 900 bytes -> 1200 chars */
         size_t o = 7;
@@ -304,7 +359,9 @@ static void console_task(void *arg)
         }
         xSemaphoreGive(s_tp_lock);
         if (live) {
+            reply_begin();
             dispatch(p->tp, p->line);
+            reply_begin();      /* a line written outside a command is no blob's end */
             s_cur = NULL;
         }
         free(p);
@@ -317,16 +374,81 @@ static void console_task(void *arg)
 static console_raw_fn_t volatile s_raw_fn;
 static void *volatile s_raw_arg;
 
+/*
+ * How long a reply waits for a host that is there. usb_serial_jtag_is_connected() is not that: it
+ * is a flag ESP-IDF drops when a few frame starts (one a millisecond) are late, and raises at the
+ * next one. A reply that went by the flag alone lost lines in the middle of a transfer (issue
+ * 133). So a line waits up to USJ_LINE_MS for the flag, and as long for room in the transmit
+ * buffer.
+ *
+ * No command arrives without a host, but the cable can go while a long reply is under way. The
+ * waits of one command therefore add up, until the host takes something, to USJ_IDLE_MS at most;
+ * after that its lines are written only if that needs no wait, and dropped otherwise. Nothing is
+ * written while the flag stays down: it would sit in the buffer and answer the next host's first
+ * command.
+ */
+#define USJ_LINE_MS 200
+#define USJ_IDLE_MS 1000
+
+/* Ticks the running command may still wait, for one line. */
+static TickType_t usj_wait_left(void)
+{
+    const TickType_t line = pdMS_TO_TICKS(USJ_LINE_MS), all = pdMS_TO_TICKS(USJ_IDLE_MS);
+    TickType_t left = s_usj_idle < all ? all - s_usj_idle : 0;
+    return left < line ? left : line;
+}
+
+/* The connected flag, waiting for it to come back. */
+static bool usj_wait_connected(void)
+{
+    if (usb_serial_jtag_is_connected()) {
+        return true;
+    }
+    const TickType_t t0 = xTaskGetTickCount(), left = usj_wait_left();
+    TickType_t waited = 0;
+    bool up = false;
+    while (!up && waited < left && !s_raw_fn) {
+        vTaskDelay(1);
+        waited = xTaskGetTickCount() - t0;
+        up = usb_serial_jtag_is_connected();
+    }
+    s_usj_idle += waited;
+    if (up) {
+        s_usj_stats.held++;
+        uint32_t ms = (uint32_t)waited * portTICK_PERIOD_MS;
+        if (ms > s_usj_stats.held_max_ms) {
+            s_usj_stats.held_max_ms = ms;
+        }
+    }
+    return up;
+}
+
 static void usj_write(console_tp_t *tp, const char *s, size_t n)
 {
-    (void)tp;
-    if (s_raw_fn || !usb_serial_jtag_is_connected()) {
-        return;                 /* handed to the app, no host, or USB-C belongs to the OTG controller */
+    if (s_raw_fn || sapp_usb_c_is_otg()) {
+        return;                 /* handed to the app, or USB-C belongs to the OTG controller */
     }
-    while (n) {
-        int w = usb_serial_jtag_write_bytes(s, n, pdMS_TO_TICKS(200));
+    /* Only a reply waits: a line written outside a command may have no host to go to. */
+    const bool reply = s_cur == tp;
+    if (reply ? !usj_wait_connected() : !usb_serial_jtag_is_connected()) {
+        if (reply) {
+            s_usj_stats.dropped_gone++;
+        }
+        return;
+    }
+    while (n && !s_raw_fn) {
+        const TickType_t wait = reply ? usj_wait_left() : pdMS_TO_TICKS(USJ_LINE_MS);
+        const TickType_t t0 = xTaskGetTickCount();
+        int w = usb_serial_jtag_write_bytes(s, n, wait);
         if (w <= 0) {
+            if (reply) {
+                s_usj_idle += xTaskGetTickCount() - t0;
+                s_usj_stats.dropped_full++;
+            }
             return;             /* nobody is reading; drop instead of blocking */
+        }
+        if (reply) {
+            s_usj_idle = 0;
         }
         s += w;
         n -= (size_t)w;
@@ -350,11 +472,22 @@ bool console_usj_log(const char *s, size_t n)
     if (s_raw_fn) {
         return true;            /* the app's raw link: a log line would corrupt it */
     }
-    if (n && usb_serial_jtag_is_connected()) {
-        int w = usb_serial_jtag_write_bytes(s, n, s_usj_stalled ? 0 : pdMS_TO_TICKS(20));
-        s_usj_stalled = w <= 0;
+    if (n) {
+        int w = 0;
+        if (usb_serial_jtag_is_connected()) {
+            w = usb_serial_jtag_write_bytes(s, n, s_usj_stalled ? 0 : pdMS_TO_TICKS(20));
+            s_usj_stalled = w <= 0;
+        }
+        if (w <= 0) {
+            s_usj_stats.dropped_log++;
+        }
     }
     return true;
+}
+
+void console_usj_stats(console_usj_stats_t *out)
+{
+    *out = s_usj_stats;
 }
 
 static void usj_task(void *arg)
