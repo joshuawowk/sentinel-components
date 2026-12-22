@@ -63,6 +63,13 @@ add_test(NAME test_net_pick COMMAND test_net_pick)
 add_executable(test_net_c5 test_net_c5.c ${NET}/net_c5_rule.c)
 target_include_directories(test_net_c5 PRIVATE ${NET} ${NET}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_net_c5 COMMAND test_net_c5)
+# The way out of an app (net.c, included) over stubs of ESP-IDF, esp_hosted and tab5_board: what is asked of
+# the C6, in order, and that the second radio stays off the network (issue 137).
+add_executable(test_net_leave test_net_leave.c net/unused.c ${NET}/net_pick.c)
+target_include_directories(test_net_leave PRIVATE ${CMAKE_CURRENT_LIST_DIR}/net/stub ${NET} ${NET}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_compile_options(test_net_leave PRIVATE -Wno-format-truncation)   # uint32_t is unsigned long on the P4
+add_test(NAME test_net_leave COMMAND test_net_leave)
 add_executable(test_radio_share test_radio_share.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)
 target_include_directories(test_radio_share PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
 add_test(NAME test_radio_share COMMAND test_radio_share)

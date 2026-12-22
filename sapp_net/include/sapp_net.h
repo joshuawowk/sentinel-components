@@ -51,7 +51,9 @@ esp_netif_t *net_active_netif(void);    /* its esp_netif, NULL for none */
 bool net_configured(void);
 /* Wi-Fi left its network because Ethernet is up (net = auto). */
 bool net_wifi_parked(void);
-/* Disconnect and stop Wi-Fi before Sentinel restarts into a firmware. */
+/* Leave the network on both radios and power-cycle the ESP32-C6. Only for the way out, from the
+ * app's sapp_on_exit() function: Wi-Fi does not come back before the restart. Whatever the app
+ * still has to send must be gone by now. */
 void net_stop_for_launch(void);
 /* The saved network's state. With a second Wi-Fi radio ("Two Wi-Fi radios" below): connected
  * while either radio carries it, connecting while one is trying. */
