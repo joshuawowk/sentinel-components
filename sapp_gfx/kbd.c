@@ -516,6 +516,10 @@ static void sync_group(void)
     lv_obj_update_layout(scope);
     collect(scope, scope, now, &n);
     bool same = !s_dirty && scope == s_scope && n == s_ncands && !memcmp(now, s_cands, sizeof(lv_obj_t *) * (size_t)n);
+    /* The same addresses can be new objects (a list cleared and filled again): those are not in the group. */
+    for (int i = 0; same && i < n; i++) {
+        same = lv_obj_get_group(now[i]) == s_group;
+    }
     if (same) {
         s_app_focus = NULL;
         return;

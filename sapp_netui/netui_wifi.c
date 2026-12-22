@@ -26,6 +26,9 @@ static netui_wifi_cfg_t s_cfg;
 static lv_obj_t *s_panel, *s_list, *s_status, *s_link_status;
 static lv_obj_t *s_name, *s_state, *s_link, *s_radio_box, *s_radio[3], *s_note, *s_forget;
 static lv_timer_t *s_timer;
+static lv_obj_t *s_scan;            /* the header's Scan button */
+static lv_obj_t *s_rows[MAX_APS];   /* the list's rows, in the order of s_aps */
+static int s_nrows;
 static net_ap_t s_aps[MAX_APS];     /* the list on screen (UI task) */
 static volatile bool s_busy;        /* a worker runs */
 static char s_pick_ssid[33];        /* the network s_pick belongs to ("" none): the pick is read */
@@ -416,8 +419,23 @@ static void on_ap(lv_event_t *e)
     dlg_open(&s_aps[i]);
 }
 
-static void fill_list(const net_ap_t *aps, int n)
+/* The network whose row has the keyboard focus. */
+static bool focused_ssid(char out[33])
 {
+    lv_group_t *g = gfx_kbd_group();
+    lv_obj_t *f = g ? lv_group_get_focused(g) : NULL;
+    for (int i = 0; f && i < s_nrows; i++) {
+        if (s_rows[i] == f) {
+            strlcpy(out, s_aps[i].ssid, 33);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void show_list(const net_ap_t *aps, int n)
+{
+    s_nrows = 0;
     lv_obj_clean(s_list);
     if (n < 0) {
         gfx_status_set(s_status, GFX_ST_BAD, "Wi-Fi is not available.");
@@ -438,10 +456,31 @@ static void fill_list(const net_ap_t *aps, int n)
         if (net_state() == NET_CONNECTED && cur && !strcmp(cur, s_aps[i].ssid)) {
             lv_obj_add_state(r, LV_STATE_CHECKED);      /* the network in use */
         }
+        s_rows[i] = r;
+        s_nrows = i + 1;
     }
     char t[48];
     snprintf(t, sizeof(t), "%d networks. Tap one to join.", n);
     gfx_status_set(s_status, GFX_ST_MUTED, t);
+}
+
+/* A scan's answer replaces the rows. A keyboard user on one stays on that network, else goes to Scan. */
+static void fill_list(const net_ap_t *aps, int n)
+{
+    char had[33];
+    bool on_row = focused_ssid(had);
+    show_list(aps, n);
+    if (!on_row) {
+        return;
+    }
+    lv_obj_t *to = s_scan;
+    for (int i = 0; i < s_nrows; i++) {
+        if (!strcmp(s_aps[i].ssid, had)) {
+            to = s_rows[i];
+            break;
+        }
+    }
+    gfx_kbd_focus(to);
 }
 
 /* ------------------------------------------------------------ open and close */
@@ -465,6 +504,8 @@ void netui_wifi_close(void)
     lv_obj_delete_async(s_panel);   /* Back's own event may be running */
     s_panel = s_list = s_status = s_link_status = s_name = s_state = s_link = s_radio_box = s_note = s_forget = NULL;
     memset(s_radio, 0, sizeof(s_radio));
+    s_scan = NULL;
+    s_nrows = 0;
     if (s_cfg.on_close) {
         s_cfg.on_close(s_cfg.ctx);
     }
@@ -496,7 +537,7 @@ void netui_wifi_open(const netui_wifi_cfg_t *cfg)
 
     lv_obj_t *actions = NULL;
     gfx_topbar(s_panel, "Wi-Fi", &actions);
-    gfx_button(actions, LV_SYMBOL_REFRESH "  Scan", GFX_BTN_PRIMARY, on_scan, NULL);
+    s_scan = gfx_button(actions, LV_SYMBOL_REFRESH "  Scan", GFX_BTN_PRIMARY, on_scan, NULL);
     gfx_kbd_mark_escape(gfx_button(actions, LV_SYMBOL_LEFT "  Back", GFX_BTN_NORMAL, on_back, NULL));
 
     lv_obj_t *body = gfx_body(s_panel);

@@ -1295,6 +1295,20 @@ static void test_switch_to_keys_page(void)
     CHECK(focused() == pad);
 }
 
+/* A list cleared and filled again can get new rows at the old addresses (LVGL's allocator on the device;
+ * not under ASan). They are not in the group then, which is what the sync must notice. Here the same is
+ * made by taking a control out of the group. */
+static void test_same_address_not_in_group(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *a = button(scr, 20, 300);
+    lv_obj_t *b = button(scr, 20, 400);
+    attach();
+    lv_group_remove_obj(b);
+    sync_group();
+    CHECK(lv_obj_get_group(a) == s_group && lv_obj_get_group(b) == s_group);
+}
+
 int main(void)
 {
     lv_init();
@@ -1321,6 +1335,7 @@ int main(void)
 #endif
                              test_resume_where_it_was, test_resume_app_focus, test_resume_esc_control,
                              test_resume_field_stays, test_resume_dialog, test_attach_default_unchanged,
+                             test_same_address_not_in_group,
                              test_switch_goes_to_escape,
                              test_switch_goes_to_app_focus,
                              test_switch_without_escape,
