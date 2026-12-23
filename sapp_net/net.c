@@ -11,6 +11,7 @@
 #include "esp_hosted_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_netif_sntp.h"
 #include "esp_wifi.h"
@@ -44,6 +45,7 @@ static volatile bool s_c6_known;
 static volatile int s_c6_major, s_c6_minor;
 static bool s_want;             /* a connection is wanted: retry on drop */
 static volatile bool s_dead;    /* the co-processor link failed for good */
+static volatile bool s_leaving; /* net_stop_for_launch(): the radios are off on purpose, a restart follows */
 static int s_retries;
 static int s_stale_leaves;      /* disconnect events from switching networks that were swallowed */
 /* join() disconnected an active association; the ASSOC_LEAVE event that follows is ours */
@@ -224,7 +226,9 @@ static void on_link_failure(void *arg, esp_event_base_t base, int32_t id, void *
     (void)base;
     (void)id;
     (void)data;
-    ESP_LOGE(TAG, "the ESP32-C6 link failed; Wi-Fi is off until the next restart");
+    if (!s_leaving) {           /* net_stop_for_launch() cuts the C6's power: no failure */
+        ESP_LOGE(TAG, "the ESP32-C6 link failed; Wi-Fi is off until the next restart");
+    }
     s_want = false;
     s_ip[0] = 0;
     s_dead = true;
@@ -674,6 +678,7 @@ static void on_c6_ready(void *arg, esp_event_base_t base, int32_t id, void *data
 
 void net_stop_for_launch(void)
 {
+    s_leaving = true;
     /* Leave the network the polite way, so the access point does not keep a stale client. The
      * second radio is a separate chip that would stay on the network: tell it too, and give it a
      * moment (its leave is sent from its own task). */
@@ -687,6 +692,13 @@ void net_stop_for_launch(void)
         esp_wifi_disconnect();
         esp_wifi_stop();
     }
+    /*
+     * esp_wifi_remote registers esp_wifi_stop() as a shutdown handler too, so esp_restart() calls
+     * it again. By then the C6 is off or starting (below) and cannot answer: the call waited out
+     * esp_hosted's 5 s on every way out of an app (issue 137). esp_hosted's own restart
+     * (hosted_restart_host) takes the handler out in the same way.
+     */
+    esp_unregister_shutdown_handler((shutdown_handler_t)esp_wifi_stop);
     /*
      * Then power-cycle the C6, so the firmware finds it booting from scratch, as it would
      * after a power-on and as it did after bmorcelli/Launcher's hand-off (a real power
@@ -1107,6 +1119,9 @@ static const char *np_name(np_radio_t r)
 /* Carry out what np asked for, then publish its state to other tasks. Event task. */
 static void np_do(unsigned a)
 {
+    if (s_leaving) {
+        return;     /* on the way out nothing joins: the C6's cut link would send the C5 to the network */
+    }
     const net_extra_t *x = net_extra_get(s_wx);
     if (a & NP_C6_LEAVE) {
         ESP_LOGI(TAG, "the ESP32-C6 leaves \"%s\"", s_ssid);

@@ -63,6 +63,13 @@ add_test(NAME test_net_pick COMMAND test_net_pick)
 add_executable(test_net_c5 test_net_c5.c ${NET}/net_c5_rule.c)
 target_include_directories(test_net_c5 PRIVATE ${NET} ${NET}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_net_c5 COMMAND test_net_c5)
+# The way out of an app (net.c, included) over stubs of ESP-IDF, esp_hosted and tab5_board: what is asked of
+# the C6, in order, and that the second radio stays off the network (issue 137).
+add_executable(test_net_leave test_net_leave.c net/unused.c ${NET}/net_pick.c)
+target_include_directories(test_net_leave PRIVATE ${CMAKE_CURRENT_LIST_DIR}/net/stub ${NET} ${NET}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_compile_options(test_net_leave PRIVATE -Wno-format-truncation)   # uint32_t is unsigned long on the P4
+add_test(NAME test_net_leave COMMAND test_net_leave)
 add_executable(test_radio_share test_radio_share.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)
 target_include_directories(test_radio_share PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
 add_test(NAME test_radio_share COMMAND test_radio_share)
@@ -226,6 +233,12 @@ add_test(NAME test_cfg_long COMMAND test_cfg_long)
 add_executable(test_auth test_auth.c ${CORE}/auth.c ${CORE}/authlock.c)
 target_include_directories(test_auth PRIVATE ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_auth COMMAND test_auth)
+
+# sapp_core's console (console.c, included) over a fake USB-Serial-JTAG driver: replies while the port
+# looks unconnected for a moment, a host that goes away, and the "bytes=N crc=HEX" end line (issue 133).
+add_executable(test_console test_console.c)
+target_include_directories(test_console PRIVATE ${CMAKE_CURRENT_LIST_DIR}/console/stub ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_console COMMAND test_console)
 
 # sapp_gfx's Sentinel theme (theme.c) on LVGL 9.4.0 built for the PC: renders a gallery of every
 # styled widget in every state to a PNG (build folder, and THEME_GALLERY_DIR when set) and checks the
