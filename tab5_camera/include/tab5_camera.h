@@ -17,7 +17,8 @@
  * Do not write settings (cfg_set_*, NVS, any flash write) while frames are being captured or
  * JPEG-encoded: the flash cache is off during the write, and an overlap with camera or JPEG DMA
  * through PSRAM has caused a silent whole-chip watchdog reset (reset reason 7; issue #83). Batch
- * the writes for when capture is idle.
+ * the writes for when capture is idle. On the way out (sapp_return_to_launcher(), sapp_restart(),
+ * sapp_handoff()) sapp_core stops the camera first, so an exit function may write settings.
  *
  * Needs board_init() first. The frames are in PSRAM, DMA capable, cache-line aligned.
  */
@@ -57,6 +58,14 @@ bool camera_get(camera_frame_t *f, uint32_t timeout_ms);
 void camera_put(camera_frame_t *f);
 /* Stop streaming; frames still held are taken back. */
 void camera_close(void);
+/*
+ * The app is leaving: stop streaming for good, waiting up to 1.5 s. The frames stay where they are, so
+ * a task may still be reading one. From here on camera_is_open() is false and camera_open() fails with
+ * ESP_ERR_INVALID_STATE. A sensor that does not answer does not keep the stream going. sapp_core calls it before
+ * the exit functions. An app that writes settings (or any flash) on its way out before it calls sapp_core calls it
+ * first itself, once it is certain to leave: after the PIN was accepted, not before. Any task may. Since v0.32.0.
+ */
+void camera_exit_stop(void);
 
 typedef struct {
     bool open;

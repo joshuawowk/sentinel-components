@@ -34,6 +34,9 @@ void gfx_unlock(void);
  * gfx_unlock()). For tasks that must not wait forever, such as a server handler that a stop
  * from the UI task waits for. Since v0.21.0. */
 bool gfx_lock_timeout(uint32_t ms);
+/* Take the lock for good (waiting up to 0.5 s), so that the UI draws nothing more. sapp_core calls it
+ * just before the restart; apps have no use for it. Since v0.32.0. */
+void gfx_exit_hold(void);
 
 /* Rotation in quarter turns (1 or 3 are the two landscape orientations). */
 void gfx_set_rotation(int quarter_turns);

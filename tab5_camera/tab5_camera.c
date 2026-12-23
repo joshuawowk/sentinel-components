@@ -7,6 +7,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -20,6 +21,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "driver/i2c_master.h"
+#include "hal/mipi_csi_brg_ll.h"
 #include "linux/videodev2.h"
 #include "esp_video_init.h"
 #include "esp_video_device.h"
@@ -38,6 +40,8 @@ static const char *TAG = "camera";
  * on. So opening and closing run on a short task pinned to that core:
  * board_display_dma_core(), or core 0 when no display was started. */
 #define CAM_JOB_STACK   8192        /* esp_video_init(): sensor probe, ISP bring-up, logging */
+#define CAM_EXIT_MS     1500        /* camera_exit_stop(): an opening in progress has to end first */
+#define CAM_OFF_TRIES   3
 
 static int s_fd = -1;
 static uint8_t *s_buf[CAM_NBUF];
@@ -47,7 +51,12 @@ static camera_pixfmt_t s_fmt;
 static QueueHandle_t s_ready;           /* driver buffer indexes taken, newest kept */
 static TaskHandle_t s_task;
 static volatile bool s_run;
+static volatile bool s_streaming;       /* frames, and with them the DMA interrupt, may come */
 static bool s_video_init, s_reset;
+static StaticSemaphore_t s_ctl_buf;
+static SemaphoreHandle_t s_ctl;         /* one opening, closing or exit stop at a time */
+static atomic_bool s_leaving;           /* camera_exit_stop(): never streams again */
+static volatile bool s_exit_over;       /* ... and has stopped, or gave up waiting */
 static esp_ldo_channel_handle_t s_ldo;
 static uint32_t s_seq, s_frames, s_skipped, s_fps_frames;
 static int64_t s_fps_t0;
@@ -116,6 +125,34 @@ static void capture_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/* Stop the frames at the CSI bridge, as esp_cam_ctlr_stop() does first: no data, so no DMA and no interrupt.
+ * One register write that cannot fail; the driver does not know, so the camera does not start again after it. */
+static void cut_stream(void)
+{
+    mipi_csi_brg_ll_enable(MIPI_CSI_BRG_LL_GET_HW(0), false);
+    s_streaming = false;
+    vTaskDelay(pdMS_TO_TICKS(10));      /* what was under way */
+}
+
+/* STREAMOFF writes the sensor's stop register over I2C first, and when that fails esp_video 2.6.0 returns with the
+ * controller and its interrupt still running. So try again, then cut the stream without the sensor. */
+static void stream_off(void)
+{
+    int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    for (int i = 1; i <= CAM_OFF_TRIES && s_streaming; i++) {
+        if (ioctl(s_fd, VIDIOC_STREAMOFF, &type) == 0) {
+            s_streaming = false;
+            return;
+        }
+        ESP_LOGW(TAG, "STREAMOFF failed (errno %d), try %d of %d", errno, i, CAM_OFF_TRIES);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (s_streaming) {                  /* camera_exit_stop() may have cut it meanwhile */
+        ESP_LOGE(TAG, "the sensor does not stop: stream cut at the CSI bridge");
+        cut_stream();
+    }
+}
+
 /* Unmap the driver's buffers and give them back (REQBUFS 0), so a later open can ask again. */
 static void release_buffers(void)
 {
@@ -154,6 +191,9 @@ static esp_err_t video_init_once(void)
 
 static esp_err_t open_impl(camera_pixfmt_t fmt)
 {
+    if (s_leaving) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (s_fd >= 0) {
         return fmt == s_fmt ? ESP_OK : ESP_ERR_INVALID_STATE;
     }
@@ -168,6 +208,7 @@ static esp_err_t open_impl(camera_pixfmt_t fmt)
          * detection waits; esp_video_init() then reports success without a camera device. */
         int64_t t0 = esp_timer_get_time();
         while (i2c_master_probe(board_i2c(), CAM_SCCB_ADDR, 20) != ESP_OK) {
+            ESP_GOTO_ON_FALSE(!s_leaving, ESP_ERR_INVALID_STATE, fail, TAG, "the app is leaving");
             ESP_GOTO_ON_FALSE(esp_timer_get_time() - t0 < CAM_ANSWER_US, ESP_ERR_NOT_FOUND, fail, TAG,
                               "no camera sensor answering at 0x%02x", CAM_SCCB_ADDR);
             vTaskDelay(pdMS_TO_TICKS(20));
@@ -210,14 +251,16 @@ static esp_err_t open_impl(camera_pixfmt_t fmt)
     }
     xQueueReset(s_ready);
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    ESP_GOTO_ON_FALSE(!s_leaving, ESP_ERR_INVALID_STATE, fail_fd, TAG, "the app is leaving");
     ESP_GOTO_ON_FALSE(ioctl(s_fd, VIDIOC_STREAMON, &type) == 0, ESP_FAIL, fail_fd, TAG, "STREAMON");
+    s_streaming = true;
     s_seq = s_frames = s_skipped = s_fps_frames = 0;
     s_fps = 0;
     s_fps_t0 = esp_timer_get_time();
     s_run = true;
     if (xTaskCreatePinnedToCore(capture_task, "camera", 4096, NULL, 6, &s_task, 1) != pdPASS) {
         s_run = false;
-        ioctl(s_fd, VIDIOC_STREAMOFF, &type);
+        stream_off();
         ret = ESP_ERR_NO_MEM;
         goto fail_fd;
     }
@@ -232,7 +275,7 @@ fail:
     return ret == ESP_OK ? ESP_FAIL : ret;
 }
 
-bool camera_is_open(void) { return s_fd >= 0; }
+bool camera_is_open(void) { return s_fd >= 0 && !s_leaving; }
 
 bool camera_get(camera_frame_t *f, uint32_t timeout_ms)
 {
@@ -268,12 +311,11 @@ void camera_put(camera_frame_t *f)
 
 static void close_impl(void)
 {
-    if (s_fd < 0) {
+    if (s_fd < 0 || s_leaving) {
         return;
     }
     s_run = false;
-    int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    ioctl(s_fd, VIDIOC_STREAMOFF, &type);
+    stream_off();
     for (int i = 0; i < 50 && s_task; i++) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
@@ -289,13 +331,13 @@ static void close_impl(void)
 void camera_status(camera_status_t *st)
 {
     memset(st, 0, sizeof(*st));
-    st->open = s_fd >= 0;
+    st->open = camera_is_open();
     st->width = s_w;
     st->height = s_h;
     st->fmt = s_fmt;
     st->frames = s_frames;
     st->skipped = s_skipped;
-    st->fps = s_fd >= 0 && esp_timer_get_time() - s_fps_t0 < 3000000 ? s_fps : 0;
+    st->fps = st->open && esp_timer_get_time() - s_fps_t0 < 3000000 ? s_fps : 0;
     strlcpy(st->sensor, s_sensor, sizeof(st->sensor));
 }
 
@@ -341,14 +383,21 @@ typedef struct {
     SemaphoreHandle_t done;
 } cam_job_t;
 
-static void cam_job(void *arg)
+static void do_job(cam_job_t *j)
 {
-    cam_job_t *j = arg;
+    xSemaphoreTake(s_ctl, portMAX_DELAY);
     if (j->close) {
         close_impl();
     } else {
         j->err = open_impl(j->fmt);
     }
+    xSemaphoreGive(s_ctl);
+}
+
+static void cam_job(void *arg)
+{
+    cam_job_t *j = arg;
+    do_job(j);
     xSemaphoreGive(j->done);
     vTaskDelete(NULL);
 }
@@ -377,17 +426,92 @@ static esp_err_t on_cam_core(cam_job_t *j)
 
 esp_err_t camera_open(camera_pixfmt_t fmt)
 {
+    if (s_leaving) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!s_ctl) {
+        s_ctl = xSemaphoreCreateMutexStatic(&s_ctl_buf);
+    }
     cam_job_t j = {.fmt = fmt};
     return on_cam_core(&j);
 }
 
 void camera_close(void)
 {
-    if (s_fd < 0) {
+    if (s_fd < 0 || s_leaving) {        /* the exit has stopped it; the lock may be held by what it gave up on */
         return;
     }
     cam_job_t j = {.close = true};
     if (on_cam_core(&j) != ESP_OK) {
-        close_impl();               /* no memory for the task: close here rather than not at all */
+        do_job(&j);                 /* no memory for the task: close here rather than not at all */
     }
+}
+
+/* Nothing here belongs to the caller, which may have stopped waiting. */
+static StaticSemaphore_t s_exit_buf;
+static SemaphoreHandle_t s_exit_done;
+
+/* Only the stream: that ends the frame interrupts and the DMA. The buffers stay, for a task that still reads one,
+ * and so does the capture task: it sleeps in DQBUF. */
+static bool exit_stop(TickType_t wait)
+{
+    if (xSemaphoreTake(s_ctl, wait) != pdTRUE) {
+        return false;
+    }
+    s_run = false;
+    stream_off();
+    xSemaphoreGive(s_ctl);
+    return true;
+}
+
+static void exit_job(void *arg)
+{
+    (void)arg;
+    exit_stop(portMAX_DELAY);
+    xSemaphoreGive(s_exit_done);
+    vTaskDelete(NULL);
+}
+
+static bool never_streams(void)
+{
+    if (!s_ctl) {
+        return true;                    /* never opened */
+    }
+    if (xSemaphoreTake(s_ctl, 0) != pdTRUE) {
+        return false;                   /* opening or closing right now */
+    }
+    bool open = s_fd >= 0;
+    xSemaphoreGive(s_ctl);
+    return !open;
+}
+
+void camera_exit_stop(void)
+{
+    /* Set before anything else: an opening that has not started the stream yet gives up. */
+    if (atomic_exchange(&s_leaving, true)) {
+        for (int ms = 0; !s_exit_over && ms < CAM_EXIT_MS; ms += 10) {
+            vTaskDelay(pdMS_TO_TICKS(10));      /* another task is leaving too, and is at it */
+        }
+        return;
+    }
+    if (never_streams()) {
+        s_exit_over = true;
+        return;
+    }
+    s_exit_done = xSemaphoreCreateBinaryStatic(&s_exit_buf);
+    UBaseType_t prio = uxTaskPriorityGet(NULL);
+    bool done;
+    if (xTaskCreatePinnedToCore(exit_job, "cam_exit", CAM_JOB_STACK, NULL, prio ? prio : 1, NULL, cam_core()) == pdPASS) {
+        done = xSemaphoreTake(s_exit_done, pdMS_TO_TICKS(CAM_EXIT_MS)) == pdTRUE;
+    } else {
+        done = exit_stop(pdMS_TO_TICKS(CAM_EXIT_MS));       /* no memory for the task */
+    }
+    if (!done) {
+        bool cut = s_streaming;
+        if (cut) {
+            cut_stream();
+        }
+        ESP_LOGW(TAG, "still busy after %d ms; leaving anyway%s", CAM_EXIT_MS, cut ? ", stream cut at the CSI bridge" : "");
+    }
+    s_exit_over = true;
 }

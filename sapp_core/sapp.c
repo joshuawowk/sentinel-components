@@ -111,8 +111,40 @@ bool sapp_under_sentinel(void)
     return run && run->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 && !fac;
 }
 
+/* In tab5_camera and sapp_gfx. Weak: NULL in an app without that component, and sapp_core needs neither. */
+void camera_exit_stop(void) __attribute__((weak));
+void gfx_exit_hold(void) __attribute__((weak));
+
+/*
+ * Before the first flash write of a way out (an exit function that saves settings, the handoff mailbox,
+ * otadata): stop the camera. In a build with a cache-safe display interrupt (CONFIG_LCD_DSI_ISR_CACHE_SAFE, in
+ * ESP-IDF 5.4.1 CONFIG_LCD_DSI_ISR_IRAM_SAFE; most apps set it) the camera's frame interrupt, which shares it, is
+ * served while the flash cache is off too, and works on PSRAM. With ESP-IDF 6.1 and the camera streaming about 1
+ * exit in 4 hung there, before esp_restart(), until the interrupt watchdog reset the chip 2.4 s later (issue 83).
+ * With 5.4.1 that interrupt also calls a function in flash, so a "Cache error" panic is likelier than a hang (from
+ * reading, not seen). Without the option the interrupt waits until the cache is back.
+ */
+void sapp_exit_begin(void)
+{
+    if (camera_exit_stop) {
+        camera_exit_stop();
+    }
+}
+
+/* The screen stays as it is from here on. esp_restart() resets the other core wherever it is and then writes
+ * the cache back; the one fault recorded in that write-back had the UI task drawing through PSRAM. */
+static void __attribute__((noreturn)) restart_quietly(void)
+{
+    if (gfx_exit_hold) {
+        gfx_exit_hold();
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+    esp_restart();
+}
+
 static void run_exit_fns(void)
 {
+    sapp_exit_begin();
     for (int i = s_nexit - 1; i >= 0; i--) {
         s_exit_fns[i]();
     }
@@ -124,8 +156,7 @@ void sapp_restart(void)
 {
     ESP_LOGW(TAG, "restarting");
     run_exit_fns();
-    vTaskDelay(pdMS_TO_TICKS(50));
-    esp_restart();
+    restart_quietly();
 }
 
 void sapp_return_to_launcher(void)
@@ -138,8 +169,7 @@ void sapp_return_to_launcher(void)
     if (otadata) {
         esp_partition_erase_range(otadata, 0, otadata->size);
     }
-    vTaskDelay(pdMS_TO_TICKS(50));
-    esp_restart();
+    restart_quietly();
 }
 
 /* Any esp_restart() not made through the functions above. A panic skips shutdown handlers;
