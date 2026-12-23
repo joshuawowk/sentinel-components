@@ -117,9 +117,12 @@ void gfx_exit_hold(void) __attribute__((weak));
 
 /*
  * Before the first flash write of a way out (an exit function that saves settings, the handoff mailbox,
- * otadata): stop the camera. Its frame interrupt is served while the flash cache is off, and it works on
- * PSRAM. With the camera streaming about 1 exit in 4 hung there, before esp_restart(), until the interrupt
- * watchdog reset the chip 2.4 s later (issue 83).
+ * otadata): stop the camera. In a build with a cache-safe display interrupt (CONFIG_LCD_DSI_ISR_CACHE_SAFE, in
+ * ESP-IDF 5.4.1 CONFIG_LCD_DSI_ISR_IRAM_SAFE; most apps set it) the camera's frame interrupt, which shares it, is
+ * served while the flash cache is off too, and works on PSRAM. With ESP-IDF 6.1 and the camera streaming about 1
+ * exit in 4 hung there, before esp_restart(), until the interrupt watchdog reset the chip 2.4 s later (issue 83).
+ * With 5.4.1 that interrupt also calls a function in flash, so a "Cache error" panic is likelier than a hang (from
+ * reading, not seen). Without the option the interrupt waits until the cache is back.
  */
 void sapp_exit_begin(void)
 {

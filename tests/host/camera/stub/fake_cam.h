@@ -45,3 +45,8 @@ typedef struct {
 } esp_video_init_csi_config_t;
 typedef struct { const esp_video_init_csi_config_t *csi; } esp_video_init_config_t;
 esp_err_t esp_video_init(const esp_video_init_config_t *c);
+
+/* The CSI bridge */
+#define MIPI_CSI_BRG_LL_GET_HW(id) (id)
+void fake_brg_enable(bool en);
+#define mipi_csi_brg_ll_enable(dev, en) ((void)(dev), fake_brg_enable(en))

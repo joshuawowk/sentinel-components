@@ -23,7 +23,9 @@ static int fake_open(void) { return 7; }
 static int fake_close(int fd) { (void)fd; return s_closes++, 0; }
 #include "../../tab5_camera/tab5_camera.c"
 
-static int s_on, s_off, s_jobs, s_waited;
+static int s_on, s_off, s_jobs, s_waited, s_cut;
+static int s_off_fails;                 /* so many STREAMOFFs fail (the sensor does not answer) */
+void fake_brg_enable(bool en) { s_cut += !en; }
 static bool s_no_task;
 static void (*s_in_probe)(void), (*s_in_delay)(void);
 
@@ -39,6 +41,11 @@ static int fake_ioctl(int fd, unsigned long rq, ...)
     }
     s_on += rq == VIDIOC_STREAMON;
     s_off += rq == VIDIOC_STREAMOFF;
+    if (rq == VIDIOC_STREAMOFF && s_off_fails > 0) {
+        s_off_fails--;
+        errno = EIO;
+        return -1;
+    }
     return 0;
 }
 
@@ -114,7 +121,8 @@ esp_err_t esp_video_init(const esp_video_init_config_t *c) { (void)c; return ESP
 static void fresh(bool open)
 {
     s_fd = -1;
-    s_run = s_leaving = s_exit_over = s_no_task = false;
+    s_run = s_streaming = s_leaving = s_exit_over = s_no_task = false;
+    s_off_fails = 0;
     s_in_probe = s_in_delay = NULL;
     memset(s_buf, 0, sizeof(s_buf));
     s_ctl = NULL;
@@ -122,7 +130,7 @@ static void fresh(bool open)
     if (open) {
         CHECK(camera_open(CAMERA_RGB565) == ESP_OK && camera_is_open());
     }
-    s_on = s_off = s_jobs = s_waited = s_unmaps = s_closes = 0;
+    s_on = s_off = s_cut = s_jobs = s_waited = s_unmaps = s_closes = 0;
 }
 
 static void other_task_done(void)
@@ -140,7 +148,9 @@ int main(void)
     CHECK(s_off == 1 && !s_run && s_waited == 0);
     CHECK(s_unmaps == 0 && s_closes == 0 && s_buf[0]);
     /* The app's own task opens it again, or closes it, as if nothing had happened. */
-    CHECK(!camera_is_open());
+    camera_status_t st;
+    camera_status(&st);
+    CHECK(!camera_is_open() && !st.open && st.fps == 0 && s_cut == 0);
     CHECK(camera_open(CAMERA_RGB565) == ESP_ERR_INVALID_STATE && s_on == 0);
     camera_close();
     CHECK(s_off == 1 && s_unmaps == 0 && s_closes == 0);
@@ -160,13 +170,43 @@ int main(void)
     camera_exit_stop();
     CHECK(s_off == 1 && s_jobs == 0);
 
-    /* An opening that never ends: the exit goes on after 1.5 s, and once only. */
+    /* An opening or closing that never ends: the exit goes on after 1.5 s, and once only. A stream that runs is cut. */
+    fresh(false);
+    s_ctl = xSemaphoreCreateMutexStatic(&s_ctl_buf);
+    s_ctl->n = 0;
+    camera_exit_stop();
+    CHECK(s_waited == CAM_EXIT_MS && s_off == 0 && s_cut == 0);
     fresh(true);
     s_ctl->n = 0;
     camera_exit_stop();
-    CHECK(s_waited == CAM_EXIT_MS && s_off == 0);
+    CHECK(s_waited == CAM_EXIT_MS + 10 && s_off == 0 && s_cut == 1);
     camera_exit_stop();
-    CHECK(s_waited == CAM_EXIT_MS);
+    CHECK(s_waited == CAM_EXIT_MS + 10 && s_cut == 1);
+    /* An exit function that closes or opens the camera then: back at once, though the lock never comes free. */
+    int jobs2 = s_jobs;
+    camera_close();
+    CHECK(camera_open(CAMERA_RGB565) == ESP_ERR_INVALID_STATE);
+    CHECK(s_waited == CAM_EXIT_MS + 10 && s_jobs == jobs2);
+    s_no_task = true;                   /* camera_close() without memory for its task did it on the caller's */
+    camera_close();
+    CHECK(s_waited == CAM_EXIT_MS + 10);
+
+    /* The sensor does not take the stop: tried again, then the stream is cut without it, well within the limit. */
+    fresh(true);
+    s_off_fails = 1;
+    camera_exit_stop();
+    CHECK(s_off == 2 && s_cut == 0 && !s_streaming && s_waited < 100);
+    fresh(true);
+    s_off_fails = 100;
+    camera_exit_stop();
+    CHECK(s_off == CAM_OFF_TRIES && s_cut == 1 && !s_streaming && s_waited < 200);
+    /* The same when the app closes the camera, before its buffers are freed; the exit then has nothing to do. */
+    fresh(true);
+    s_off_fails = 100;
+    camera_close();
+    CHECK(s_cut == 1 && s_closes == 1 && !camera_is_open());
+    camera_exit_stop();
+    CHECK(s_cut == 1);
 
     /* No memory for the task: stopped from the caller's. The same limit holds. */
     fresh(true);
@@ -177,7 +217,7 @@ int main(void)
     s_no_task = true;
     s_ctl->n = 0;
     camera_exit_stop();
-    CHECK(s_off == 0 && s_waited == CAM_EXIT_MS);
+    CHECK(s_off == 0 && s_cut == 1 && s_waited == CAM_EXIT_MS + 10);
 
     /* The exit comes while the sensor is awaited: the opening gives up, no stream starts. */
     fresh(false);

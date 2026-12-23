@@ -26,10 +26,11 @@ bool sapp_handoff_available(void);
 /*
  * Ask the launcher to start `app` with `arg`, then return to it (runs the sapp_on_exit
  * functions). `app` is the other app's ESP-IDF project name ("sentinel-kvm") or the name the
- * launcher shows for it; `arg` may be NULL. Returns only on failure: ESP_ERR_INVALID_ARG for an
- * empty name or a value over SAPP_HANDOFF_MAX bytes, ESP_ERR_NOT_SUPPORTED when
- * sapp_handoff_available() is false, ESP_FAIL when the mailbox could not be written. After
- * ESP_FAIL the camera (tab5_camera) stays stopped: return to the launcher.
+ * launcher shows for it; `arg` may be NULL. Returns only when it did not start to leave:
+ * ESP_ERR_INVALID_ARG for an empty name or a value over SAPP_HANDOFF_MAX bytes,
+ * ESP_ERR_NOT_SUPPORTED when sapp_handoff_available() is false, ESP_ERR_NO_MEM. When the mailbox
+ * cannot be written the app returns to the launcher without the request, with an error in the log
+ * (before v0.32.0: ESP_FAIL; the camera has stopped by then).
  */
 esp_err_t sapp_handoff(const char *app, const char *arg);
 

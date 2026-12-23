@@ -68,6 +68,10 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   with no panic and no core dump (reset reason 7, issue 83; the cause is not proven). Keep the values in RAM while
   frames are captured or encoded, and write them in one go when capture is idle: on stop, or on leaving the screen.
   The same goes for any other flash write.
+- **On the way out the camera stops before the first settings write.** `sapp_return_to_launcher()`, `sapp_restart()` and
+  `sapp_handoff()` stop it before the exit functions run, so those may write. An app that writes before it calls them
+  (a run it ends, an armed state it clears) calls `camera_exit_stop()` first itself, once it is certain to leave: after
+  the PIN was accepted or the question answered, because the camera does not start again.
 - **tab5_board holds both I2C controllers**: controller 0 is the system bus (GPIO31/32) and
   controller 1 the keyboard connector (GPIO0/1), claimed in `board_init()`. An app never opens an
   I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before

@@ -182,9 +182,12 @@ static void cmd_handoff(int argc, char **argv)
     if (e != ESP_OK) {
         console_err("handoff: %s", e == ESP_ERR_NOT_SUPPORTED ? "the launcher takes no handoffs (v0.1.14 or later does)"
                                                               : esp_err_to_name(e));
-        return;
+        if (e != ESP_FAIL) {
+            return;
+        }                               /* ESP_FAIL: too late to go on, as in sapp_handoff() */
+    } else {
+        console_ok("handoff %s", argv[1]);
     }
-    console_ok("handoff %s", argv[1]);
     vTaskDelay(pdMS_TO_TICKS(100));     /* let the reply out */
     sapp_return_to_launcher();
 }

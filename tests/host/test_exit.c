@@ -9,6 +9,7 @@
 #include "sapp_handoff.h"
 
 esp_err_t handoff_write(const char *app, const char *arg);
+esp_err_t handoff_write_leaving(const char *app, const char *arg);
 
 struct fake_hp_sys HP_SYS_CLKRST;
 struct fake_lp_aon LP_AON_CLKRST;
@@ -119,7 +120,13 @@ int main(void)
     STEPS("");
     s_mailbox_there = true;
     s_flash_ok = false;
-    LEAVE(CHECK(sapp_handoff("sentinel-kvm", NULL) == ESP_FAIL));
+    /* The mailbox cannot be written: too late to go on without the camera, so it leaves all the same. */
+    LEAVE(sapp_handoff("sentinel-kvm", NULL); step("RETURNED"));
+    STEPS(CAM "erase-mailbox " CAM "late app-saves erase-otadata " UI "delay restart");
+    /* What the console's `handoff` goes by. */
+    LEAVE(CHECK(handoff_write_leaving("sentinel-kvm", NULL) == ESP_FAIL));
     STEPS(CAM "erase-mailbox");
+    LEAVE(CHECK(handoff_write_leaving("", NULL) == ESP_ERR_INVALID_ARG));
+    STEPS("");
     return DONE();
 }

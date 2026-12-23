@@ -78,13 +78,14 @@ static esp_err_t write_request(const char *app, const char *arg, bool leaving)
     }
     uint8_t *have = want + SN_HANDOFF_SIZE;
     int len = sn_handoff_request(app, arg, want, SN_HANDOFF_SIZE);
-    esp_err_t err = len > 0 ? ESP_OK : ESP_ERR_INVALID_ARG;
-    if (err == ESP_OK) {
-        if (leaving) {
-            sapp_exit_begin();      /* the first flash write of this way out */
-        }
-        err = esp_partition_erase_range(p, 0, p->size);
+    if (len <= 0) {
+        free(want);
+        return ESP_ERR_INVALID_ARG;
     }
+    if (leaving) {
+        sapp_exit_begin();          /* the first flash write of this way out */
+    }
+    esp_err_t err = esp_partition_erase_range(p, 0, p->size);
     if (err == ESP_OK) {
         err = esp_partition_write(p, 0, want, (size_t)len);
     }
@@ -94,7 +95,7 @@ static esp_err_t write_request(const char *app, const char *arg, bool leaving)
     free(want);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "writing the handoff failed: %s", esp_err_to_name(err));
-        return err == ESP_ERR_INVALID_ARG ? err : ESP_FAIL;
+        return ESP_FAIL;
     }
     ESP_LOGI(TAG, "asking the launcher to start %s", app);
     return ESP_OK;
@@ -106,7 +107,8 @@ esp_err_t handoff_write(const char *app, const char *arg)
     return write_request(app, arg, false);
 }
 
-/* Write the request; the caller then returns to the launcher (cmds_core.c replies in between). */
+/* Write the request; the caller then returns to the launcher (cmds_core.c replies in between), also after ESP_FAIL:
+ * the camera has stopped for good by then. After any other error nothing has happened and the app goes on. */
 esp_err_t handoff_write_leaving(const char *app, const char *arg)
 {
     return write_request(app, arg, true);
@@ -115,7 +117,7 @@ esp_err_t handoff_write_leaving(const char *app, const char *arg)
 esp_err_t sapp_handoff(const char *app, const char *arg)
 {
     esp_err_t err = handoff_write_leaving(app, arg);
-    if (err == ESP_OK) {
+    if (err == ESP_OK || err == ESP_FAIL) {
         sapp_return_to_launcher();
     }
     return err;

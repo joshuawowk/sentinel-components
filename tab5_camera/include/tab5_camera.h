@@ -61,8 +61,9 @@ void camera_close(void);
 /*
  * The app is leaving: stop streaming for good, waiting up to 1.5 s. The frames stay where they are, so
  * a task may still be reading one. From here on camera_is_open() is false and camera_open() fails with
- * ESP_ERR_INVALID_STATE. sapp_core calls it before the exit functions; call it yourself only when the app
- * writes to flash on its way out before it calls sapp_core. Any task may. Since v0.32.0.
+ * ESP_ERR_INVALID_STATE. A sensor that does not answer does not keep the stream going. sapp_core calls it before
+ * the exit functions. An app that writes settings (or any flash) on its way out before it calls sapp_core calls it
+ * first itself, once it is certain to leave: after the PIN was accepted, not before. Any task may. Since v0.32.0.
  */
 void camera_exit_stop(void);
 
