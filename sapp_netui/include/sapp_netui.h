@@ -9,7 +9,9 @@
  *   - The list comes from net_scan(): both radios when the app has the C5 (sapp_net.h, "The C5
  *     without app code"), so 5 GHz-only networks show; each row gives the band, the signal and
  *     whether the network is saved. A tap joins an open network, or asks for the password in a
- *     dialog (the on-screen keyboard, or the Tab5 Keyboard).
+ *     dialog (the on-screen keyboard, or the Tab5 Keyboard). The password is hidden each time the
+ *     dialog opens, with "Show password" beside the field, and the console's `kbd` never prints it.
+ *   - With the keyboard, a new scan keeps the focus on the same network, else it goes to Scan.
  *   - The card shows the network, its state and address, the link of the radio that carries it
  *     (net_wifi_link(): radio, band, channel, PHY, signal), and Forget.
  *   - With the C5 built in, the card has "Wi-Fi radio: Auto, C6, C5" for the network

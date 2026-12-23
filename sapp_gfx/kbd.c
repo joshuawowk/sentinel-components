@@ -45,6 +45,11 @@ static lv_obj_t *s_scope;               /* what the group covers */
 static lv_obj_t *s_cands[MAX_CANDS];    /* the group's members, compared by address only */
 static int s_ncands;
 static bool s_dirty = true;
+static bool s_scope_page;               /* s_scope was the screen, not a dialog over it */
+static lv_obj_t *s_held;                /* a disabled button that keeps the focus (held_button) */
+static int s_lost_index;                /* where in s_cands the deleted focused control was */
+static int s_page_index;                /* ... and s_page_focus */
+static bool s_page_lost;                /* s_page_focus was deleted while the dialog was up */
 static bool s_connected;                /* as the UI last saw it */
 static uint32_t s_out_key;              /* LVGL key being delivered (press, then release) */
 static bool s_out_release;
@@ -78,14 +83,32 @@ static void return_marker(lv_event_t *e) { (void)e; }
 static void anykey_marker(lv_event_t *e) { (void)e; }
 static void styled_marker(lv_event_t *e) { (void)e; }
 static void hidden_marker(lv_event_t *e) { (void)e; }
+static void secret_marker(lv_event_t *e) { (void)e; }
 
 /* LVGL moves the focus on by itself when the focused control is deleted (a page
  * rebuilt, a list reloaded); the next sync puts it on the default instead. */
 static bool s_focus_lost;
+static int index_of(lv_obj_t *o)
+{
+    for (int i = 0; i < s_ncands; i++) {
+        if (s_cands[i] == o) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static void focus_watch(lv_event_t *e)
 {
     if (s_group && lv_event_get_target(e) == lv_group_get_focused(s_group)) {
+        if (!s_focus_lost) {        /* a list cleared: LVGL moves on through the rows, the first one counts */
+            s_lost_index = index_of(lv_event_get_target(e));
+        }
         s_focus_lost = true;
+    }
+    if (lv_event_get_target(e) == s_page_focus) {
+        s_page_focus = NULL;
+        s_page_lost = true;
     }
     if (lv_event_get_target(e) == s_app_focus) {
         s_app_focus = NULL;     /* gone: a later object at the same address must not inherit the focus */
@@ -124,6 +147,7 @@ static void on_focus(lv_group_t *g)
 void gfx_kbd_mark_escape(lv_obj_t *obj) { add_marker(obj, escape_marker); }
 void gfx_kbd_mark_return(lv_obj_t *obj) { add_marker(obj, return_marker); }
 void gfx_kbd_mark_any_key(lv_obj_t *obj) { add_marker(obj, anykey_marker); }
+void gfx_kbd_mark_secret(lv_obj_t *obj) { add_marker(obj, secret_marker); }
 
 /* ------------------------------------------------------------ raw keys (terminals) */
 
@@ -193,6 +217,7 @@ void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg)
 /* ------------------------------------------------------------ focus targets */
 
 static bool is_keyboard(lv_obj_t *o);
+static bool inside(lv_obj_t *o, lv_obj_t *scope);
 
 static lv_obj_t *front_scope(void)
 {
@@ -247,12 +272,12 @@ static bool is_textarea(lv_obj_t *o)
 #endif
 }
 
-/* A text field that hides what is typed (a password): `kbd` shows neither its text nor the keys
- * typed into it. */
+/* A text field that hides what is typed (a password), or one marked with gfx_kbd_mark_secret() because
+ * it can show it: `kbd` shows neither its text nor the keys typed into it. */
 static bool is_secret(lv_obj_t *o)
 {
 #if LV_USE_TEXTAREA
-    return o && is_textarea(o) && lv_textarea_get_password_mode(o);
+    return o && is_textarea(o) && (lv_textarea_get_password_mode(o) || has_marker(o, secret_marker));
 #else
     (void)o;
     return false;
@@ -387,7 +412,8 @@ static void collect(lv_obj_t *o, lv_obj_t *scope, lv_obj_t **out, int *n)
         return;
     }
     /* The scope itself counts only when it reads keys (a full-screen PIN pad). */
-    if ((o != scope || takes_keys(o)) && *n < MAX_CANDS && !lv_obj_has_state(o, LV_STATE_DISABLED) && is_control(o)) {
+    if ((o != scope || takes_keys(o)) && *n < MAX_CANDS && (!lv_obj_has_state(o, LV_STATE_DISABLED) || o == s_held) &&
+        is_control(o)) {
         out[(*n)++] = o;
     }
     uint32_t c = lv_obj_get_child_count(o);
@@ -464,25 +490,30 @@ static void focus(lv_obj_t *o)
  * field, else the way out (Cancel: a confirmation is never answered by a stray
  * Enter), else the top-left control. A dialog without a way out (an install in
  * progress, whose one button cancels it) starts with nothing focused, unless an
- * arrow key asks for a starting point. */
-static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked)
+ * arrow key asks for a starting point.
+ * `again`: a page that had the focus before (a page or tab switch hid the control,
+ * or it was disabled or deleted). A text field is not picked for being first there:
+ * the way out, else the top-left other control, else a field (issue 128). */
+static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked, bool again)
 {
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n && !again; i++) {
         if (is_textarea(c[i])) {
             return c[i];
         }
     }
     for (int i = 0; i < n; i++) {
-        if (takes_keys(c[i])) {
+        if (takes_keys(c[i]) && !is_textarea(c[i])) {
             return c[i];
         }
     }
-    if (scope != lv_screen_active()) {
+    if (scope != lv_screen_active() || again) {
         lv_obj_t *esc = find_escape(scope);
-        if (esc && usable(esc)) {
-            return esc;
+        for (int i = 0; i < n && esc; i++) {
+            if (c[i] == esc && usable(esc)) {
+                return esc;
+            }
         }
-        if (!asked) {
+        if (scope != lv_screen_active() && !asked) {
             return NULL;
         }
     }
@@ -491,12 +522,53 @@ static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked)
     for (int i = 0; i < n; i++) {
         lv_area_t a;
         lv_obj_get_coords(c[i], &a);
+        if (again && is_textarea(c[i])) {
+            continue;
+        }
         if (!best || a.y1 < bb.y1 || (a.y1 == bb.y1 && a.x1 < bb.x1)) {
             best = c[i];
             bb = a;
         }
     }
-    return best;
+    return best ? best : n > 0 && again ? c[0] : NULL;
+}
+
+/* The page's focused button (or, back from a dialog or the keyboard's absence, the one it was on) when it
+ * is disabled but still shown: it stays in the group and keeps the focus. LVGL ignores Enter on it, Tab and
+ * the arrows move away, and it works again once enabled. Not a text field, slider or widget, and not a
+ * control under a disabled parent, which LVGL would still press. */
+static lv_obj_t *held_button(lv_obj_t *scope)
+{
+    lv_obj_t *o = scope != lv_screen_active() ? NULL : s_resuming ? s_resume_focus : s_page_focus ? s_page_focus :
+                  s_focus_lost ? NULL : lv_group_get_focused(s_group);
+    if (!o || !inside(o, scope) || !shown(o) || !lv_obj_has_state(o, LV_STATE_DISABLED) ||
+        (lv_obj_get_parent(o) && !usable(lv_obj_get_parent(o))) || takes_keys(o) || is_slider(o) || is_widget(o)) {
+        return NULL;
+    }
+    return o;
+}
+
+/* The page's focused control was deleted (a list rebuilt) or disabled: the control now at its place, else the
+ * nearest one that is neither a text field nor a way out, so that Enter pressed again never leaves. Else a
+ * field. */
+static lv_obj_t *neighbour(lv_obj_t *scope, lv_obj_t **c, int n, int at)
+{
+    lv_obj_t *esc = find_escape(scope);
+    at = at < 0 ? 0 : at;
+    for (int d = 0; d <= n + at; d++) {
+        for (int side = -1; side <= 1; side += 2) {
+            int i = at + side * d;
+            if (i >= 0 && i < n && c[i] != esc && !is_textarea(c[i]) && !has_marker(c[i], return_marker)) {
+                return c[i];
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (is_textarea(c[i])) {
+            return c[i];
+        }
+    }
+    return NULL;
 }
 
 /* Keep the group equal to the controls of the front-most scope. */
@@ -506,23 +578,65 @@ static void sync_group(void)
     lv_obj_t *scope = front_scope();
     int n = 0;
     lv_obj_update_layout(scope);
+    s_held = held_button(scope);
     collect(scope, scope, now, &n);
     bool same = !s_dirty && scope == s_scope && n == s_ncands && !memcmp(now, s_cands, sizeof(lv_obj_t *) * (size_t)n);
+    /* The same addresses can be new objects (a list cleared and filled again): those are not in the group. */
+    for (int i = 0; same && i < n; i++) {
+        same = lv_obj_get_group(now[i]) == s_group;
+    }
     if (same) {
         s_app_focus = NULL;
         return;
     }
+#if LV_USE_DROPDOWN
+    /* Rebuilding sends the focused control DEFOCUSED, and LVGL closes a dropdown's list on that: while the
+     * list is open the rebuild waits, and runs once it closed (issue 122). */
+    lv_obj_t *open = lv_group_get_focused(s_group);
+    if (scope == s_scope && !s_focus_lost && open && lv_obj_check_type(open, &lv_dropdown_class) &&
+        lv_dropdown_is_open(open)) {
+        for (int i = 0; i < n; i++) {
+            if (now[i] == open) {
+                s_app_focus = NULL;
+                return;
+            }
+        }
+    }
+#endif
     bool new_scope = scope != s_scope;
     lv_obj_t *keep = lv_group_get_focused(s_group);
+    bool page = scope == lv_screen_active();
+    bool from_dialog = page && s_scope && !s_scope_page;
     if (new_scope && s_scope == lv_screen_active() && !s_page_focus) {
         /* A dialog opens over the page. gfx_kbd_focus() may have recorded the page's focus
          * already, when the app moved the focus into the dialog before this sync. */
         s_page_focus = s_focus_lost ? NULL : keep;
+        s_page_lost = s_focus_lost;
+        s_page_index = s_focus_lost ? s_lost_index : index_of(keep);
+        add_marker(s_page_focus, focus_watch);
+    }
+    /* A page that had the focus before: not a first build (nothing was focused, also a page first seen
+     * under a start-up dialog), which opens on its own first field as it always did. */
+    bool again = page && (s_resuming || (from_dialog ? s_page_focus || s_page_lost
+                                                     : s_focus_lost || keep || (s_scope && new_scope)));
+    /* Deleted or disabled, not hidden: the focus keeps its place (neighbour()), and Esc's control is not
+     * picked. Another screen is a page switch, as a hidden control is. */
+    bool gone = false;
+    int at = -1;
+    if (again && !s_resuming) {
+        if (from_dialog) {
+            gone = s_page_lost || (s_page_focus && inside(s_page_focus, scope) && shown(s_page_focus));
+            at = s_page_index;
+        } else if (!new_scope) {
+            gone = s_focus_lost || (keep && inside(keep, scope) && shown(keep));
+            at = s_focus_lost ? s_lost_index : index_of(keep);
+        }
     }
     lv_obj_t *back_to = NULL;
-    if (scope == lv_screen_active()) {
+    if (page) {
         back_to = s_page_focus;                         /* ... and closes: back where we were */
         s_page_focus = NULL;
+        s_page_lost = false;
     }
     lv_group_remove_all_objs(s_group);
     for (int i = 0; i < n; i++) {
@@ -561,33 +675,32 @@ static void sync_group(void)
     }
     /* The keyboard came back after the remote-key hold ran out (or was unplugged): the group was emptied,
      * and the first control in it is not where the user was. Back to where the focus was, else to what the
-     * app focused first, else to the control Esc presses (issue 130); never to the first text field just
-     * because it is first. A dialog keeps its own default (its text field). */
+     * app focused, else to the control Esc presses (issue 130). The same for a page whose focused control
+     * went with a page or tab switch (issue 128), except that a control that reads keys comes before Esc's.
+     * A dialog keeps its own default (its text field). */
     lv_obj_t *esc = NULL;
-    if (s_resuming && !kept) {
-        for (int i = 0; i < n && !kept; i++) {
-            if (s_resume_focus && now[i] == s_resume_focus) {
-                keep = s_resume_focus;
-                kept = true;
-            }
+    for (int i = 0; i < n && s_resuming && !kept; i++) {
+        if (s_resume_focus && now[i] == s_resume_focus) {
+            keep = s_resume_focus;
+            kept = true;
         }
-        for (int i = 0; i < n && !kept; i++) {
-            if (s_init_focus && now[i] == s_init_focus) {
-                keep = s_init_focus;
-                kept = true;
-            }
+    }
+    for (int i = 0; i < n && (s_resuming || (again && !gone)) && !kept; i++) {
+        if (s_init_focus && now[i] == s_init_focus) {
+            keep = s_init_focus;
+            kept = true;
         }
-        if (!kept && scope == lv_screen_active()) {
-            lv_obj_t *m = find_escape(scope);
-            for (int i = 0; i < n && m && !esc; i++) {
-                esc = now[i] == m && usable(m) ? m : NULL;
-            }
+    }
+    if (s_resuming && !kept && scope == lv_screen_active()) {
+        lv_obj_t *m = find_escape(scope);
+        for (int i = 0; i < n && m && !esc; i++) {
+            esc = now[i] == m && usable(m) ? m : NULL;
         }
     }
     s_resuming = false;
     s_resume_focus = NULL;
     s_focus_lost = false;
-    lv_obj_t *f = kept ? keep : esc ? esc : default_focus(scope, now, n, false);
+    lv_obj_t *f = kept ? keep : esc ? esc : gone ? neighbour(scope, now, n, at) : default_focus(scope, now, n, false, again);
     if (f) {
         lv_group_focus_obj(f);
     }
@@ -604,6 +717,7 @@ static void sync_group(void)
     memcpy(s_cands, now, sizeof(lv_obj_t *) * (size_t)n);
     s_ncands = n;
     s_scope = scope;
+    s_scope_page = page;
     s_dirty = false;
     s_app_focus = NULL;
 }
@@ -631,7 +745,7 @@ static bool move(lv_dir_t dir)
     int n = 0;
     collect(scope, scope, c, &n);
     if (!from) {
-        lv_obj_t *start = default_focus(scope, c, n, true);
+        lv_obj_t *start = default_focus(scope, c, n, true, false);
         focus(start);
         return start != NULL;
     }
@@ -924,6 +1038,9 @@ static const char *dropdown_name(lv_obj_t *o)
 /* What a control is known by: its first label that is a word, not an icon or initials. */
 static const char *known_as(lv_obj_t *o, int depth)
 {
+    if (is_secret(o)) {
+        return NULL;
+    }
     const char *dd = dropdown_name(o);
     if (dd) {
         return strlen(dd) > 0 && isalnum((unsigned char)dd[0]) ? dd : NULL;
@@ -1366,6 +1483,9 @@ static const char *key_name(const board_kbd_event_t *e, char *buf, size_t n)
 /* The text of the first label with words in it, after any icon in front of them. */
 static const char *first_words(lv_obj_t *o, int depth)
 {
+    if (is_secret(o)) {
+        return NULL;
+    }
     const char *dd = dropdown_name(o);
     if (dd) {
         return dd;
@@ -1424,6 +1544,13 @@ static void cmd_kbd(int argc, char **argv)
             console_err("keyboard not present");
             return;
         }
+        /* The keyboard's HID registers hold the key that is down: not one typed into a password. */
+        gfx_lock();
+        bool in_secret = s_group && is_secret(lv_group_get_focused(s_group));
+        gfx_unlock();
+        if (in_secret) {
+            hid[0] = hid[1] = 0;
+        }
         console_ok("kbd int_cfg %02x int_status %02x events %u brightness %u mode %u rgb_mode %u hid %02x %02x", sys[0],
                    sys[1], sys[2], sys[3], mode[0], mode[1], hid[0], hid[1]);
         return;
@@ -1457,6 +1584,10 @@ static void cmd_kbd(int argc, char **argv)
     lv_obj_t *f = s_group ? lv_group_get_focused(s_group) : NULL;
     int members = s_group ? (int)lv_group_get_obj_count(s_group) : 0;
     char what[96] = "none focused", hidden[32];
+    /* Is a ring on the screen: the focused control's own style says, not s_ring_hidden. A full-screen header
+     * draws its ring also after a tap (fullscreen.c), when kbd.c's is hidden (issue 136). */
+    bool ring = f && lv_obj_get_style_outline_width(f, LV_PART_MAIN) > 0 &&
+                lv_obj_get_style_outline_opa(f, LV_PART_MAIN) > LV_OPA_TRANSP;
     bool secret = is_secret(f);
     int64_t secret_us = secret ? INT64_MAX : s_secret_us;
     if (f) {
@@ -1492,7 +1623,7 @@ static void cmd_kbd(int argc, char **argv)
         console_line("key %-9s code 0x%02x mod 0x%02x %u ms ago", key_name(&ev[i], nb, sizeof(nb)), ev[i].keycode,
                      ev[i].modifier, (unsigned)age[i]);
     }
-    console_line("focus %d controls, %s, outline %s", members, what, s_ring_hidden ? "hidden" : "shown");
+    console_line("focus %d controls, %s, outline %s", members, what, ring ? "shown" : "hidden");
     console_ok("kbd %s firmware 0x%02x found_in_mode %u connects %u events %u",
                board_kbd_present() ? "present" : "absent", board_kbd_version(), board_kbd_mode_found(),
                (unsigned)board_kbd_connects(), (unsigned)board_kbd_events());
@@ -1530,6 +1661,9 @@ static void way_back(lv_obj_t *obj)
     if (s_scope == lv_screen_active() && !s_page_focus && cur && cur != obj && !s_focus_lost && on_page(cur) &&
         !on_page(obj)) {
         s_page_focus = cur;
+        s_page_index = index_of(cur);
+        s_page_lost = false;
+        add_marker(cur, focus_watch);
     }
 }
 

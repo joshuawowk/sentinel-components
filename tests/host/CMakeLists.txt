@@ -288,3 +288,14 @@ set(THREAD ${CMAKE_CURRENT_LIST_DIR}/../../sapp_thread)
 add_executable(test_thread test_thread.c ${THREAD}/spinel_link.c ${THREAD}/thread_codec.c)
 target_include_directories(test_thread PRIVATE ${THREAD})
 add_test(NAME test_thread COMMAND test_thread)
+
+# sapp_netui's shared Wi-Fi screen (netui_wifi.c, included) over the real kbd.c (included), theme.c and LVGL,
+# with sapp_net and the worker task faked in the test.
+set(NET ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net)
+add_executable(test_netui test_netui.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
+target_include_directories(test_netui PRIVATE ${CMAKE_CURRENT_LIST_DIR}/netui/stub ${CMAKE_CURRENT_LIST_DIR}/kbd/stub
+                           ${GFX} ${GFX}/include ${CORE}/include ${NET}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../sapp_netui/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_netui PRIVATE lvgl_host m)
+add_test(NAME test_netui COMMAND test_netui)

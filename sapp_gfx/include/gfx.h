@@ -177,8 +177,22 @@ void gfx_register_cmds(void);
  *   - a text field takes the keys (held keys repeat); on a one-line field Enter does what its
  *     on-screen keyboard's OK key does: LV_EVENT_READY to the lv_keyboard bound to it, wherever
  *     on the screen that is and hidden or not, then to the field. With no keyboard Enter goes
- *     to the field. A dialog opens with its first text field focused;
+ *     to the field. A dialog opens with its first text field focused, and so does a page the
+ *     first time;
  *   - on-screen keyboards (lv_keyboard) are hidden while the keyboard is attached.
+ *
+ * On a page that had the focus, when the focused control (or the one a dialog was opened from):
+ *   - is hidden, or another screen is loaded (a page or tab switch): the focus goes to what the app
+ *     last gave gfx_kbd_focus(), if it is there; else to a control that reads keys itself (not a
+ *     text field); else to the control Esc presses; else to the top-left control that is not a text
+ *     field; a text field only when there is nothing else;
+ *   - is disabled but still shown, and is a plain button: it keeps the focus. Enter does nothing
+ *     on it, Tab and the arrows move away, and it works again once enabled;
+ *   - is deleted (a list rebuilt), or is disabled and not a plain button: the control now at its
+ *     place, else the nearest that is neither a text field nor a way out, else a text field.
+ * So only a hidden control sends the focus to Esc's. An app that wants a field focused after a
+ * switch calls gfx_kbd_focus() on it.
+ * While a dropdown's list is open the group is not rebuilt; it is once the list closes.
  *
  * Esc. One press is one event for the app:
  *   - an on-screen keyboard shows (only on the first key after the A164 attaches, or a remote
@@ -220,6 +234,11 @@ void gfx_register_cmds(void);
  * held, except gfx_kbd_inject().
  */
 void gfx_kbd_mark_escape(lv_obj_t *obj);
+/*
+ * A text field that holds a secret and can show it ("Show password"): the console's `kbd` never prints
+ * its text or the keys typed into it, shown or not. A field in password mode needs no mark.
+ */
+void gfx_kbd_mark_secret(lv_obj_t *obj);
 /* Any key presses `obj` (LV_EVENT_PRESSED) and is used up, e.g. to stop a countdown. */
 void gfx_kbd_mark_any_key(lv_obj_t *obj);
 /*
