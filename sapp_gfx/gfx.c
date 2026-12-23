@@ -109,6 +109,16 @@ bool gfx_lock_timeout(uint32_t ms)
     return got;
 }
 
+/* The UI task draws and flushes only under the lock. A caller that is the UI task, or holds the lock, has it
+ * already; one that another holder waits for gives up, and the restart goes on as it did without this. */
+#define EXIT_HOLD_MS 500
+void gfx_exit_hold(void)
+{
+    if (gfx_ready() && !gfx_lock_timeout(EXIT_HOLD_MS)) {
+        ESP_LOGW(TAG, "the UI is still busy; restarting anyway");
+    }
+}
+
 bool gfx_priv_lock_wanted(void) { return __atomic_load_n(&s_lock_waiting, __ATOMIC_RELAXED) != 0; }
 void gfx_unlock(void) { xSemaphoreGiveRecursive(s_lock); }
 int gfx_rotation(void) { return s_rot; }

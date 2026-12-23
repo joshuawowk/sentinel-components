@@ -34,6 +34,23 @@ add_executable(test_handoff test_handoff.c ${SHARED}/sn_handoff.c ${SHARED}/sn_s
 target_include_directories(test_handoff PRIVATE ${SHARED})
 add_test(NAME test_handoff COMMAND test_handoff)
 
+# The ways out of an app (sapp.c, included, and handoff.c) over stubs: what stops, and what is written to flash,
+# in which order. Once with fakes of the camera's and the UI's part, once without (an app without them).
+set(CORE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core)
+foreach(t test_exit test_exit_plain)
+    add_executable(${t} test_exit.c ${CORE}/handoff.c ${SHARED}/sn_handoff.c ${SHARED}/sn_shared.c)
+    target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/exit/stub ${CORE}/include ${SHARED}
+                               ${CMAKE_CURRENT_LIST_DIR}/stubs)
+    add_test(NAME ${t} COMMAND ${t})
+endforeach()
+target_compile_definitions(test_exit PRIVATE WITH_PARTS=1)
+# The camera's part of it (tab5_camera.c, included) over fakes of the video driver.
+add_executable(test_camera_exit test_camera_exit.c)
+target_include_directories(test_camera_exit PRIVATE ${CMAKE_CURRENT_LIST_DIR}/camera/stub ${CMAKE_CURRENT_LIST_DIR}/exit/stub
+                           ${CMAKE_CURRENT_LIST_DIR}/../../tab5_camera/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_compile_options(test_camera_exit PRIVATE -Wno-unused-parameter)     # capture_task(arg)
+add_test(NAME test_camera_exit COMMAND test_camera_exit)
+
 add_executable(test_webauth test_webauth.c ${SHARED}/sn_webauth.c)
 target_include_directories(test_webauth PRIVATE ${SHARED})
 add_test(NAME test_webauth COMMAND test_webauth)

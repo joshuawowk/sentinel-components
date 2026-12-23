@@ -7,6 +7,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -38,6 +39,7 @@ static const char *TAG = "camera";
  * on. So opening and closing run on a short task pinned to that core:
  * board_display_dma_core(), or core 0 when no display was started. */
 #define CAM_JOB_STACK   8192        /* esp_video_init(): sensor probe, ISP bring-up, logging */
+#define CAM_EXIT_MS     1500        /* camera_exit_stop(): an opening in progress has to end first */
 
 static int s_fd = -1;
 static uint8_t *s_buf[CAM_NBUF];
@@ -48,6 +50,10 @@ static QueueHandle_t s_ready;           /* driver buffer indexes taken, newest k
 static TaskHandle_t s_task;
 static volatile bool s_run;
 static bool s_video_init, s_reset;
+static StaticSemaphore_t s_ctl_buf;
+static SemaphoreHandle_t s_ctl;         /* one opening, closing or exit stop at a time */
+static atomic_bool s_leaving;           /* camera_exit_stop(): never streams again */
+static volatile bool s_exit_over;       /* ... and has stopped, or gave up waiting */
 static esp_ldo_channel_handle_t s_ldo;
 static uint32_t s_seq, s_frames, s_skipped, s_fps_frames;
 static int64_t s_fps_t0;
@@ -154,6 +160,9 @@ static esp_err_t video_init_once(void)
 
 static esp_err_t open_impl(camera_pixfmt_t fmt)
 {
+    if (s_leaving) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (s_fd >= 0) {
         return fmt == s_fmt ? ESP_OK : ESP_ERR_INVALID_STATE;
     }
@@ -168,6 +177,7 @@ static esp_err_t open_impl(camera_pixfmt_t fmt)
          * detection waits; esp_video_init() then reports success without a camera device. */
         int64_t t0 = esp_timer_get_time();
         while (i2c_master_probe(board_i2c(), CAM_SCCB_ADDR, 20) != ESP_OK) {
+            ESP_GOTO_ON_FALSE(!s_leaving, ESP_ERR_INVALID_STATE, fail, TAG, "the app is leaving");
             ESP_GOTO_ON_FALSE(esp_timer_get_time() - t0 < CAM_ANSWER_US, ESP_ERR_NOT_FOUND, fail, TAG,
                               "no camera sensor answering at 0x%02x", CAM_SCCB_ADDR);
             vTaskDelay(pdMS_TO_TICKS(20));
@@ -210,6 +220,7 @@ static esp_err_t open_impl(camera_pixfmt_t fmt)
     }
     xQueueReset(s_ready);
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+    ESP_GOTO_ON_FALSE(!s_leaving, ESP_ERR_INVALID_STATE, fail_fd, TAG, "the app is leaving");
     ESP_GOTO_ON_FALSE(ioctl(s_fd, VIDIOC_STREAMON, &type) == 0, ESP_FAIL, fail_fd, TAG, "STREAMON");
     s_seq = s_frames = s_skipped = s_fps_frames = 0;
     s_fps = 0;
@@ -232,7 +243,7 @@ fail:
     return ret == ESP_OK ? ESP_FAIL : ret;
 }
 
-bool camera_is_open(void) { return s_fd >= 0; }
+bool camera_is_open(void) { return s_fd >= 0 && !s_leaving; }
 
 bool camera_get(camera_frame_t *f, uint32_t timeout_ms)
 {
@@ -268,7 +279,7 @@ void camera_put(camera_frame_t *f)
 
 static void close_impl(void)
 {
-    if (s_fd < 0) {
+    if (s_fd < 0 || s_leaving) {
         return;
     }
     s_run = false;
@@ -341,14 +352,21 @@ typedef struct {
     SemaphoreHandle_t done;
 } cam_job_t;
 
-static void cam_job(void *arg)
+static void do_job(cam_job_t *j)
 {
-    cam_job_t *j = arg;
+    xSemaphoreTake(s_ctl, portMAX_DELAY);
     if (j->close) {
         close_impl();
     } else {
         j->err = open_impl(j->fmt);
     }
+    xSemaphoreGive(s_ctl);
+}
+
+static void cam_job(void *arg)
+{
+    cam_job_t *j = arg;
+    do_job(j);
     xSemaphoreGive(j->done);
     vTaskDelete(NULL);
 }
@@ -377,6 +395,12 @@ static esp_err_t on_cam_core(cam_job_t *j)
 
 esp_err_t camera_open(camera_pixfmt_t fmt)
 {
+    if (s_leaving) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!s_ctl) {
+        s_ctl = xSemaphoreCreateMutexStatic(&s_ctl_buf);
+    }
     cam_job_t j = {.fmt = fmt};
     return on_cam_core(&j);
 }
@@ -388,6 +412,69 @@ void camera_close(void)
     }
     cam_job_t j = {.close = true};
     if (on_cam_core(&j) != ESP_OK) {
-        close_impl();               /* no memory for the task: close here rather than not at all */
+        do_job(&j);                 /* no memory for the task: close here rather than not at all */
     }
+}
+
+/* Nothing here belongs to the caller, which may have stopped waiting. */
+static StaticSemaphore_t s_exit_buf;
+static SemaphoreHandle_t s_exit_done;
+
+/* Only STREAMOFF: it ends the frame interrupts and the DMA. The buffers stay, for a task that still reads one,
+ * and so does the capture task: it sleeps in DQBUF. */
+static void exit_stop(TickType_t wait)
+{
+    if (xSemaphoreTake(s_ctl, wait) != pdTRUE) {
+        return;
+    }
+    if (s_fd >= 0) {
+        s_run = false;
+        int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+        ioctl(s_fd, VIDIOC_STREAMOFF, &type);
+    }
+    xSemaphoreGive(s_ctl);
+}
+
+static void exit_job(void *arg)
+{
+    (void)arg;
+    exit_stop(portMAX_DELAY);
+    xSemaphoreGive(s_exit_done);
+    vTaskDelete(NULL);
+}
+
+static bool never_streams(void)
+{
+    if (!s_ctl) {
+        return true;                    /* never opened */
+    }
+    if (xSemaphoreTake(s_ctl, 0) != pdTRUE) {
+        return false;                   /* opening or closing right now */
+    }
+    bool open = s_fd >= 0;
+    xSemaphoreGive(s_ctl);
+    return !open;
+}
+
+void camera_exit_stop(void)
+{
+    /* Set before anything else: an opening that has not started the stream yet gives up. */
+    if (atomic_exchange(&s_leaving, true)) {
+        for (int ms = 0; !s_exit_over && ms < CAM_EXIT_MS; ms += 10) {
+            vTaskDelay(pdMS_TO_TICKS(10));      /* another task is leaving too, and is at it */
+        }
+        return;
+    }
+    if (never_streams()) {
+        s_exit_over = true;
+        return;
+    }
+    s_exit_done = xSemaphoreCreateBinaryStatic(&s_exit_buf);
+    UBaseType_t prio = uxTaskPriorityGet(NULL);
+    if (xTaskCreatePinnedToCore(exit_job, "cam_exit", CAM_JOB_STACK, NULL, prio ? prio : 1, NULL, cam_core()) != pdPASS) {
+        exit_stop(pdMS_TO_TICKS(CAM_EXIT_MS));      /* no memory for the task */
+    } else if (xSemaphoreTake(s_exit_done, pdMS_TO_TICKS(CAM_EXIT_MS)) != pdTRUE) {
+        ESP_LOGW(TAG, "still busy after %d ms; leaving anyway", CAM_EXIT_MS);
+    }
+    s_exit_over = true;
 }

@@ -38,7 +38,9 @@ const sapp_info_t *sapp_info(void);
 /* True when started by Sentinel Bootloader: an ota_0 image and no factory partition. */
 bool sapp_under_sentinel(void);
 
-/* Functions run, newest first, before the app restarts or returns to the launcher. */
+/* Functions run, newest first, before the app restarts or returns to the launcher. The camera
+ * (tab5_camera) has stopped before the first one, so they may write settings; the UI still runs, and
+ * stops after the last one. Since v0.32.0. */
 typedef void (*sapp_exit_fn_t)(void);
 void sapp_on_exit(sapp_exit_fn_t fn);
 

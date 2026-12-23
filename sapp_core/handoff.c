@@ -61,8 +61,9 @@ bool sapp_handoff_available(void)
     return mailbox() != NULL;
 }
 
-/* Write the request; the caller then returns to the launcher (cmds_core.c replies in between). */
-esp_err_t handoff_write(const char *app, const char *arg)
+void sapp_exit_begin(void);     /* sapp.c */
+
+static esp_err_t write_request(const char *app, const char *arg, bool leaving)
 {
     if (!app || !app[0] || strlen(app) > SAPP_HANDOFF_MAX || (arg && strlen(arg) > SAPP_HANDOFF_MAX)) {
         return ESP_ERR_INVALID_ARG;
@@ -79,6 +80,9 @@ esp_err_t handoff_write(const char *app, const char *arg)
     int len = sn_handoff_request(app, arg, want, SN_HANDOFF_SIZE);
     esp_err_t err = len > 0 ? ESP_OK : ESP_ERR_INVALID_ARG;
     if (err == ESP_OK) {
+        if (leaving) {
+            sapp_exit_begin();      /* the first flash write of this way out */
+        }
         err = esp_partition_erase_range(p, 0, p->size);
     }
     if (err == ESP_OK) {
@@ -96,9 +100,21 @@ esp_err_t handoff_write(const char *app, const char *arg)
     return ESP_OK;
 }
 
+/* Write the request only. The app may go on running: Timelapse uses this before it powers the Tab5 off. */
+esp_err_t handoff_write(const char *app, const char *arg)
+{
+    return write_request(app, arg, false);
+}
+
+/* Write the request; the caller then returns to the launcher (cmds_core.c replies in between). */
+esp_err_t handoff_write_leaving(const char *app, const char *arg)
+{
+    return write_request(app, arg, true);
+}
+
 esp_err_t sapp_handoff(const char *app, const char *arg)
 {
-    esp_err_t err = handoff_write(app, arg);
+    esp_err_t err = handoff_write_leaving(app, arg);
     if (err == ESP_OK) {
         sapp_return_to_launcher();
     }

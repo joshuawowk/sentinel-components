@@ -156,7 +156,7 @@ static void cmd_tasks(int argc, char **argv)
     console_ok("tasks %u", (unsigned)n);
 }
 
-esp_err_t handoff_write(const char *app, const char *arg);
+esp_err_t handoff_write_leaving(const char *app, const char *arg);
 
 /*
  * handoff                   how this app was started: "handoff from <project> arg <text>", or none
@@ -178,7 +178,7 @@ static void cmd_handoff(int argc, char **argv)
         console_err("usage: handoff [APP [ARG]] (quote an argument with spaces)");
         return;
     }
-    esp_err_t e = handoff_write(argv[1], argc > 2 ? argv[2] : NULL);
+    esp_err_t e = handoff_write_leaving(argv[1], argc > 2 ? argv[2] : NULL);
     if (e != ESP_OK) {
         console_err("handoff: %s", e == ESP_ERR_NOT_SUPPORTED ? "the launcher takes no handoffs (v0.1.14 or later does)"
                                                               : esp_err_to_name(e));
