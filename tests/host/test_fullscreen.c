@@ -42,7 +42,15 @@ int board_kbd_history(board_kbd_event_t *out, uint32_t *age_ms, int max) { (void
 void console_register(const char *name, const char *help, console_fn_t fn) { (void)name; (void)help; (void)fn; }
 void console_ok(const char *fmt, ...) { (void)fmt; }
 void console_err(const char *fmt, ...) { (void)fmt; }
-void console_line(const char *fmt, ...) { (void)fmt; }
+static char s_console[1024];
+void console_line(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    size_t n = strlen(s_console);
+    vsnprintf(s_console + n, sizeof(s_console) - n, fmt, ap);
+    va_end(ap);
+}
 void gfx_lock(void) {}
 void gfx_unlock(void) {}
 void gfx_set_rotation(int quarter_turns) { (void)quarter_turns; }
@@ -751,6 +759,25 @@ static void test_button_stay(void)
     CHECK(s_left == 0);
 }
 
+/* Issue 136: the status says whether a ring is on the screen, not whether kbd.c's own ring is. */
+static const char *kbd_status(void)
+{
+    char *argv[] = {"kbd"};
+    s_console[0] = 0;
+    cmd_kbd(1, argv);
+    return s_console;
+}
+
+static void test_status_says_the_ring_is_drawn(void)
+{
+    make_view();
+    tap_at(640, 400);
+    wait_ms(300);
+    sync_group();
+    CHECK(focused() == ret_btn() && s_ring_hidden);         /* a tap hid kbd.c's ring */
+    CHECK(strstr(kbd_status(), "outline shown") != NULL);   /* the header draws its own */
+}
+
 int main(void)
 {
     lv_init();
@@ -765,7 +792,7 @@ int main(void)
     lv_indev_set_display(s_ptr_indev, disp);
     gfx_kbd_init(disp);
 
-    void (*cases[])(void) = {test_hidden_at_start, test_esc_esc_leaves, test_esc_enter_leaves, test_tap_tap_leaves,
+    void (*cases[])(void) = {test_hidden_at_start, test_status_says_the_ring_is_drawn, test_esc_esc_leaves, test_esc_enter_leaves, test_tap_tap_leaves,
                              test_tap_picture_hides, test_other_key_hides, test_timeout, test_app_button, test_peek,
                              test_not_in_front, test_delete, test_leave_deletes_view, test_peek_finger_down,
                              test_view_is_screen, test_touch_modes, test_esc_back, test_video_rows, test_ring, test_ring_no_keyboard, test_header_clear_of_window, test_six_buttons,

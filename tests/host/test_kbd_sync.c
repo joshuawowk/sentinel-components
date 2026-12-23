@@ -20,7 +20,8 @@
 #include "../../sapp_gfx/kbd.c"
 
 /* ---- what kbd.c calls outside LVGL, theme.c and itself ---- */
-int64_t esp_timer_get_time(void) { return 0; }
+static int64_t s_now;
+int64_t esp_timer_get_time(void) { return s_now; }
 static bool s_t_present;            /* the A164 is attached */
 bool board_kbd_present(void) { return s_t_present; }
 esp_err_t board_kbd_start(void) { return ESP_OK; }
@@ -1140,6 +1141,311 @@ static void test_attach_default_unchanged(void)
     CHECK(focused() == s_rf_field);
 }
 
+/* Issue 122: a button enabled or disabled while a dropdown list is open rebuilds the group. The list stays
+ * open; the rebuild comes once it closes. */
+static void test_rebuild_keeps_dropdown_open(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *dd = lv_dropdown_create(scr);
+    lv_obj_set_pos(dd, 400, 300);
+    lv_dropdown_set_options(dd, "9600\n19200\n115200");
+    lv_obj_t *other = button(scr, 20, 300);
+    lv_obj_t *late = button(scr, 20, 420);
+    lv_obj_add_state(late, LV_STATE_DISABLED);
+    attach();
+    gfx_kbd_focus(dd);
+    tick(NULL);
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd));
+    lv_obj_remove_state(late, LV_STATE_DISABLED);       /* a scan finished, say */
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd) && focused() == dd);
+    lv_obj_add_state(other, LV_STATE_DISABLED);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd) && focused() == dd);
+    key(K_DOWN);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd));
+    key(K_ENTER);                                       /* picks and closes: now the rebuild */
+    tick(NULL);
+    CHECK(!lv_dropdown_is_open(dd) && lv_dropdown_get_selected(dd) == 1);
+    CHECK(focused() == dd);
+    CHECK(lv_obj_get_group(late) == s_group && lv_obj_get_group(other) == NULL);
+    /* A dropdown that is hidden while open does not hold the rebuild. */
+    key(K_ENTER);
+    tick(NULL);
+    lv_obj_add_flag(dd, LV_OBJ_FLAG_HIDDEN);
+    tick(NULL);
+    CHECK(lv_obj_get_group(dd) == NULL && focused() != dd);
+}
+
+/* Issue 128 (point 1): a page or tab switch hides the focused control. The focus goes to what the app
+ * focused, else to the control Esc presses, never to the first text field because it is first. */
+static lv_obj_t *s_sw_ret, *s_sw_nav, *s_sw_a, *s_sw_b, *s_sw_go, *s_sw_field, *s_sw_ok;
+static int s_sw_presses;
+
+static lv_obj_t *panel(lv_obj_t *scr)
+{
+    lv_obj_t *p = lv_obj_create(scr);
+    lv_obj_set_pos(p, 200, 120);
+    lv_obj_set_size(p, 800, 500);
+    return p;
+}
+
+/* A header with Return to Sentinel, a tab button, page A (one button) and the hidden page B (a field and
+ * a button). */
+static void switch_page(bool with_return)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *actions = NULL;
+    gfx_topbar(scr, "Meter", &actions);
+    s_sw_presses = 0;
+    s_sw_ret = with_return ? gfx_return_button(actions, count, &s_sw_presses) : NULL;
+    s_sw_nav = button(scr, 20, 120);
+    s_sw_a = panel(scr);
+    s_sw_go = button(s_sw_a, 0, 0);
+    s_sw_b = panel(scr);
+    s_sw_field = field(s_sw_b, 0, 0);
+    s_sw_ok = button(s_sw_b, 0, 100);
+    lv_obj_add_flag(s_sw_b, LV_OBJ_FLAG_HIDDEN);
+    attach();
+}
+
+static void show_b(void)
+{
+    lv_obj_add_flag(s_sw_a, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_sw_b, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+}
+
+static void test_switch_goes_to_escape(void)
+{
+    switch_page(true);
+    lv_group_focus_obj(s_sw_go);
+    show_b();
+    CHECK(focused() == s_sw_ret);
+    key(K_ESC);                             /* one Esc leaves */
+    CHECK(s_sw_presses == 1);
+}
+
+static void test_switch_goes_to_app_focus(void)
+{
+    switch_page(true);
+    gfx_kbd_focus(s_sw_nav);
+    sync_group();
+    lv_group_focus_obj(s_sw_go);
+    show_b();
+    CHECK(focused() == s_sw_nav);
+}
+
+/* Nothing marked and nothing focused by the app: another control before the field; only fields: the field. */
+static void test_switch_without_escape(void)
+{
+    switch_page(false);
+    lv_group_focus_obj(s_sw_go);
+    lv_obj_add_flag(s_sw_nav, LV_OBJ_FLAG_HIDDEN);
+    show_b();
+    CHECK(focused() == s_sw_ok);
+    lv_group_focus_obj(s_sw_ok);
+    lv_obj_add_flag(s_sw_ok, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    CHECK(focused() == s_sw_field);
+}
+
+/* The focused control is disabled (Scan while it scans), or deleted (a list reloaded). */
+static void test_switch_disabled_and_deleted(void)
+{
+    switch_page(true);
+    lv_obj_t *f = field(lv_screen_active(), 20, 640);
+    sync_group();
+    lv_group_focus_obj(s_sw_go);
+    lv_obj_add_state(s_sw_go, LV_STATE_DISABLED);
+    sync_group();
+    CHECK(focused() == s_sw_go && focused() != f);     /* disabled, still shown: it keeps the focus */
+    lv_group_focus_obj(s_sw_nav);
+    lv_obj_remove_state(s_sw_go, LV_STATE_DISABLED);
+    sync_group();
+    lv_obj_delete(s_sw_nav);
+    sync_group();
+    CHECK(focused() == s_sw_go);                       /* deleted: what is at its place now */
+}
+
+/* A dialog's OK rebuilds the page under it: the control that opened it is gone. */
+static void test_switch_after_dialog(void)
+{
+    switch_page(true);
+    lv_obj_t *f = field(lv_screen_active(), 20, 640);
+    sync_group();
+    lv_group_focus_obj(s_sw_go);
+    lv_obj_t *d = open_dialog();
+    sync_group();
+    CHECK(lv_obj_check_type(focused(), &lv_textarea_class));    /* a dialog still opens on its field */
+    lv_obj_delete(d);
+    lv_obj_delete(s_sw_go);
+    sync_group();
+    CHECK(focused() == s_sw_nav && focused() != f);
+}
+
+/* A page that reads keys itself (a PIN pad) still gets the focus when it is switched to. */
+static void test_switch_to_keys_page(void)
+{
+    switch_page(true);
+    lv_obj_t *pad = button(s_sw_b, 0, 200);
+    lv_obj_add_event_cb(pad, count, LV_EVENT_KEY, &s_sw_presses);
+    lv_group_focus_obj(s_sw_go);
+    show_b();
+    CHECK(focused() == pad);
+}
+
+/* A list cleared and filled again can get new rows at the old addresses (LVGL's allocator on the device;
+ * not under ASan). They are not in the group then, which is what the sync must notice. Here the same is
+ * made by taking a control out of the group. */
+static void test_same_address_not_in_group(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *a = button(scr, 20, 300);
+    lv_obj_t *b = button(scr, 20, 400);
+    attach();
+    lv_group_remove_obj(b);
+    sync_group();
+    CHECK(lv_obj_get_group(a) == s_group && lv_obj_get_group(b) == s_group);
+}
+
+/* The Esc control takes over only from a HIDDEN control. A button that disables itself keeps the focus,
+ * and a rebuilt list keeps its place: Enter pressed again never lands on Return to Sentinel. */
+static int s_go_n, s_hdr_n, s_ret_n;
+static void go_disables(lv_event_t *e)
+{
+    s_go_n++;
+    lv_obj_add_state(lv_event_get_current_target_obj(e), LV_STATE_DISABLED);
+}
+
+/* Return to Sentinel, optionally a second header button and a field, and the button "go". */
+static lv_obj_t *busy_page(bool second, bool with_field, lv_obj_t **ta)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *actions = NULL;
+    gfx_topbar(scr, "Vault", &actions);
+    s_go_n = s_hdr_n = s_ret_n = 0;
+    if (second) {
+        gfx_button(actions, "Menu", GFX_BTN_NORMAL, count, &s_hdr_n);
+    }
+    gfx_return_button(actions, count, &s_ret_n);
+    lv_obj_t *f = with_field ? field(scr, 20, 120) : NULL;
+    if (ta) {
+        *ta = f;
+    }
+    lv_obj_t *go = button(scr, 20, 220);
+    lv_obj_add_event_cb(go, go_disables, LV_EVENT_CLICKED, NULL);
+    attach();
+    gfx_kbd_focus(go);
+    tick(NULL);
+    return go;
+}
+
+static void enter_twice(bool second, bool with_field)
+{
+    lv_obj_t *go = busy_page(second, with_field, NULL);
+    key(K_ENTER);
+    tick(NULL);
+    key(K_ENTER);
+    tick(NULL);
+    CHECK(s_go_n == 1 && s_ret_n == 0 && s_hdr_n == 0);
+    CHECK(focused() == go);
+    lv_obj_remove_state(go, LV_STATE_DISABLED);
+    tick(NULL);
+    key(K_ENTER);
+    CHECK(s_go_n == 2);
+    tick(NULL);
+    key(K_TAB);                             /* and Tab still moves away from it */
+    tick(NULL);
+    CHECK(focused() != go && lv_obj_get_group(go) == NULL);
+}
+static void test_busy_field(void) { enter_twice(false, true); }
+static void test_busy_header_button(void) { enter_twice(true, true); }
+static void test_busy_return_only(void) { enter_twice(false, false); }
+
+static void test_busy_space_held(void)
+{
+    lv_obj_t *go = busy_page(false, true, NULL);
+    s_q[s_qt++ % 32] = (board_kbd_event_t){.keycode = K_SPACE};
+    for (int t = 0; t < 12; t++) {          /* 0.6 s: the key repeats */
+        lv_indev_read(s_indev);
+        lv_indev_read(s_indev);
+        tick(NULL);
+        s_now += 50000;
+    }
+    CHECK(s_go_n == 1 && s_ret_n == 0 && focused() == go);
+    s_q[s_qt++ % 32] = (board_kbd_event_t){.keycode = 0};
+    lv_indev_read(s_indev);
+    s_now = 0;
+}
+
+static void rebuilt_list(bool with_field)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *actions = NULL;
+    gfx_topbar(scr, "Vault", &actions);
+    s_ret_n = 0;
+    lv_obj_t *ret = gfx_return_button(actions, count, &s_ret_n);
+    lv_obj_t *ta = with_field ? field(scr, 20, 120) : NULL;
+    lv_obj_t *list = lv_obj_create(scr);
+    lv_obj_set_pos(list, 20, 220);
+    lv_obj_set_size(list, 600, 400);
+    for (int i = 0; i < 3; i++) {
+        button(list, 0, i * 80);
+    }
+    attach();
+    lv_group_focus_obj(lv_obj_get_child(list, 1));
+    lv_obj_clean(list);
+    for (int i = 0; i < 3; i++) {
+        button(list, 0, i * 80);
+    }
+    tick(NULL);
+    CHECK(focused() == lv_obj_get_child(list, 1));
+    lv_group_focus_obj(lv_obj_get_child(list, 2));
+    lv_obj_clean(list);
+    button(list, 0, 0);                     /* shorter now: the nearest row */
+    tick(NULL);
+    CHECK(focused() == lv_obj_get_child(list, 0));
+    lv_obj_clean(list);                     /* no rows: the field, never Return */
+    tick(NULL);
+    CHECK(with_field ? focused() == ta : focused() == ret);
+    CHECK(s_ret_n == 0);
+}
+static void test_list_rebuilt_field(void) { rebuilt_list(true); }
+static void test_list_rebuilt(void) { rebuilt_list(false); }
+
+static void test_dialog_opener_disabled(void)
+{
+    lv_obj_t *go = busy_page(false, true, NULL);
+    lv_obj_t *d = open_dialog();
+    tick(NULL);
+    lv_obj_add_state(go, LV_STATE_DISABLED);
+    lv_obj_delete(d);
+    tick(NULL);
+    CHECK(focused() == go);
+    key(K_ENTER);
+    CHECK(s_ret_n == 0 && s_go_n == 0);
+}
+
+/* A dialog up at start-up: the page under it was never synced, and opens on its field as before. */
+static void test_dialog_before_page(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *actions = NULL;
+    gfx_topbar(scr, "Vault", &actions);
+    gfx_return_button(actions, count, &s_ret_n);
+    lv_obj_t *ta = field(scr, 20, 120);
+    button(scr, 20, 220);
+    lv_obj_t *d = open_dialog();
+    attach();
+    lv_obj_delete(d);
+    tick(NULL);
+    CHECK(focused() == ta);
+}
+
 int main(void)
 {
     lv_init();
@@ -1166,6 +1472,16 @@ int main(void)
 #endif
                              test_resume_where_it_was, test_resume_app_focus, test_resume_esc_control,
                              test_resume_field_stays, test_resume_dialog, test_attach_default_unchanged,
+                             test_busy_field, test_busy_header_button, test_busy_return_only, test_busy_space_held,
+                             test_list_rebuilt_field, test_list_rebuilt, test_dialog_opener_disabled, test_dialog_before_page,
+                             test_same_address_not_in_group,
+                             test_switch_goes_to_escape,
+                             test_switch_goes_to_app_focus,
+                             test_switch_without_escape,
+                             test_switch_disabled_and_deleted,
+                             test_switch_after_dialog,
+                             test_switch_to_keys_page,
+                             test_rebuild_keeps_dropdown_open,
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         /* A fresh page for each case: the screen's children and the top layer go, the group is rebuilt. */
@@ -1176,6 +1492,7 @@ int main(void)
         s_ncands = 0;
         s_dirty = true;
         s_page_focus = s_app_focus = s_resume_focus = s_init_focus = NULL;
+        s_page_lost = false;
         s_resuming = false;
         s_focus_lost = false;
         s_t_present = s_connected = false;
