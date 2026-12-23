@@ -181,12 +181,17 @@ void gfx_register_cmds(void);
  *     first time;
  *   - on-screen keyboards (lv_keyboard) are hidden while the keyboard is attached.
  *
- * When a page's focused control is hidden, disabled or deleted (a page or tab switch, a button
- * that disables itself), or a dialog closes and the control it was opened from is gone, the focus
- * goes to what the app last gave gfx_kbd_focus(), if it is there; else to a control that reads
- * keys itself (not a text field); else to the control Esc presses; else to the top-left control
- * that is not a text field. A text field is picked only when there is nothing else. An app that
- * wants a field focused after a switch calls gfx_kbd_focus() on it.
+ * On a page that had the focus, when the focused control (or the one a dialog was opened from):
+ *   - is hidden, or another screen is loaded (a page or tab switch): the focus goes to what the app
+ *     last gave gfx_kbd_focus(), if it is there; else to a control that reads keys itself (not a
+ *     text field); else to the control Esc presses; else to the top-left control that is not a text
+ *     field; a text field only when there is nothing else;
+ *   - is disabled but still shown, and is a plain button: it keeps the focus. Enter does nothing
+ *     on it, Tab and the arrows move away, and it works again once enabled;
+ *   - is deleted (a list rebuilt), or is disabled and not a plain button: the control now at its
+ *     place, else the nearest that is neither a text field nor a way out, else a text field.
+ * So only a hidden control sends the focus to Esc's. An app that wants a field focused after a
+ * switch calls gfx_kbd_focus() on it.
  * While a dropdown's list is open the group is not rebuilt; it is once the list closes.
  *
  * Esc. One press is one event for the app:

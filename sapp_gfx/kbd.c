@@ -45,6 +45,11 @@ static lv_obj_t *s_scope;               /* what the group covers */
 static lv_obj_t *s_cands[MAX_CANDS];    /* the group's members, compared by address only */
 static int s_ncands;
 static bool s_dirty = true;
+static bool s_scope_page;               /* s_scope was the screen, not a dialog over it */
+static lv_obj_t *s_held;                /* a disabled button that keeps the focus (held_button) */
+static int s_lost_index;                /* where in s_cands the deleted focused control was */
+static int s_page_index;                /* ... and s_page_focus */
+static bool s_page_lost;                /* s_page_focus was deleted while the dialog was up */
 static bool s_connected;                /* as the UI last saw it */
 static uint32_t s_out_key;              /* LVGL key being delivered (press, then release) */
 static bool s_out_release;
@@ -83,10 +88,27 @@ static void secret_marker(lv_event_t *e) { (void)e; }
 /* LVGL moves the focus on by itself when the focused control is deleted (a page
  * rebuilt, a list reloaded); the next sync puts it on the default instead. */
 static bool s_focus_lost;
+static int index_of(lv_obj_t *o)
+{
+    for (int i = 0; i < s_ncands; i++) {
+        if (s_cands[i] == o) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static void focus_watch(lv_event_t *e)
 {
     if (s_group && lv_event_get_target(e) == lv_group_get_focused(s_group)) {
+        if (!s_focus_lost) {        /* a list cleared: LVGL moves on through the rows, the first one counts */
+            s_lost_index = index_of(lv_event_get_target(e));
+        }
         s_focus_lost = true;
+    }
+    if (lv_event_get_target(e) == s_page_focus) {
+        s_page_focus = NULL;
+        s_page_lost = true;
     }
     if (lv_event_get_target(e) == s_app_focus) {
         s_app_focus = NULL;     /* gone: a later object at the same address must not inherit the focus */
@@ -195,6 +217,7 @@ void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg)
 /* ------------------------------------------------------------ focus targets */
 
 static bool is_keyboard(lv_obj_t *o);
+static bool inside(lv_obj_t *o, lv_obj_t *scope);
 
 static lv_obj_t *front_scope(void)
 {
@@ -389,7 +412,8 @@ static void collect(lv_obj_t *o, lv_obj_t *scope, lv_obj_t **out, int *n)
         return;
     }
     /* The scope itself counts only when it reads keys (a full-screen PIN pad). */
-    if ((o != scope || takes_keys(o)) && *n < MAX_CANDS && !lv_obj_has_state(o, LV_STATE_DISABLED) && is_control(o)) {
+    if ((o != scope || takes_keys(o)) && *n < MAX_CANDS && (!lv_obj_has_state(o, LV_STATE_DISABLED) || o == s_held) &&
+        is_control(o)) {
         out[(*n)++] = o;
     }
     uint32_t c = lv_obj_get_child_count(o);
@@ -509,6 +533,44 @@ static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked,
     return best ? best : n > 0 && again ? c[0] : NULL;
 }
 
+/* The page's focused button (or, back from a dialog or the keyboard's absence, the one it was on) when it
+ * is disabled but still shown: it stays in the group and keeps the focus. LVGL ignores Enter on it, Tab and
+ * the arrows move away, and it works again once enabled. Not a text field, slider or widget, and not a
+ * control under a disabled parent, which LVGL would still press. */
+static lv_obj_t *held_button(lv_obj_t *scope)
+{
+    lv_obj_t *o = scope != lv_screen_active() ? NULL : s_resuming ? s_resume_focus : s_page_focus ? s_page_focus :
+                  s_focus_lost ? NULL : lv_group_get_focused(s_group);
+    if (!o || !inside(o, scope) || !shown(o) || !lv_obj_has_state(o, LV_STATE_DISABLED) ||
+        (lv_obj_get_parent(o) && !usable(lv_obj_get_parent(o))) || takes_keys(o) || is_slider(o) || is_widget(o)) {
+        return NULL;
+    }
+    return o;
+}
+
+/* The page's focused control was deleted (a list rebuilt) or disabled: the control now at its place, else the
+ * nearest one that is neither a text field nor a way out, so that Enter pressed again never leaves. Else a
+ * field. */
+static lv_obj_t *neighbour(lv_obj_t *scope, lv_obj_t **c, int n, int at)
+{
+    lv_obj_t *esc = find_escape(scope);
+    at = at < 0 ? 0 : at;
+    for (int d = 0; d <= n + at; d++) {
+        for (int side = -1; side <= 1; side += 2) {
+            int i = at + side * d;
+            if (i >= 0 && i < n && c[i] != esc && !is_textarea(c[i]) && !has_marker(c[i], return_marker)) {
+                return c[i];
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (is_textarea(c[i])) {
+            return c[i];
+        }
+    }
+    return NULL;
+}
+
 /* Keep the group equal to the controls of the front-most scope. */
 static void sync_group(void)
 {
@@ -516,6 +578,7 @@ static void sync_group(void)
     lv_obj_t *scope = front_scope();
     int n = 0;
     lv_obj_update_layout(scope);
+    s_held = held_button(scope);
     collect(scope, scope, now, &n);
     bool same = !s_dirty && scope == s_scope && n == s_ncands && !memcmp(now, s_cands, sizeof(lv_obj_t *) * (size_t)n);
     /* The same addresses can be new objects (a list cleared and filled again): those are not in the group. */
@@ -542,18 +605,38 @@ static void sync_group(void)
 #endif
     bool new_scope = scope != s_scope;
     lv_obj_t *keep = lv_group_get_focused(s_group);
+    bool page = scope == lv_screen_active();
+    bool from_dialog = page && s_scope && !s_scope_page;
     if (new_scope && s_scope == lv_screen_active() && !s_page_focus) {
         /* A dialog opens over the page. gfx_kbd_focus() may have recorded the page's focus
          * already, when the app moved the focus into the dialog before this sync. */
         s_page_focus = s_focus_lost ? NULL : keep;
+        s_page_lost = s_focus_lost;
+        s_page_index = s_focus_lost ? s_lost_index : index_of(keep);
+        add_marker(s_page_focus, focus_watch);
     }
-    /* A page that had the focus before: not a first build (nothing was focused, no dialog or other screen
-     * was in front), which opens on its text field as it always did. */
-    bool again = scope == lv_screen_active() && (s_resuming || s_focus_lost || keep || (s_scope && new_scope));
+    /* A page that had the focus before: not a first build (nothing was focused, also a page first seen
+     * under a start-up dialog), which opens on its own first field as it always did. */
+    bool again = page && (s_resuming || (from_dialog ? s_page_focus || s_page_lost
+                                                     : s_focus_lost || keep || (s_scope && new_scope)));
+    /* Deleted or disabled, not hidden: the focus keeps its place (neighbour()), and Esc's control is not
+     * picked. Another screen is a page switch, as a hidden control is. */
+    bool gone = false;
+    int at = -1;
+    if (again && !s_resuming) {
+        if (from_dialog) {
+            gone = s_page_lost || (s_page_focus && inside(s_page_focus, scope) && shown(s_page_focus));
+            at = s_page_index;
+        } else if (!new_scope) {
+            gone = s_focus_lost || (keep && inside(keep, scope) && shown(keep));
+            at = s_focus_lost ? s_lost_index : index_of(keep);
+        }
+    }
     lv_obj_t *back_to = NULL;
-    if (scope == lv_screen_active()) {
+    if (page) {
         back_to = s_page_focus;                         /* ... and closes: back where we were */
         s_page_focus = NULL;
+        s_page_lost = false;
     }
     lv_group_remove_all_objs(s_group);
     for (int i = 0; i < n; i++) {
@@ -602,7 +685,7 @@ static void sync_group(void)
             kept = true;
         }
     }
-    for (int i = 0; i < n && (s_resuming || again) && !kept; i++) {
+    for (int i = 0; i < n && (s_resuming || (again && !gone)) && !kept; i++) {
         if (s_init_focus && now[i] == s_init_focus) {
             keep = s_init_focus;
             kept = true;
@@ -617,7 +700,7 @@ static void sync_group(void)
     s_resuming = false;
     s_resume_focus = NULL;
     s_focus_lost = false;
-    lv_obj_t *f = kept ? keep : esc ? esc : default_focus(scope, now, n, false, again);
+    lv_obj_t *f = kept ? keep : esc ? esc : gone ? neighbour(scope, now, n, at) : default_focus(scope, now, n, false, again);
     if (f) {
         lv_group_focus_obj(f);
     }
@@ -634,6 +717,7 @@ static void sync_group(void)
     memcpy(s_cands, now, sizeof(lv_obj_t *) * (size_t)n);
     s_ncands = n;
     s_scope = scope;
+    s_scope_page = page;
     s_dirty = false;
     s_app_focus = NULL;
 }
@@ -1577,6 +1661,9 @@ static void way_back(lv_obj_t *obj)
     if (s_scope == lv_screen_active() && !s_page_focus && cur && cur != obj && !s_focus_lost && on_page(cur) &&
         !on_page(obj)) {
         s_page_focus = cur;
+        s_page_index = index_of(cur);
+        s_page_lost = false;
+        add_marker(cur, focus_watch);
     }
 }
 
