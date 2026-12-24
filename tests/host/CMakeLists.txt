@@ -50,6 +50,9 @@ target_include_directories(test_camera_exit PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ca
                            ${CMAKE_CURRENT_LIST_DIR}/../../tab5_camera/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_compile_options(test_camera_exit PRIVATE -Wno-unused-parameter)     # capture_task(arg)
 add_test(NAME test_camera_exit COMMAND test_camera_exit)
+add_executable(test_cam_ccm test_cam_ccm.c)
+target_link_libraries(test_cam_ccm PRIVATE m)
+add_test(NAME test_cam_ccm COMMAND test_cam_ccm)
 
 add_executable(test_webauth test_webauth.c ${SHARED}/sn_webauth.c)
 target_include_directories(test_webauth PRIVATE ${SHARED})

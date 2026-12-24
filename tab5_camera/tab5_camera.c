@@ -16,6 +16,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "esp_cache.h"
 #include "esp_check.h"
 #include "esp_ldo_regulator.h"
 #include "esp_log.h"
@@ -58,7 +59,7 @@ static SemaphoreHandle_t s_ctl;         /* one opening, closing or exit stop at 
 static atomic_bool s_leaving;           /* camera_exit_stop(): never streams again */
 static volatile bool s_exit_over;       /* ... and has stopped, or gave up waiting */
 static esp_ldo_channel_handle_t s_ldo;
-static uint32_t s_seq, s_frames, s_skipped, s_fps_frames;
+static uint32_t s_seq, s_frames, s_skipped, s_cut_frames, s_fps_frames;
 static int64_t s_fps_t0;
 static float s_fps;
 static int64_t s_time[CAM_NBUF];
@@ -79,9 +80,53 @@ static int bpp_of(camera_pixfmt_t f)
     return f == CAMERA_RGB888 ? 3 : 2;
 }
 
+/*
+ * A frame can arrive cut short: when the DMA starts again after the sensor has begun the next frame (cam_fix.c), it gets
+ * the 4 rows the CSI bridge still holds, and the driver reports a full frame with old picture data below them. So a
+ * buffer goes to the driver with a mark near its end. The mark still there: the DMA never got that far.
+ * Not in the very last bytes: about one frame in 250 is reported before its last DMA burst (4 KB) can be read.
+ */
+#define TAIL_WORDS      32          /* 128 bytes: a line of the L2 cache */
+#define TAIL_ROWS       8           /* so many rows before the end */
+static uint32_t *tail_of(int i)
+{
+    return (uint32_t *)(void *)(s_buf[i] + (size_t)s_stride * (size_t)(s_h - TAIL_ROWS));
+}
+
+static uint32_t tail_mark(int k)
+{
+    return 0xA5C35A3Cu ^ ((uint32_t)k * 0x9E3779B9u);
+}
+
+static void mark_tail(int i)
+{
+    uint32_t *t = tail_of(i);
+    for (int k = 0; k < TAIL_WORDS; k++) {
+        t[k] = tail_mark(k);
+    }
+    /* Out of the cache too: IDF 5.4.1 does not invalidate the buffer before its DMA, and tail_written() would read
+     * the old mark after a whole frame. */
+    esp_cache_msync(t, TAIL_WORDS * sizeof(*t),
+                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}
+
+static bool tail_written(int i)
+{
+    const uint32_t *t = tail_of(i);
+    for (int k = 0; k < TAIL_WORDS; k++) {
+        if (t[k] != tail_mark(k)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Requeue a buffer index with the driver. */
 static void requeue(int index)
 {
+    if (s_run) {                        /* closing: the buffers are about to go, and an open marks them itself */
+        mark_tail(index);
+    }
     struct v4l2_buffer b = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_MMAP, .index = (uint32_t)index};
     if (ioctl(s_fd, VIDIOC_QBUF, &b) != 0) {
         ESP_LOGW(TAG, "QBUF %d: errno %d", index, errno);
@@ -101,6 +146,11 @@ static void capture_task(void *arg)
         if (!s_run) {
             requeue((int)b.index);
             break;
+        }
+        if (!tail_written((int)b.index)) {
+            s_cut_frames++;
+            requeue((int)b.index);
+            continue;
         }
         int64_t now = esp_timer_get_time();
         s_time[b.index] = now;
@@ -244,6 +294,8 @@ static esp_err_t open_impl(camera_pixfmt_t fmt)
         ESP_GOTO_ON_FALSE(m && m != MAP_FAILED, ESP_ERR_NO_MEM, fail_fd, TAG, "mmap");
         s_buf[i] = m;
         s_buf_len[i] = b.length;
+        ESP_GOTO_ON_FALSE((size_t)s_stride * (size_t)s_h <= b.length, ESP_FAIL, fail_fd, TAG, "buffer of %u bytes", (unsigned)b.length);
+        mark_tail(i);
         ESP_GOTO_ON_FALSE(ioctl(s_fd, VIDIOC_QBUF, &b) == 0, ESP_FAIL, fail_fd, TAG, "QBUF");
     }
     if (!s_ready) {
@@ -254,7 +306,7 @@ static esp_err_t open_impl(camera_pixfmt_t fmt)
     ESP_GOTO_ON_FALSE(!s_leaving, ESP_ERR_INVALID_STATE, fail_fd, TAG, "the app is leaving");
     ESP_GOTO_ON_FALSE(ioctl(s_fd, VIDIOC_STREAMON, &type) == 0, ESP_FAIL, fail_fd, TAG, "STREAMON");
     s_streaming = true;
-    s_seq = s_frames = s_skipped = s_fps_frames = 0;
+    s_seq = s_frames = s_skipped = s_cut_frames = s_fps_frames = 0;
     s_fps = 0;
     s_fps_t0 = esp_timer_get_time();
     s_run = true;
@@ -337,6 +389,7 @@ void camera_status(camera_status_t *st)
     st->fmt = s_fmt;
     st->frames = s_frames;
     st->skipped = s_skipped;
+    st->cut = s_cut_frames;
     st->fps = st->open && esp_timer_get_time() - s_fps_t0 < 3000000 ? s_fps : 0;
     strlcpy(st->sensor, s_sensor, sizeof(st->sensor));
 }

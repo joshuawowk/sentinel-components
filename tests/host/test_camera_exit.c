@@ -17,7 +17,7 @@ static int fake_ioctl(int fd, unsigned long rq, ...);
 #define close(fd) fake_close(fd)
 #define mmap(...) ((void *)s_pixels)
 #define munmap(...) ((void)s_unmaps++)
-static uint8_t s_pixels[64];
+static _Alignas(4) uint8_t s_pixels[64 * 10 * 2];    /* one 64 x 10 RGB565 frame */
 static int s_unmaps, s_closes;
 static int fake_open(void) { return 7; }
 static int fake_close(int fd) { (void)fd; return s_closes++, 0; }
@@ -38,6 +38,10 @@ static int fake_ioctl(int fd, unsigned long rq, ...)
     (void)fd;
     if (rq == VIDIOC_QUERYBUF) {
         ((struct v4l2_buffer *)p)->length = sizeof(s_pixels);
+    }
+    if (rq == VIDIOC_G_FMT) {
+        ((struct v4l2_format *)p)->fmt.pix.width = 64;
+        ((struct v4l2_format *)p)->fmt.pix.height = 10;
     }
     s_on += rq == VIDIOC_STREAMON;
     s_off += rq == VIDIOC_STREAMOFF;
@@ -140,8 +144,22 @@ static void other_task_done(void)
     }
 }
 
+/* A buffer goes to the driver marked; a frame counts as whole once anything was written over the mark. */
+static void test_cut_frame(void)
+{
+    fresh(true);
+    CHECK(!tail_written(0));
+    s_pixels[0] ^= 1;                   /* the first rows arrived, the end did not */
+    CHECK(!tail_written(0));
+    s_pixels[2 * 64 * 2] ^= 1;
+    CHECK(tail_written(0));
+    requeue(0);
+    CHECK(!tail_written(0));
+}
+
 int main(void)
 {
+    test_cut_frame();
     /* Streaming: the stream ends at once, the buffers stay for a task that still reads one. */
     fresh(true);
     camera_exit_stop();
