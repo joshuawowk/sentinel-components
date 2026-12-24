@@ -187,13 +187,14 @@ void gfx_register_cmds(void);
  * On a page that had the focus, when the focused control (or the one a dialog was opened from):
  *   - is hidden, or another screen is loaded (a page or tab switch): the focus goes to what the app
  *     last gave gfx_kbd_focus(), if it is there; else to a control that reads keys itself (not a
- *     text field); else to the control Esc presses; else to the top-left control that is not a text
- *     field; a text field only when there is nothing else;
+ *     text field); else to the page's own control for Esc (its Back); else to the top-left control that
+ *     is neither a text field nor gfx_return_button(), so that Enter pressed again never leaves the
+ *     app; else to a text field; Return to Sentinel only when it is alone;
  *   - is disabled but still shown, and is a plain button: it keeps the focus. Enter does nothing
  *     on it, Tab and the arrows move away, and it works again once enabled;
  *   - is deleted (a list rebuilt), or is disabled and not a plain button: the control now at its
  *     place, else the nearest that is neither a text field nor a way out, else a text field.
- * So only a hidden control sends the focus to Esc's. An app that wants a field focused after a
+ * So only a hidden control sends the focus to a page's Back. An app that wants a field focused after a
  * switch calls gfx_kbd_focus() on it.
  * While a dropdown's list is open the group is not rebuilt; it is once the list closes.
  *

@@ -1219,14 +1219,50 @@ static void show_b(void)
     sync_group();
 }
 
-static void test_switch_goes_to_escape(void)
+/* Not on the field and not on Return to Sentinel, though that comes first on the screen: Enter pressed again
+ * does not leave, one Esc does. */
+static void test_switch_passes_return_over(void)
 {
     switch_page(true);
+    lv_obj_align(s_sw_ret, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_group_focus_obj(s_sw_go);
     show_b();
-    CHECK(focused() == s_sw_ret);
-    key(K_ESC);                             /* one Esc leaves */
+    CHECK(focused() == s_sw_nav);
+    key(K_ENTER);
+    CHECK(s_sw_presses == 0);
+    key(K_ESC);
     CHECK(s_sw_presses == 1);
+}
+
+/* A page with a Back of its own beside Return to Sentinel: on Back. */
+static void test_switch_goes_to_back(void)
+{
+    switch_page(true);
+    lv_obj_t *back = button(s_sw_b, 0, 200);
+    int backs = 0;
+    lv_obj_add_event_cb(back, count, LV_EVENT_CLICKED, &backs);
+    gfx_kbd_mark_escape(back);
+    lv_group_focus_obj(s_sw_go);
+    show_b();
+    CHECK(focused() == back);
+    key(K_ESC);
+    CHECK(backs == 1 && s_sw_presses == 0);
+}
+
+/* Only a field and Return to Sentinel are left: the field. Only Return to Sentinel: that, so that keys have a
+ * control to start from. */
+static void test_switch_only_return(void)
+{
+    switch_page(true);
+    lv_obj_add_flag(s_sw_nav, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_sw_ok, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    lv_group_focus_obj(s_sw_go);
+    show_b();
+    CHECK(focused() == s_sw_field);
+    lv_obj_add_flag(s_sw_field, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    CHECK(focused() == s_sw_ret);
 }
 
 static void test_switch_goes_to_app_focus(void)
@@ -1475,7 +1511,9 @@ int main(void)
                              test_busy_field, test_busy_header_button, test_busy_return_only, test_busy_space_held,
                              test_list_rebuilt_field, test_list_rebuilt, test_dialog_opener_disabled, test_dialog_before_page,
                              test_same_address_not_in_group,
-                             test_switch_goes_to_escape,
+                             test_switch_passes_return_over,
+                             test_switch_goes_to_back,
+                             test_switch_only_return,
                              test_switch_goes_to_app_focus,
                              test_switch_without_escape,
                              test_switch_disabled_and_deleted,

@@ -493,7 +493,9 @@ static void focus(lv_obj_t *o)
  * arrow key asks for a starting point.
  * `again`: a page that had the focus before (a page or tab switch hid the control,
  * or it was disabled or deleted). A text field is not picked for being first there:
- * the way out, else the top-left other control, else a field (issue 128). */
+ * the page's Back, else the top-left other control, else a field (issue 128). Return
+ * to Sentinel only when it is alone: Enter pressed again must not leave the app, and
+ * Esc presses it from any of the others. */
 static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked, bool again)
 {
     for (int i = 0; i < n && !again; i++) {
@@ -509,7 +511,7 @@ static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked,
     if (scope != lv_screen_active() || again) {
         lv_obj_t *esc = find_escape(scope);
         for (int i = 0; i < n && esc; i++) {
-            if (c[i] == esc && usable(esc)) {
+            if (c[i] == esc && usable(esc) && !(again && has_marker(esc, return_marker))) {
                 return esc;
             }
         }
@@ -522,13 +524,16 @@ static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked,
     for (int i = 0; i < n; i++) {
         lv_area_t a;
         lv_obj_get_coords(c[i], &a);
-        if (again && is_textarea(c[i])) {
+        if (again && (is_textarea(c[i]) || has_marker(c[i], return_marker))) {
             continue;
         }
         if (!best || a.y1 < bb.y1 || (a.y1 == bb.y1 && a.x1 < bb.x1)) {
             best = c[i];
             bb = a;
         }
+    }
+    for (int i = 0; i < n && again && !best; i++) {
+        best = is_textarea(c[i]) ? c[i] : NULL;
     }
     return best ? best : n > 0 && again ? c[0] : NULL;
 }
@@ -676,7 +681,8 @@ static void sync_group(void)
     /* The keyboard came back after the remote-key hold ran out (or was unplugged): the group was emptied,
      * and the first control in it is not where the user was. Back to where the focus was, else to what the
      * app focused, else to the control Esc presses (issue 130). The same for a page whose focused control
-     * went with a page or tab switch (issue 128), except that a control that reads keys comes before Esc's.
+     * went with a page or tab switch (issue 128), except that a control that reads keys comes before Esc's, and
+     * that Return to Sentinel is passed over (default_focus()).
      * A dialog keeps its own default (its text field). */
     lv_obj_t *esc = NULL;
     for (int i = 0; i < n && s_resuming && !kept; i++) {
