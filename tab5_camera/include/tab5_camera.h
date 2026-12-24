@@ -17,7 +17,7 @@
  * Settings (cfg_set_*, NVS, any flash write) may be written while frames are captured (camera_fix.h; issue #83). The
  * picture after a frame that ends during a write is taken once the write is over. When that is more than about 14 ms
  * later, as after a 4 KB erase, the next picture has already begun: it is lost, and what arrives of it is dropped
- * (camera_status(): cut). camera_get() hands out whole frames only. On the way out
+ * (camera_status(): cut). camera_get() does not hand out such a frame. On the way out
  * (sapp_return_to_launcher(), sapp_restart(), sapp_handoff()) sapp_core stops the camera first.
  *
  * Needs board_init() first. The frames are in PSRAM, DMA capable, cache-line aligned.

@@ -104,7 +104,10 @@ static void mark_tail(int i)
     for (int k = 0; k < TAIL_WORDS; k++) {
         t[k] = tail_mark(k);
     }
-    esp_cache_msync(t, TAIL_WORDS * sizeof(*t), ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+    /* Out of the cache too: IDF 5.4.1 does not invalidate the buffer before its DMA, and tail_written() would read
+     * the old mark after a whole frame. */
+    esp_cache_msync(t, TAIL_WORDS * sizeof(*t),
+                    ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_INVALIDATE | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
 }
 
 static bool tail_written(int i)
