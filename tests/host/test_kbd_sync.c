@@ -1087,7 +1087,7 @@ static void test_resume_app_focus(void)
     CHECK(focused() == b[1]);
 }
 
-/* Neither is there: the control Esc presses, not the first text field. */
+/* Neither is there: another button, not the first text field and not Return to Sentinel. */
 static void test_resume_esc_control(void)
 {
     lv_obj_t *b[3];
@@ -1099,8 +1099,10 @@ static void test_resume_esc_control(void)
     lv_obj_delete(b[1]);
     s_t_present = true;
     sync_group();
-    CHECK(focused() == s_rf_ret);
+    CHECK(focused() == b[0]);
     s_rf_presses = 0;
+    key(K_ENTER);
+    CHECK(s_rf_presses == 0);
     key(K_ESC);                         /* the first Esc leaves: no second press */
     CHECK(s_rf_presses == 1);
 }
@@ -1181,7 +1183,8 @@ static void test_rebuild_keeps_dropdown_open(void)
 }
 
 /* Issue 128 (point 1): a page or tab switch hides the focused control. The focus goes to what the app
- * focused, else to the control Esc presses, never to the first text field because it is first. */
+ * focused, else to the page's Back, else to its top-left control in view: not to a text field because it is
+ * first, and not to Return to Sentinel. */
 static lv_obj_t *s_sw_ret, *s_sw_nav, *s_sw_a, *s_sw_b, *s_sw_go, *s_sw_field, *s_sw_ok;
 static int s_sw_presses;
 
@@ -1321,6 +1324,74 @@ static void test_switch_after_dialog(void)
     lv_obj_delete(s_sw_go);
     sync_group();
     CHECK(focused() == s_sw_nav && focused() != f);
+}
+
+/* A loading page with nothing but Return to Sentinel, then the content: the focus moves on to it. Not when the
+ * app put it on Return to Sentinel itself. */
+static void loading_page(bool app_chose)
+{
+    switch_page(true);
+    lv_obj_add_flag(s_sw_nav, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    lv_group_focus_obj(s_sw_go);
+    lv_obj_add_flag(s_sw_a, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    CHECK(focused() == s_sw_ret);
+    if (app_chose) {
+        gfx_kbd_focus(s_sw_ret);
+    }
+    lv_obj_remove_flag(s_sw_b, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    CHECK(focused() == (app_chose ? s_sw_ret : s_sw_ok));
+}
+static void test_switch_loading_page(void) { loading_page(false); }
+static void test_switch_loading_app_focus(void) { loading_page(true); }
+
+/* Start, the last control, hides itself and shows Stop: LVGL wraps round to Return to Sentinel. On Stop. */
+static void test_hides_itself(void)
+{
+    switch_page(true);
+    lv_obj_t *stop = button(lv_screen_active(), 300, 640);
+    lv_obj_t *start = button(lv_screen_active(), 300, 640);
+    lv_obj_add_flag(stop, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    lv_group_focus_obj(start);
+    lv_obj_remove_flag(stop, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(start, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    CHECK(focused() == stop);
+    /* Moved to Return to Sentinel by hand: it stays, whatever shows or hides. */
+    lv_group_focus_obj(s_sw_ret);
+    lv_obj_remove_flag(start, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    lv_obj_add_flag(stop, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    CHECK(focused() == s_sw_ret);
+}
+
+/* A long list scrolled down, a detail page over it and back: the list does not jump to its top. */
+static void test_switch_keeps_scroll(void)
+{
+    switch_page(true);
+    lv_obj_add_flag(s_sw_nav, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *row[30];
+    for (int i = 0; i < 30; i++) {
+        row[i] = button(s_sw_a, 0, 100 + i * 80);
+    }
+    sync_group();
+    gfx_kbd_focus(s_sw_go);
+    lv_group_focus_obj(row[25]);
+    lv_obj_scroll_to_view(row[25], LV_ANIM_OFF);
+    s_init_focus = NULL;                    /* as in an app that never calls gfx_kbd_focus() */
+    int32_t y = lv_obj_get_scroll_y(s_sw_a);
+    CHECK(y > 500);
+    show_b();
+    lv_obj_add_flag(s_sw_b, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_sw_a, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    CHECK(focused() != s_sw_ret && focused() != s_sw_go && focused() != row[0]);
+    int32_t moved = lv_obj_get_scroll_y(s_sw_a) - y;
+    CHECK(moved > -80 && moved < 80);
 }
 
 /* A page that reads keys itself (a PIN pad) still gets the focus when it is switched to. */
@@ -1514,6 +1585,10 @@ int main(void)
                              test_switch_passes_return_over,
                              test_switch_goes_to_back,
                              test_switch_only_return,
+                             test_switch_loading_page,
+                             test_switch_loading_app_focus,
+                             test_hides_itself,
+                             test_switch_keeps_scroll,
                              test_switch_goes_to_app_focus,
                              test_switch_without_escape,
                              test_switch_disabled_and_deleted,

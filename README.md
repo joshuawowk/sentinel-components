@@ -46,8 +46,9 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   `board_kbd_get()` itself while LVGL runs; it marks each dialog's way out with
   `gfx_kbd_mark_escape()`. Check typing into the app's text fields on a device before a release.
   A page or tab switch that hides the focused control puts the focus on what the app last gave
-  `gfx_kbd_focus()`, else on the page's Back, else on its top-left control: not on a text field because it is
-  first, and not on Return to Sentinel, where another Enter would leave the app. A
+  `gfx_kbd_focus()`, else on a control that reads keys, else on the page's Back, else on its top-left control
+  in view. A text field gets it only when there is no such control, and Return to Sentinel, where another Enter would
+  leave the app, only when it is alone. A
   button that disables itself keeps the focus, and a rebuilt list keeps its place (`gfx.h`). A field with a "Show password" control is marked with `gfx_kbd_mark_secret()`, so the
   console's `kbd` never prints it.
   A terminal that needs every key (Ctrl chords, Tab, Esc, function keys) registers its view with

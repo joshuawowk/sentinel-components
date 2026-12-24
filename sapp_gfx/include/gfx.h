@@ -187,9 +187,13 @@ void gfx_register_cmds(void);
  * On a page that had the focus, when the focused control (or the one a dialog was opened from):
  *   - is hidden, or another screen is loaded (a page or tab switch): the focus goes to what the app
  *     last gave gfx_kbd_focus(), if it is there; else to a control that reads keys itself (not a
- *     text field); else to the page's own control for Esc (its Back); else to the top-left control that
- *     is neither a text field nor gfx_return_button(), so that Enter pressed again never leaves the
- *     app; else to a text field; Return to Sentinel only when it is alone;
+ *     text field); else to the page's own control for Esc (its Back); else to the top-left control in
+ *     view that is neither a text field nor gfx_return_button(), where another Enter would leave the
+ *     app; else to a text field; Return to Sentinel only when it is alone, until something else shows.
+ *     An app's own exit button marked with gfx_kbd_mark_escape() counts as a Back: use
+ *     gfx_return_button() for the way out of the app;
+ *   - hides itself (not a parent): LVGL moves the focus to the next control. From Return to Sentinel it
+ *     moves on to the control now at the hidden one's place;
  *   - is disabled but still shown, and is a plain button: it keeps the focus. Enter does nothing
  *     on it, Tab and the arrows move away, and it works again once enabled;
  *   - is deleted (a list rebuilt), or is disabled and not a plain button: the control now at its
