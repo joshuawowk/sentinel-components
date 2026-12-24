@@ -63,6 +63,10 @@ static void (*s_on_turn)(int);          /* gfx_kbd_offer_rotation(); NULL: never
 static QueueHandle_t s_injected;        /* gfx_kbd_inject(): LVGL keys, delivered as they are */
 static lv_obj_t *s_resume_focus;        /* the focus when the keyboard went away, for when it comes back */
 static lv_obj_t *s_init_focus;          /* the control the app last focused with gfx_kbd_focus(), kept across syncs */
+static lv_obj_t *s_on;                  /* the focused control, as on_focus() last saw it */
+static bool s_pushed;                   /* it hid itself, and LVGL moved the focus on to Return to Sentinel */
+static int s_pushed_at;                 /* ... where in s_cands it was */
+static lv_obj_t *s_alone;               /* Return to Sentinel, focused only because the page had nothing else */
 static bool s_resuming;                 /* the keyboard went away and the group is empty: the next sync is a return */
 static volatile int64_t s_remote_until;  /* gfx_kbd_remote_key(): a keyboard elsewhere counts as attached until then */
 
@@ -119,6 +123,12 @@ static void focus_watch(lv_event_t *e)
     if (lv_event_get_target(e) == s_init_focus) {
         s_init_focus = NULL;
     }
+    if (lv_event_get_target(e) == s_on) {
+        s_on = NULL;
+    }
+    if (lv_event_get_target(e) == s_alone) {
+        s_alone = NULL;
+    }
 }
 
 static bool has_marker(lv_obj_t *o, lv_event_cb_t cb)
@@ -141,7 +151,16 @@ static void add_marker(lv_obj_t *o, lv_event_cb_t cb)
 
 static void on_focus(lv_group_t *g)
 {
-    add_marker(lv_group_get_focused(g), focus_watch);
+    lv_obj_t *o = lv_group_get_focused(g);
+    add_marker(o, focus_watch);
+    if (o == s_on) {
+        return;
+    }
+    /* lv_obj_add_flag(HIDDEN) on the focused control moves the focus to the next one, from the last one round to
+     * the first. Nobody chose that: sync_group() moves it off Return to Sentinel. */
+    s_pushed = o && s_on && lv_obj_has_flag(s_on, LV_OBJ_FLAG_HIDDEN) && has_marker(o, return_marker);
+    s_pushed_at = s_pushed ? index_of(s_on) : -1;
+    s_on = o;
 }
 
 void gfx_kbd_mark_escape(lv_obj_t *obj) { add_marker(obj, escape_marker); }
@@ -449,15 +468,9 @@ static lv_obj_t *find_escape(lv_obj_t *scope)
     return m ? m : find_marked(scope, return_marker);
 }
 
-static void focus(lv_obj_t *o)
+/* Outlines a button of a focused matrix that has none selected. */
+static void select_button(lv_obj_t *o)
 {
-    if (!o) {
-        return;
-    }
-    if (lv_obj_get_group(o) != s_group) {
-        lv_group_add_obj(s_group, o);
-    }
-    lv_group_focus_obj(o);
 #if LV_USE_BUTTONMATRIX
     /* LVGL outlines a button of a matrix focused from the keypad, but a focus moved here
      * has no input device and LVGL takes it for the touch screen: nothing would be
@@ -482,7 +495,21 @@ static void focus(lv_obj_t *o)
             lv_buttonmatrix_set_selected_button(o, pick);
         }
     }
+#else
+    (void)o;
 #endif
+}
+
+static void focus(lv_obj_t *o)
+{
+    if (!o) {
+        return;
+    }
+    if (lv_obj_get_group(o) != s_group) {
+        lv_group_add_obj(s_group, o);
+    }
+    lv_group_focus_obj(o);
+    select_button(o);
     lv_obj_scroll_to_view_recursive(o, LV_ANIM_ON);
 }
 
@@ -493,7 +520,9 @@ static void focus(lv_obj_t *o)
  * arrow key asks for a starting point.
  * `again`: a page that had the focus before (a page or tab switch hid the control,
  * or it was disabled or deleted). A text field is not picked for being first there:
- * the way out, else the top-left other control, else a field (issue 128). */
+ * the page's Back, else the top-left other control in view (a list keeps its scroll
+ * position), else a field (issue 128). Return to Sentinel only when it is alone: Enter
+ * pressed again must not leave the app, and Esc presses it from any other button. */
 static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked, bool again)
 {
     for (int i = 0; i < n && !again; i++) {
@@ -509,7 +538,7 @@ static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked,
     if (scope != lv_screen_active() || again) {
         lv_obj_t *esc = find_escape(scope);
         for (int i = 0; i < n && esc; i++) {
-            if (c[i] == esc && usable(esc)) {
+            if (c[i] == esc && usable(esc) && !(again && has_marker(esc, return_marker))) {
                 return esc;
             }
         }
@@ -519,16 +548,22 @@ static lv_obj_t *default_focus(lv_obj_t *scope, lv_obj_t **c, int n, bool asked,
     }
     lv_obj_t *best = NULL;
     lv_area_t bb = {0};
+    bool best_seen = false;
     for (int i = 0; i < n; i++) {
         lv_area_t a;
         lv_obj_get_coords(c[i], &a);
-        if (again && is_textarea(c[i])) {
+        if (again && (is_textarea(c[i]) || has_marker(c[i], return_marker))) {
             continue;
         }
-        if (!best || a.y1 < bb.y1 || (a.y1 == bb.y1 && a.x1 < bb.x1)) {
+        bool seen = !again || lv_obj_is_visible(c[i]);      /* not scrolled out of view */
+        if (!best || seen > best_seen || (seen == best_seen && (a.y1 < bb.y1 || (a.y1 == bb.y1 && a.x1 < bb.x1)))) {
             best = c[i];
             bb = a;
+            best_seen = seen;
         }
+    }
+    for (int i = 0; i < n && again && !best; i++) {
+        best = is_textarea(c[i]) ? c[i] : NULL;
     }
     return best ? best : n > 0 && again ? c[0] : NULL;
 }
@@ -550,7 +585,7 @@ static lv_obj_t *held_button(lv_obj_t *scope)
 
 /* The page's focused control was deleted (a list rebuilt) or disabled: the control now at its place, else the
  * nearest one that is neither a text field nor a way out, so that Enter pressed again never leaves. Else a
- * field. */
+ * field, else the page's Back. */
 static lv_obj_t *neighbour(lv_obj_t *scope, lv_obj_t **c, int n, int at)
 {
     lv_obj_t *esc = find_escape(scope);
@@ -566,6 +601,11 @@ static lv_obj_t *neighbour(lv_obj_t *scope, lv_obj_t **c, int n, int at)
     for (int i = 0; i < n; i++) {
         if (is_textarea(c[i])) {
             return c[i];
+        }
+    }
+    for (int i = 0; i < n && esc; i++) {
+        if (c[i] == esc && !has_marker(esc, return_marker)) {
+            return esc;
         }
     }
     return NULL;
@@ -585,7 +625,7 @@ static void sync_group(void)
     for (int i = 0; same && i < n; i++) {
         same = lv_obj_get_group(now[i]) == s_group;
     }
-    if (same) {
+    if (same && !s_pushed) {        /* pushed: the control hid itself and is back (a refresh) */
         s_app_focus = NULL;
         return;
     }
@@ -606,6 +646,10 @@ static void sync_group(void)
     bool new_scope = scope != s_scope;
     lv_obj_t *keep = lv_group_get_focused(s_group);
     bool page = scope == lv_screen_active();
+    /* On Return to Sentinel, and neither the user nor the app put it there: it does not stay. */
+    bool pushed = page && !new_scope && s_pushed && keep && keep != s_app_focus;
+    bool drop = pushed || (page && !new_scope && keep && keep == s_alone && keep != s_app_focus && n > 1);
+    int pushed_at = s_pushed_at;
     bool from_dialog = page && s_scope && !s_scope_page;
     if (new_scope && s_scope == lv_screen_active() && !s_page_focus) {
         /* A dialog opens over the page. gfx_kbd_focus() may have recorded the page's focus
@@ -630,6 +674,10 @@ static void sync_group(void)
         } else if (!new_scope) {
             gone = s_focus_lost || (keep && inside(keep, scope) && shown(keep));
             at = s_focus_lost ? s_lost_index : index_of(keep);
+            if (drop && !s_focus_lost) {
+                gone = pushed;              /* the control now at the place of the one that hid itself */
+                at = pushed_at;
+            }
         }
     }
     lv_obj_t *back_to = NULL;
@@ -655,7 +703,7 @@ static void sync_group(void)
     /* The focus stays where it is within the same scope, and also into a new one when the app
      * put it there itself (gfx_kbd_focus() on the control that opened a dialog, as it closes). */
     bool kept = false;
-    for (int i = 0; i < n && keep && (!new_scope || keep == s_app_focus) && !s_focus_lost; i++) {
+    for (int i = 0; i < n && keep && (!new_scope || keep == s_app_focus) && !s_focus_lost && !drop; i++) {
         kept |= now[i] == keep;
     }
     /* What the app focused itself since the last sync wins over the way back, even when the
@@ -675,8 +723,9 @@ static void sync_group(void)
     }
     /* The keyboard came back after the remote-key hold ran out (or was unplugged): the group was emptied,
      * and the first control in it is not where the user was. Back to where the focus was, else to what the
-     * app focused, else to the control Esc presses (issue 130). The same for a page whose focused control
-     * went with a page or tab switch (issue 128), except that a control that reads keys comes before Esc's.
+     * app focused, else to the page's Back (issue 130). The same for a page whose focused control
+     * went with a page or tab switch (issue 128), except that a control that reads keys comes before Esc's, and
+     * that Return to Sentinel is passed over (default_focus()).
      * A dialog keeps its own default (its text field). */
     lv_obj_t *esc = NULL;
     for (int i = 0; i < n && s_resuming && !kept; i++) {
@@ -694,7 +743,7 @@ static void sync_group(void)
     if (s_resuming && !kept && scope == lv_screen_active()) {
         lv_obj_t *m = find_escape(scope);
         for (int i = 0; i < n && m && !esc; i++) {
-            esc = now[i] == m && usable(m) ? m : NULL;
+            esc = now[i] == m && usable(m) && !has_marker(m, return_marker) ? m : NULL;
         }
     }
     s_resuming = false;
@@ -703,7 +752,14 @@ static void sync_group(void)
     lv_obj_t *f = kept ? keep : esc ? esc : gone ? neighbour(scope, now, n, at) : default_focus(scope, now, n, false, again);
     if (f) {
         lv_group_focus_obj(f);
+        if (again && !kept && !takes_keys(f)) {     /* a PIN pad with its own keys would take Enter as a button */
+            select_button(f);
+        }
     }
+    lv_obj_t *on = lv_group_get_focused(s_group);
+    bool alone = kept ? on == s_alone && on != s_app_focus && n == 1 : again || n == 1;
+    s_alone = page && on && alone && has_marker(on, return_marker) ? on : NULL;
+    s_pushed = false;
     /* One ring, on the focused control. A control can carry LV_STATE_FOCUSED from outside the group:
      * LVGL focuses a tapped object by itself when it is in no group (the keyboard was absent, so the
      * group was empty, and the control was not styled yet, so it was still click-focusable). The
