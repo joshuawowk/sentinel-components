@@ -18,10 +18,15 @@
  *   last                             where the frame interrupt was when the chip reset
  *   ccm <x>                          give the ISP a color matrix with x in the blue corner, through esp_video
  *   blue <x>                         the blue balance gain, through esp_video
+ *   pattern 0|1                      the sensor's own test picture: a ramp from left to right, all rows alike
+ *   roll ref | <n> [rows]            is the picture where it was: keep the row and column means, or compare n frames
+ *                                    with them. The test picture shows sideways moves only; up and down needs
+ *                                    a lit scene (rows: shift by so many first, to see that it is noticed)
  *   snap                             a 160 x 90 grey picture, as data lines
  *   inexit                           a write after camera_exit_stop()
  */
 #include <fcntl.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +47,7 @@
 #include "esp_video_device.h"
 #include "esp_video_isp_ioctl.h"
 #include "board.h"
+#include "driver/i2c_master.h"
 #include "camera_fix.h"
 #include "sapp.h"
 #include "sapp_console.h"
@@ -468,6 +474,111 @@ static void cmd_ccm(int argc, char **argv)
     console_ok("ccm %s set=%d", argv[1], r);
 }
 
+static void cmd_pattern(int argc, char **argv)
+{
+    i2c_master_dev_handle_t dev;
+    i2c_device_config_t dc = {.device_address = 0x36, .scl_speed_hz = 400000};
+    uint8_t reg[2] = {0x45, 0x01}, v = 0, w[3];
+    esp_err_t e = i2c_master_bus_add_device(board_i2c(), &dc, &dev);
+    if (e == ESP_OK) {
+        e = i2c_master_transmit_receive(dev, reg, 2, &v, 1, 100);
+        w[0] = reg[0];
+        w[1] = reg[1];
+        w[2] = argc > 1 && atoi(argv[1]) ? (uint8_t)(v | 8) : (uint8_t)(v & ~8);
+        e |= i2c_master_transmit(dev, w, 3, 100);
+        i2c_master_bus_rm_device(dev);
+    }
+    console_ok("pattern reg %02x to %02x: %d", v, w[2], e);
+}
+
+#define ROWS 720
+#define COLS 1280
+static float s_rows[2][ROWS], s_cols[2][COLS];
+
+static bool profile(int which, int shift)
+{
+    camera_frame_t f;
+    if (!camera_get(&f, 1000)) {
+        return false;
+    }
+    memset(s_cols[which], 0, sizeof(s_cols[0]));
+    for (int y = 0; y < ROWS; y++) {
+        const uint16_t *p = (const uint16_t *)(f.data + (size_t)((y + shift) % ROWS) * (size_t)f.stride);
+        uint32_t sum = 0;
+        for (int x = 0; x < COLS; x++) {
+            uint32_t g = (p[x] >> 5) & 63;
+            sum += g;
+            s_cols[which][x] += (float)g / ROWS;
+        }
+        s_rows[which][y] = (float)sum / COLS;
+    }
+    camera_put(&f);
+    return true;
+}
+
+/* The shift at which the two fit best, without their means (exposure and gain may move). */
+static int best_shift(const float *a, const float *b, int n, float *at0, float *best)
+{
+    float ma = 0, mb = 0, lo = 1e9f;
+    int at = 0;
+    for (int i = 0; i < n; i++) {
+        ma += a[i] / n;
+        mb += b[i] / n;
+    }
+    for (int d = 0; d < n; d++) {
+        float s = 0;
+        for (int i = 0; i < n; i += 2) {
+            s += fabsf((a[i] - ma) - (b[(i + d) % n] - mb));
+        }
+        s = s * 2 / n;
+        if (d == 0) {
+            *at0 = s;
+        }
+        if (s < lo) {
+            lo = s;
+            at = d;
+        }
+    }
+    *best = lo;
+    return at > n / 2 ? at - n : at;
+}
+
+static void cmd_roll(int argc, char **argv)
+{
+    if (argc < 2) {
+        console_err("usage: roll ref | <n> [rows]");
+        return;
+    }
+    if (!strcmp(argv[1], "ref")) {
+        bool ok = profile(0, 0);
+        float lo = 1e9f, hi = 0, clo = 1e9f, chi = 0;
+        for (int i = 0; i < ROWS; i++) {
+            lo = fminf(lo, s_rows[0][i]);
+            hi = fmaxf(hi, s_rows[0][i]);
+        }
+        for (int i = 0; i < COLS; i++) {
+            clo = fminf(clo, s_cols[0][i]);
+            chi = fmaxf(chi, s_cols[0][i]);
+        }
+        console_ok("roll ref=%d rows %.2f..%.2f cols %.2f..%.2f", ok, lo, hi, clo, chi);
+        return;
+    }
+    int n = atoi(argv[1]), shift = argc > 2 ? atoi(argv[2]) : 0, got = 0, moved = 0, last_r = 0, last_c = 0;
+    float worst = 0, a0, b;
+    for (int i = 0; i < n; i++) {
+        if (!profile(1, shift)) {
+            continue;
+        }
+        got++;
+        last_r = best_shift(s_rows[0], s_rows[1], ROWS, &a0, &b);
+        worst = fmaxf(worst, a0);
+        last_c = best_shift(s_cols[0], s_cols[1], COLS, &a0, &b);
+        worst = fmaxf(worst, a0);
+        moved += abs(last_r) > 1 || abs(last_c) > 1;
+    }
+    console_ok("roll frames=%d moved=%d last_rows=%d last_cols=%d worst_diff=%.2f", got, moved, last_r, last_c, worst);
+}
+
 static void cmd_blue(int argc, char **argv)
 {
     int fd = open(ESP_VIDEO_ISP1_DEVICE_NAME, O_RDWR);
@@ -528,6 +639,8 @@ void app_main(void)
     console_register("last", "last: where the frame interrupt was at the reset", cmd_last);
     console_register("ccm", "ccm <x>: color matrix with x in the blue corner", cmd_ccm);
     console_register("blue", "blue <x>: blue balance gain", cmd_blue);
+    console_register("pattern", "pattern 0|1: the sensor's test picture", cmd_pattern);
+    console_register("roll", "roll ref | <n> [rows]: is the picture where it was", cmd_roll);
     console_register("snap", "snap: a small grey picture", cmd_snap);
     console_register("inexit", "inexit: settings writes after camera_exit_stop()", cmd_inexit);
     s_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NULL);
