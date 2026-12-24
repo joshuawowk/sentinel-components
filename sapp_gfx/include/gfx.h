@@ -198,8 +198,9 @@ void gfx_register_cmds(void);
  *     on it, Tab and the arrows move away, and it works again once enabled;
  *   - is deleted (a list rebuilt), or is disabled and not a plain button: the control now at its
  *     place, else the nearest that is neither a text field nor a way out, else a text field, else Back.
- * One gap: a control that hides itself and opens a dialog in the same handler leaves Return to
- * Sentinel as the page's focus. Call gfx_kbd_focus() on the page's control first.
+ * Gaps, where Return to Sentinel is left with the page's focus: a control that hides itself and opens a
+ * dialog in the same handler; a loading page with nothing else on it when a dialog opens, or the keyboard
+ * goes, before its content shows. Call gfx_kbd_focus() on a control of the page first.
  * So only a hidden control sends the focus to a page's Back. An app that wants a field focused after a
  * switch calls gfx_kbd_focus() on it.
  * While a dropdown's list is open the group is not rebuilt; it is once the list closes.
