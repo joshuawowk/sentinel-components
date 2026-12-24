@@ -1369,6 +1369,62 @@ static void test_hides_itself(void)
     CHECK(focused() == s_sw_ret);
 }
 
+/* A refresh hides the focused last control and shows it again before the next tick: it keeps the focus. */
+static void test_hides_and_returns(void)
+{
+    switch_page(true);
+    lv_obj_t *last = button(lv_screen_active(), 300, 640);
+    sync_group();
+    lv_group_focus_obj(last);
+    lv_obj_add_flag(last, LV_OBJ_FLAG_HIDDEN);
+    CHECK(focused() == s_sw_ret);           /* LVGL's own move */
+    lv_obj_remove_flag(last, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    CHECK(focused() == last);
+}
+
+/* Only the page's Back and Return to Sentinel are left when the focused control hides itself: on Back. */
+static void test_hides_leaves_back(void)
+{
+    switch_page(true);
+    lv_obj_add_flag(s_sw_nav, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *back = button(lv_screen_active(), 300, 640);
+    gfx_kbd_mark_escape(back);
+    lv_obj_t *last = button(lv_screen_active(), 500, 640);
+    lv_obj_add_flag(s_sw_a, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    lv_group_focus_obj(last);
+    lv_obj_add_flag(last, LV_OBJ_FLAG_HIDDEN);
+    sync_group();
+    CHECK(focused() == back);
+}
+
+/* A button matrix after a page switch: a button is selected, so Enter presses it. One that handles its own keys
+ * (a PIN pad) gets no selection, on a switch and on a first build: Enter would press "1" besides. */
+static void test_switch_to_matrix(void)
+{
+    static const char *map[] = {"1", "2", "3", ""};
+    for (int own_keys = 0; own_keys < 2; own_keys++) {
+        switch_page(true);
+        lv_obj_add_flag(s_sw_nav, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *m = lv_buttonmatrix_create(s_sw_b);
+        lv_buttonmatrix_set_map(m, map);
+        lv_obj_set_pos(m, 0, 0);
+        int keys = 0;
+        if (own_keys) {
+            lv_obj_add_event_cb(m, count, LV_EVENT_KEY, &keys);
+        }
+        lv_obj_add_flag(s_sw_ok, LV_OBJ_FLAG_HIDDEN);
+        sync_group();
+        lv_group_focus_obj(s_sw_go);
+        show_b();
+        CHECK(focused() == m);
+        CHECK((lv_buttonmatrix_get_selected_button(m) == LV_BUTTONMATRIX_BUTTON_NONE) == (own_keys == 1));
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
 /* A long list scrolled down, a detail page over it and back: the list does not jump to its top. */
 static void test_switch_keeps_scroll(void)
 {
@@ -1588,6 +1644,9 @@ int main(void)
                              test_switch_loading_page,
                              test_switch_loading_app_focus,
                              test_hides_itself,
+                             test_hides_and_returns,
+                             test_hides_leaves_back,
+                             test_switch_to_matrix,
                              test_switch_keeps_scroll,
                              test_switch_goes_to_app_focus,
                              test_switch_without_escape,

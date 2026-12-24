@@ -585,7 +585,7 @@ static lv_obj_t *held_button(lv_obj_t *scope)
 
 /* The page's focused control was deleted (a list rebuilt) or disabled: the control now at its place, else the
  * nearest one that is neither a text field nor a way out, so that Enter pressed again never leaves. Else a
- * field. */
+ * field, else the page's Back. */
 static lv_obj_t *neighbour(lv_obj_t *scope, lv_obj_t **c, int n, int at)
 {
     lv_obj_t *esc = find_escape(scope);
@@ -601,6 +601,11 @@ static lv_obj_t *neighbour(lv_obj_t *scope, lv_obj_t **c, int n, int at)
     for (int i = 0; i < n; i++) {
         if (is_textarea(c[i])) {
             return c[i];
+        }
+    }
+    for (int i = 0; i < n && esc; i++) {
+        if (c[i] == esc && !has_marker(esc, return_marker)) {
+            return esc;
         }
     }
     return NULL;
@@ -620,9 +625,8 @@ static void sync_group(void)
     for (int i = 0; same && i < n; i++) {
         same = lv_obj_get_group(now[i]) == s_group;
     }
-    if (same) {
+    if (same && !s_pushed) {        /* pushed: the control hid itself and is back (a refresh) */
         s_app_focus = NULL;
-        s_pushed = false;
         return;
     }
 #if LV_USE_DROPDOWN
@@ -748,12 +752,13 @@ static void sync_group(void)
     lv_obj_t *f = kept ? keep : esc ? esc : gone ? neighbour(scope, now, n, at) : default_focus(scope, now, n, false, again);
     if (f) {
         lv_group_focus_obj(f);
-        if (!kept) {
+        if (again && !kept && !takes_keys(f)) {     /* a PIN pad with its own keys would take Enter as a button */
             select_button(f);
         }
     }
     lv_obj_t *on = lv_group_get_focused(s_group);
-    s_alone = page && !kept && on && (again || n == 1) && has_marker(on, return_marker) ? on : NULL;
+    bool alone = kept ? on == s_alone && on != s_app_focus && n == 1 : again || n == 1;
+    s_alone = page && on && alone && has_marker(on, return_marker) ? on : NULL;
     s_pushed = false;
     /* One ring, on the focused control. A control can carry LV_STATE_FOCUSED from outside the group:
      * LVGL focuses a tapped object by itself when it is in no group (the keyboard was absent, so the
