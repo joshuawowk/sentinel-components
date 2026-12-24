@@ -414,10 +414,10 @@ static void cmd_stat(int argc, char **argv)
     camera_status(&c);
     camera_fix_stats(&f);
     console_ok("stat up_ms=%u beat0=%u beat1=%u run=%d ops=%u errs=%u busy_ms=%u max_us=%u cam=%d frames=%u fps=%.1f "
-               "direct=%u late=%u clamped=%u isr_off=%u/%u/%u",
+               "cut=%u direct=%u late=%u clamped=%u isr_off=%u/%u/%u",
                (unsigned)(esp_timer_get_time() / 1000), (unsigned)s_beat[0], (unsigned)s_beat[1], s_running,
                (unsigned)s_ops, (unsigned)s_errs, (unsigned)(s_busy_us / 1000), (unsigned)s_max_us, c.open,
-               (unsigned)c.frames, c.fps, (unsigned)f.direct, (unsigned)f.late, (unsigned)f.clamped,
+               (unsigned)c.frames, c.fps, (unsigned)c.cut, (unsigned)f.direct, (unsigned)f.late, (unsigned)f.clamped,
                (unsigned)s_rec.entered[AT_LIST], (unsigned)s_rec.entered[AT_MSYNC], (unsigned)s_rec.entered[AT_DONE]);
 }
 

@@ -1,0 +1,11 @@
+# cmake -DNM=... -DELF=... -P: tab5_camera/cam_fix.c repairs the camera stack through the linker's --wrap. A wrapper that
+# nothing calls any more (a new ESP-IDF or esp_video) is dropped from the image without a word, and the repair with it.
+execute_process(COMMAND ${NM} ${ELF} OUTPUT_VARIABLE syms RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "${NM} ${ELF}: ${rc}")
+endif()
+foreach(f esp_cam_new_csi_ctlr dw_gdma_channel_register_event_callbacks dw_gdma_del_channel esp_isp_ccm_configure)
+    if(NOT syms MATCHES " __wrap_${f}\n")
+        message(FATAL_ERROR "tab5_camera/cam_fix.c: nothing calls ${f}() through --wrap, so a repair is out of use")
+    endif()
+endforeach()

@@ -9,7 +9,8 @@
  * cache is read from there, so mostly it went well. Otherwise the load never ended, not even after the cache was back:
  * the core was gone, with the interrupt allocator's lock, and the watchdog's panic handler, in flash, could not run on
  * it. So during a flash operation the callback is put off: a task calls it, and tasks run again as soon as the
- * operation is over. Until then the DMA stands still, as it does with an interrupt that is not cache safe.
+ * operation is over. Until then the DMA stands still, as it does with an interrupt that is not cache safe. When it
+ * starts again after the next frame has begun, that frame arrives cut short: capture_task (tab5_camera.c) drops it.
  *
  * The test is whether the scheduler of this core is suspended, not whether the cache is on: a flash operation
  * suspends both schedulers before it touches the cache, so there is no moment in between.
@@ -18,12 +19,18 @@
 #include "freertos/task.h"
 #include "esp_attr.h"
 #include "esp_cam_ctlr_csi.h"
+#include "esp_log.h"
 #include "esp_private/dw_gdma.h"
 #include "driver/isp_ccm.h"
+#include "hal/isp_ll.h"
+#include "cam_ccm.h"
 #include "camera_fix.h"
 
 #define LATE_PRIO       (configMAX_PRIORITIES - 2)
-#define CCM_LIMIT       3.999f      /* the ISP's elements have 2 integer bits: below 4 */
+/* The largest matrix element this chip revision's ISP can hold. */
+#define CCM_LIMIT       ((float)(1 << ISP_LL_CCM_MATRIX_INT_BITS) - 1.0f / (1 << ISP_LL_CCM_MATRIX_FRAC_BITS))
+
+static const char *TAG = "cam_fix";
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static TaskHandle_t s_creating;                 /* the task inside esp_cam_new_csi_ctlr() */
@@ -66,6 +73,12 @@ static void late_task(void *arg)
     }
 }
 
+/* The name the linker is asked for (CMakeLists.txt). Not one of the wrappers: those must vanish from an app when nothing
+ * calls them any more, which is what test_apps/build_all looks for. */
+void cam_fix_linked(void)
+{
+}
+
 esp_err_t __real_esp_cam_new_csi_ctlr(const esp_cam_ctlr_csi_config_t *config, esp_cam_ctlr_handle_t *ret_handle);
 esp_err_t __wrap_esp_cam_new_csi_ctlr(const esp_cam_ctlr_csi_config_t *config, esp_cam_ctlr_handle_t *ret_handle)
 {
@@ -73,9 +86,13 @@ esp_err_t __wrap_esp_cam_new_csi_ctlr(const esp_cam_ctlr_csi_config_t *config, e
         xTaskCreatePinnedToCore(late_task, "cam_late", 2560, NULL, LATE_PRIO, &s_late_task, xPortGetCoreID()) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
+    s_chan = NULL;
     s_creating = xTaskGetCurrentTaskHandle();
     esp_err_t err = __real_esp_cam_new_csi_ctlr(config, ret_handle);
     s_creating = NULL;
+    if (err == ESP_OK && !s_chan) {
+        ESP_LOGE(TAG, "the CSI driver's DMA callback was not found: a flash write may reset the chip while the camera streams");
+    }
     return err;
 }
 
@@ -114,8 +131,13 @@ esp_err_t __wrap_dw_gdma_del_channel(dw_gdma_channel_handle_t chan)
 
 /*
  * esp_video 2.6.0 stores a color matrix and the white balance gains before the driver has accepted their product.
- * SC202CS's tuning table has 4.54 at 2292 K, and the blue gain comes on top: the driver takes up to 4 and refuses the
- * matrix as a whole. The next STREAMON applies the stored values, fails, and so does every one after it.
+ * SC202CS's tuning table has 4.54 at 2292 K, and the blue gain comes on top: 5 to 9 in warm light. The driver takes up
+ * to 4 (16 from chip revision 3) and refuses the matrix as a whole. The next STREAMON applies the stored values, fails,
+ * and so does every one after it.
+ *
+ * So the matrix is scaled down as a whole: the colors and the white balance stay right and the picture gets darker, by
+ * about half a stop at 5.8. Keeping the last matrix that fitted would keep the brightness, but with the white balance
+ * of an earlier light, and there may be none yet.
  */
 esp_err_t __real_esp_isp_ccm_configure(isp_proc_handle_t proc, const esp_isp_ccm_config_t *cfg);
 esp_err_t __wrap_esp_isp_ccm_configure(isp_proc_handle_t proc, const esp_isp_ccm_config_t *cfg)
@@ -124,17 +146,7 @@ esp_err_t __wrap_esp_isp_ccm_configure(isp_proc_handle_t proc, const esp_isp_ccm
         return __real_esp_isp_ccm_configure(proc, cfg);
     }
     esp_isp_ccm_config_t c = *cfg;
-    bool limited = false;
-    for (int i = 0; i < ISP_CCM_DIMENSION; i++) {
-        for (int j = 0; j < ISP_CCM_DIMENSION; j++) {
-            float v = c.matrix[i][j];
-            if (v > CCM_LIMIT || v < -CCM_LIMIT) {
-                c.matrix[i][j] = v > 0 ? CCM_LIMIT : -CCM_LIMIT;
-                limited = true;
-            }
-        }
-    }
-    s_stats.clamped += limited;
+    s_stats.clamped += cam_ccm_fit(c.matrix, CCM_LIMIT) < 1;
     return __real_esp_isp_ccm_configure(proc, &c);
 }
 

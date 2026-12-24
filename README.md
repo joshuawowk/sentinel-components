@@ -68,8 +68,9 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
 - **Settings writes while the camera streams are safe with `tab5_camera`** (issue 83). ESP-IDF turns the flash cache off
   for every flash write and read, and the camera's frame interrupt used to stall on it for good: the watchdog reset the
   chip with no panic and no core dump (reset reason 7). A frame that ends during a flash operation is now handled right
-  after it ([Camera](#camera)). A write still costs the frames it overlaps, so batch the writes when every frame counts.
-  This does not hold for a camera an app drives without `tab5_camera`.
+  after it ([Camera](#camera)). An operation that keeps the next picture waiting for more than about 14 ms (a 4 KB erase
+  takes 28 to 30) costs that picture, so batch the writes when every frame counts. This does not hold for a camera an app
+  drives without `tab5_camera`.
 - **On the way out the camera stops before the first settings write.** `sapp_return_to_launcher()`, `sapp_restart()` and
   `sapp_handoff()` stop it before the exit functions run, so those may write. An app that writes before it calls them
   (a run it ends, an armed state it clears) calls `camera_exit_stop()` first itself, once it is certain to leave: after
@@ -739,9 +740,16 @@ reading and motion detection.
     the cache off, but esp_video 2.6.0's part of it reads a table in flash and buffer lists in PSRAM. When those were
     not in the L1 cache, the core never came back. Such a frame now waits for the end of the flash operation: a task
     handles it.
-  - A color matrix element beyond the ISP's limit of 4 is limited to it. ESP-IDF refuses such a matrix, esp_video keeps
-    it, and the camera then did not start again until the app restarted. The sensor's tuning table reaches 4.5 in warm
-    light.
+  - The DMA stands still meanwhile. When it starts again more than about 14 ms after the end of a frame, the sensor has
+    begun the next one. That one arrives with its first 4 rows only and is dropped (`cut` in `camera_status()`); the one
+    after it is whole. The capture task tells them by a mark near the end of each buffer that the DMA did not overwrite.
+  - A color matrix with an element beyond the ISP's limit (4; 16 from chip revision 3) is scaled down as a whole: white
+    stays white, the picture gets darker. ESP-IDF refuses such a matrix, esp_video keeps it, and the camera then did not
+    start again until the app restarted. The sensor's tuning table reaches 4.5 in warm light, and the blue gain of the
+    white balance comes on top.
+  - The wrappers depend on what ESP-IDF and esp_video call. When the CSI driver's DMA callback is not found,
+    `cam_fix` logs an error at `camera_open()`; the build of `test_apps/build_all` fails when nothing calls one of the
+    four functions any more.
   - `camera_fix.h` has counters and switches for device tests; `test_apps/camera_flash_stress` uses them.
 - An app adds the `CONFIG_CAMERA_SC202CS*` and `CONFIG_ESP_VIDEO_*` lines of
   `test_apps/build_all/sdkconfig.defaults`.

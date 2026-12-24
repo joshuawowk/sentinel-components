@@ -14,8 +14,10 @@
  *   CONFIG_CAMERA_SC202CS_MIPI_RAW8_1280X720_30FPS=y, CONFIG_ESP_VIDEO_ENABLE_MIPI_CSI_VIDEO_DEVICE=y,
  *   CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y.
  *
- * Settings (cfg_set_*, NVS, any flash write) may be written while frames are captured: a frame that ends during the
- * write is handled right after it (camera_fix.h; issue #83), and a long write costs a frame. On the way out
+ * Settings (cfg_set_*, NVS, any flash write) may be written while frames are captured (camera_fix.h; issue #83). The
+ * picture after a frame that ends during a write is taken once the write is over. When that is more than about 14 ms
+ * later, as after a 4 KB erase, the next picture has already begun: it is lost, and what arrives of it is dropped
+ * (camera_status(): cut). camera_get() hands out whole frames only. On the way out
  * (sapp_return_to_launcher(), sapp_restart(), sapp_handoff()) sapp_core stops the camera first.
  *
  * Needs board_init() first. The frames are in PSRAM, DMA capable, cache-line aligned.
@@ -71,6 +73,7 @@ typedef struct {
     camera_pixfmt_t fmt;
     uint32_t frames;        /* taken from the driver since camera_open() */
     uint32_t skipped;       /* taken but replaced by a newer one before anybody asked */
+    uint32_t cut;           /* dropped: the start of the frame came while flash was being written (above) */
     float fps;              /* over the last second or so */
     char sensor[16];        /* "SC202CS", or "" before a successful open */
 } camera_status_t;

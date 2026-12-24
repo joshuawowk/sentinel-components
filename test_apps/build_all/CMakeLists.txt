@@ -7,3 +7,9 @@ set(EXTRA_COMPONENT_DIRS ${CMAKE_CURRENT_LIST_DIR}/../..)
 list(APPEND EXTRA_COMPONENT_DIRS ${CMAKE_CURRENT_LIST_DIR}/../../idf_fixes/esp_driver_sdmmc)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(sentinel-components-build-all)
+
+# The camera repairs (tab5_camera/cam_fix.c) are in use: see the script.
+idf_build_get_property(elf EXECUTABLE)
+add_custom_command(TARGET ${elf} POST_BUILD VERBATIM
+                   COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DELF=$<TARGET_FILE:${elf}>
+                           -P ${CMAKE_CURRENT_LIST_DIR}/check_camera_wraps.cmake)
