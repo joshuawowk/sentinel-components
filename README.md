@@ -65,11 +65,11 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
 - **A full-screen view keeps its way out one tap or one Esc away** (Josh, 2026-12-13): the picture has no header,
   and `gfx_fullscreen_bar()` shows the standard header with Return to Sentinel for about 3 s on a tap or the first
   Esc; a second Esc leaves. See [Full-screen views](#full-screen-views).
-- **No settings writes from a capture path.** `cfg_set_*()` and `cfg_erase()` erase and write flash, and ESP-IDF turns
-  the flash cache off for that time. Overlapping camera capture or hardware JPEG encoding, such writes have reset a Tab5
-  with no panic and no core dump (reset reason 7, issue 83; the cause is not proven). Keep the values in RAM while
-  frames are captured or encoded, and write them in one go when capture is idle: on stop, or on leaving the screen.
-  The same goes for any other flash write.
+- **Settings writes while the camera streams are safe with `tab5_camera`** (issue 83). ESP-IDF turns the flash cache off
+  for every flash write and read, and the camera's frame interrupt used to stall on it for good: the watchdog reset the
+  chip with no panic and no core dump (reset reason 7). A frame that ends during a flash operation is now handled right
+  after it ([Camera](#camera)). A write still costs the frames it overlaps, so batch the writes when every frame counts.
+  This does not hold for a camera an app drives without `tab5_camera`.
 - **On the way out the camera stops before the first settings write.** `sapp_return_to_launcher()`, `sapp_restart()` and
   `sapp_handoff()` stop it before the exit functions run, so those may write. An app that writes before it calls them
   (a run it ends, an armed state it clears) calls `camera_exit_stop()` first itself, once it is certain to leave: after
@@ -733,7 +733,16 @@ answers on the system I2C bus (0x36) and starts esp_video; the sensor module has
 `camera_status()`). `camera_to_grey()` makes a grey picture, optionally scaled down, for code
 reading and motion detection.
 
-- No settings writes while frames are captured or encoded ([Rules for apps](#rules-for-apps)).
+- **Two repairs of the camera stack** (`cam_fix.c`, put in with the linker's `--wrap`, so ESP-IDF and esp_video stay
+  unmodified). Apps need nothing for them.
+  - With the display's interrupt cache safe (below), the camera's frame interrupt also runs while a flash operation has
+    the cache off, but esp_video 2.6.0's part of it reads a table in flash and buffer lists in PSRAM. When those were
+    not in the L1 cache, the core never came back. Such a frame now waits for the end of the flash operation: a task
+    handles it.
+  - A color matrix element beyond the ISP's limit of 4 is limited to it. ESP-IDF refuses such a matrix, esp_video keeps
+    it, and the camera then did not start again until the app restarted. The sensor's tuning table reaches 4.5 in warm
+    light.
+  - `camera_fix.h` has counters and switches for device tests; `test_apps/camera_flash_stress` uses them.
 - An app adds the `CONFIG_CAMERA_SC202CS*` and `CONFIG_ESP_VIDEO_*` lines of
   `test_apps/build_all/sdkconfig.defaults`.
 - The CSI PHY shares LDO channel 3 (2.5 V) with the display; the camera takes it too, so it also

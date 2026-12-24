@@ -14,11 +14,9 @@
  *   CONFIG_CAMERA_SC202CS_MIPI_RAW8_1280X720_30FPS=y, CONFIG_ESP_VIDEO_ENABLE_MIPI_CSI_VIDEO_DEVICE=y,
  *   CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y.
  *
- * Do not write settings (cfg_set_*, NVS, any flash write) while frames are being captured or
- * JPEG-encoded: the flash cache is off during the write, and an overlap with camera or JPEG DMA
- * through PSRAM has caused a silent whole-chip watchdog reset (reset reason 7; issue #83). Batch
- * the writes for when capture is idle. On the way out (sapp_return_to_launcher(), sapp_restart(),
- * sapp_handoff()) sapp_core stops the camera first, so an exit function may write settings.
+ * Settings (cfg_set_*, NVS, any flash write) may be written while frames are captured: a frame that ends during the
+ * write is handled right after it (camera_fix.h; issue #83), and a long write costs a frame. On the way out
+ * (sapp_return_to_launcher(), sapp_restart(), sapp_handoff()) sapp_core stops the camera first.
  *
  * Needs board_init() first. The frames are in PSRAM, DMA capable, cache-line aligned.
  */
