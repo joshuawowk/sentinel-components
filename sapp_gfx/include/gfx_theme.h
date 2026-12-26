@@ -127,7 +127,9 @@ typedef enum {
     GFX_BTN_PRIMARY,    /* amber with ACCENT_FG text; pressed ACCENT_PR */
     GFX_BTN_DANGER,     /* red with ACCENT_FG text */
     GFX_BTN_GHOST,      /* no background, TEXT; pressed CARD_HI */
-    GFX_BTN_CHIP,       /* a choice in a row: radius 10, minimum height 48, label F_SM; CHECKED amber */
+    GFX_BTN_CHIP,       /* a choice in a row: radius 10, minimum height 48, label F_SM; CHECKED amber; DISABLED
+                         * a LINE outline without a fill (EDGE when CHECKED), MUTED text, as a disabled button
+                         * matrix or item of one */
 } gfx_btn_kind_t;
 
 /* A button with a centred label; `cb` (may be NULL) is called on LV_EVENT_CLICKED. In a row made by

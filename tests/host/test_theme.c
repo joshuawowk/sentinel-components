@@ -49,7 +49,7 @@
 
 #define W 1280
 #define H 720
-#define NPAGES 9
+#define NPAGES 10
 
 /* ------------------------------------------------------------------ the display */
 
@@ -470,14 +470,14 @@ static void page_buttons(void)
         {GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_ACCENT},
         {GFX_C_BAD, 0xE24A50, GFX_C_BAD, 0xE24A50, GFX_C_CARD_HI, GFX_C_BAD},
         {0, GFX_C_CARD_HI, GFX_C_ACCENT, GFX_C_ACCENT_PR, 0, 0},      /* 0: transparent, checked below */
-        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_CARD_HI},
+        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, 0, GFX_C_CARD_HI},      /* disabled: an outline */
     };
     for (int k = 0; k < 6; k++) {
         for (int s = 0; s < NSTATES; s++) {
             lv_obj_t *b = s_btn[k][s];
             check_flat(b, s);
             CHECK(lv_obj_get_style_shadow_opa(b, LV_PART_MAIN) == 0 || lv_obj_get_style_shadow_width(b, 0) == 0);
-            CHECK(lv_obj_get_style_border_width(b, LV_PART_MAIN) == 0);
+            CHECK(lv_obj_get_style_border_width(b, LV_PART_MAIN) == (k == 5 && s == 4 ? 1 : 0));
             if (want_bg[k][s]) {
                 uint32_t got = bg_now(b);
                 if (got != want_bg[k][s]) {
@@ -527,7 +527,7 @@ static void page_buttons(void)
         {GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_ACCENT},
         {GFX_C_BAD, 0xE24A50, GFX_C_BAD, 0xE24A50, GFX_C_CARD_HI, GFX_C_BAD},
         {0, 0, 0, 0, 0, 0},
-        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_CARD_HI, GFX_C_CARD_HI},
+        {GFX_C_CARD_HI, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_PR, GFX_C_BG, GFX_C_CARD_HI},
     };
     for (int k = 0; k < 6; k++) {
         for (int s = 0; s < NSTATES; s++) {
@@ -1233,6 +1233,100 @@ static void page_followup(void)
     CHECK(lv_obj_get_style_pad_row(kb, LV_PART_MAIN) == 8);
     lv_obj_delete(kb);
     pump();
+    save_page();
+}
+
+/* ---- issue 128 (point 4): a disabled chip or matrix item is an outline, on the screen and on a card */
+
+/* The middle of the left end of an area, clear of its text and its border. */
+static uint32_t fill_at(int x1, int y1, int y2)
+{
+    return px_at(x1 + 10, (y1 + y2) / 2);
+}
+
+static uint32_t item_fill(lv_obj_t *m, int i)
+{
+    lv_area_t a, *b = &((lv_buttonmatrix_t *)m)->button_areas[i];
+    lv_obj_get_coords(m, &a);
+    return fill_at(a.x1 + b->x1, a.y1 + b->y1, a.y1 + b->y2);
+}
+
+static uint32_t item_edge(lv_obj_t *m, int i)
+{
+    lv_area_t a, *b = &((lv_buttonmatrix_t *)m)->button_areas[i];
+    lv_obj_get_coords(m, &a);
+    return px_at(a.x1 + (b->x1 + b->x2) / 2, a.y1 + b->y1);
+}
+
+static void page_disabled(void)
+{
+    lv_obj_t *root = page("Disabled chips and button matrices");
+    static const char *map[] = {"Auto", "2.4 GHz", "5 GHz", ""};
+    static const char *cap[] = {"chips: on, off, disabled, on + disabled", "matrix: item 2 disabled", "matrix disabled",
+                                "matrix disabled, then enabled"};
+    for (int s = 0; s < 2; s++) {
+        uint32_t under = s ? GFX_C_CARD : GFX_C_BG;
+        lv_obj_t *box = row(root);
+        if (s) {
+            gfx_style_card(box);
+            lv_obj_set_size(box, lv_pct(100), LV_SIZE_CONTENT);
+            lv_obj_set_flex_flow(box, LV_FLEX_FLOW_ROW_WRAP);
+        }
+        lv_obj_t *c = cell(box, cap[0]);
+        lv_obj_t *chips = clear(lv_obj_create(c));
+        lv_obj_set_size(chips, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_flex_flow(chips, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(chips, 8, 0);
+        lv_obj_t *chip[4];
+        for (int i = 0; i < 4; i++) {
+            chip[i] = gfx_button(chips, "Channel", GFX_BTN_CHIP, NULL, NULL);
+        }
+        set_state(chip[0], LV_STATE_CHECKED);
+        lv_obj_update_layout(root);
+        int32_t was = lv_obj_get_width(chip[2]), high = lv_obj_get_height(chip[2]);
+        set_state(chip[2], LV_STATE_DISABLED);
+        set_state(chip[3], LV_STATE_CHECKED | LV_STATE_DISABLED);
+        lv_obj_t *m[3];
+        for (int i = 0; i < 3; i++) {
+            m[i] = lv_buttonmatrix_create(cell(box, cap[i + 1]));
+            lv_buttonmatrix_set_map(m[i], map);
+            lv_obj_set_size(m[i], 330, GFX_CHIP_H);
+            lv_buttonmatrix_set_button_ctrl(m[i], 0, LV_BUTTONMATRIX_CTRL_CHECKED);
+        }
+        lv_buttonmatrix_set_button_ctrl(m[0], 1, LV_BUTTONMATRIX_CTRL_DISABLED);
+        lv_obj_add_state(m[1], LV_STATE_DISABLED);
+        lv_obj_add_state(m[2], LV_STATE_DISABLED);
+        lv_obj_remove_state(m[2], LV_STATE_DISABLED);
+        pump();
+
+        lv_area_t a[4];
+        for (int i = 0; i < 4; i++) {
+            lv_obj_get_coords(chip[i], &a[i]);
+        }
+        CHECK(fill_at(a[0].x1, a[0].y1, a[0].y2) == GFX_C_ACCENT);
+        CHECK(fill_at(a[1].x1, a[1].y1, a[1].y2) == GFX_C_CARD_HI);
+        for (int i = 2; i < 4; i++) {
+            CHECK(fill_at(a[i].x1, a[i].y1, a[i].y2) == under);
+            CHECK(px_at((a[i].x1 + a[i].x2) / 2, a[i].y1) == (i == 3 ? GFX_C_EDGE : GFX_C_LINE));
+            CHECK(text_now(lv_obj_get_child(chip[i], 0)) == GFX_C_MUTED);
+        }
+        CHECK(lv_obj_get_width(chip[2]) == was && lv_obj_get_height(chip[2]) == high);     /* nothing moves */
+        CHECK(item_fill(m[0], 0) == GFX_C_ACCENT && item_fill(m[0], 1) == under && item_fill(m[0], 2) == GFX_C_CARD_HI);
+        CHECK(item_edge(m[0], 1) == GFX_C_LINE);
+        for (int i = 0; i < 3; i++) {
+            CHECK(item_fill(m[1], i) == under && item_edge(m[1], i) == (i ? GFX_C_LINE : GFX_C_EDGE));
+            CHECK(item_fill(m[2], i) == (i ? GFX_C_CARD_HI : GFX_C_ACCENT));
+        }
+        /* An app that took the theme's styles off keeps its own look. */
+        lv_obj_t *own = lv_buttonmatrix_create(root);
+        lv_obj_remove_style_all(own);
+        uint32_t styles = own->style_cnt;
+        lv_obj_add_state(own, LV_STATE_DISABLED);
+        lv_obj_set_style_pad_all(own, 0, 0);
+        CHECK(own->style_cnt == styles + 1);
+        lv_obj_delete(own);
+    }
+    CHECK(contrast(GFX_C_MUTED, GFX_C_BG) >= 4.5 && contrast(GFX_C_MUTED, GFX_C_CARD) >= 4.5);
     save_page();
 }
 
@@ -2067,6 +2161,7 @@ int main(void)
     page_dialog();
     page_misc();
     page_followup();
+    page_disabled();
     check_chip_row();
     check_button_padding();
     check_status_line();

@@ -537,6 +537,10 @@ the header's actions row is now child 2, so take it from `gfx_topbar()`'s `actio
   matrix, because LVGL sizes items as the matrix's height divided by its rows. That is exact for one
   row; for r rows the app still sets a height of at least `r * 48 + (r - 1) * 8`. The on-screen keyboard
   keeps its own sizing.
+- **A disabled chip** (`GFX_BTN_CHIP`), button matrix item, or button matrix as a whole
+  (`lv_obj_add_state(m, LV_STATE_DISABLED)`) is a `LINE` outline without a fill and `MUTED` text, on the screen and
+  on a card; the chosen one has an `EDGE` outline. No dimming in the app. Other disabled buttons stay `CARD_HI` with
+  `MUTED` text.
 
 Screen frame, rows of choices and status lines (from the review of the first three apps; apply to every
 app; one visible change to existing layouts: `GFX_TOP_H` is 72, not 68, and the header's buttons start
