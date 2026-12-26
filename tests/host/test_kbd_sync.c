@@ -1784,6 +1784,56 @@ static void test_return_esc_esc(void)
     CHECK(returns == 1);
 }
 
+/* Room Sentry's fields: a tap gives them gfx_kbd_focus(), and their CANCEL handler puts the group's focus on Return to
+ * Sentinel before kbd.c does. A tap on a tab and a switch by code move it off; a tap that checks a choice on the same
+ * page does not take it back into the field, where the next Esc would not leave. The same when the keys, not Esc,
+ * moved it from the field to Return to Sentinel. */
+static void sentry_field(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        gfx_kbd_focus(lv_event_get_target_obj(e));
+    } else if (lv_event_get_code(e) == LV_EVENT_CANCEL) {
+        lv_group_focus_obj(s_t.ret);
+    }
+}
+static void test_return_sentry_field(void)
+{
+    enum { TAB, CODE, CHOICE, CHOICE_BY_KEYS, CASES };
+    for (int how = 0; how < CASES; how++) {
+        tabs_page();
+        lv_obj_add_event_cb(s_t.f, sentry_field, LV_EVENT_ALL, NULL);
+        lv_obj_add_flag(s_t.a_btn, LV_OBJ_FLAG_CHECKABLE);
+        attach();
+        tap(s_t.f);
+        tick(NULL);
+        CHECK(focused() == s_t.f);
+        if (how == CHOICE_BY_KEYS) {
+            lv_group_focus_obj(s_t.ret);
+            key(0x4B);
+        } else {
+            key(K_ESC);
+        }
+        tick(NULL);
+        CHECK(focused() == s_t.ret);
+        if (how == TAB) {
+            tap(s_t.tab[1]);
+        } else if (how == CODE) {
+            tabs_show(1);
+        } else {
+            tap(s_t.a_btn);
+            CHECK(lv_obj_has_state(s_t.a_btn, LV_STATE_CHECKED));
+        }
+        tick(NULL);
+        CHECK(focused() != s_t.ret && focused() != s_t.f);
+        key(K_ENTER);
+        CHECK(s_t.returns == 0);
+        key(K_ESC);
+        CHECK(s_t.returns == 1);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
 /* The app puts the focus on Return to Sentinel: it stays over a tab switch, whether the call came before the tap or in
  * the tab's own handler. */
 static void to_return(lv_event_t *e)
@@ -2111,7 +2161,7 @@ int main(void)
                              test_switch_to_keys_page,
                              test_rebuild_keeps_dropdown_open,
                              test_return_tab_tap, test_return_tab_tap_enter_at_once, test_return_by_hand_tab_tap,
-                             test_return_tab_same_controls, test_return_esc_esc, test_return_app_chose, test_return_tapped,
+                             test_return_tab_same_controls, test_return_sentry_field, test_return_esc_esc, test_return_app_chose, test_return_tapped,
                              test_return_dropdown, test_return_dialog, test_return_dialog_from_code,
                              test_return_code_switch, test_return_list_fills, test_return_tab_to_field, test_return_alone,
                              test_return_swipe, test_return_keyboard_away, test_return_touch_only,

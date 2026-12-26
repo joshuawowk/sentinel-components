@@ -684,6 +684,14 @@ static void ret_watch(void)
     s_ret_left |= s_esc_lost || (s_esc_field && !shown(s_esc_field)) || (s_ret_armed && page_print() != s_ret_print);
 }
 
+/* A text field (or a PIN pad) that was on the page before it changed. The focus does not go from Return to Sentinel into
+ * it: that is no page switch's doing, and there the next Esc would not leave. esc_field: the one Esc was pressed in is
+ * still there, so nothing was switched. */
+static bool old_field(lv_obj_t *o, bool esc_field)
+{
+    return takes_keys(o) && (esc_field || index_of(o) >= 0);
+}
+
 /* A dialog opens over the page. */
 static void ret_arm(void)
 {
@@ -710,7 +718,6 @@ static void sync_group(void)
     bool page = scope == lv_screen_active();
     ret_watch();
     lv_obj_t *ret = page && s_ret_left ? page_focus() : NULL;   /* Return to Sentinel, which loses the focus */
-    /* The field Esc was pressed in still shows: the focus does not go back into a field, where Esc would not leave. */
     bool esc_field = ret && s_esc_field && shown(s_esc_field);
     if (page && (ret || !s_ring_hidden)) {
         s_ret_armed = s_ret_left = false;       /* done, or a key came since: the user sees where the focus is */
@@ -830,7 +837,7 @@ static void sync_group(void)
         }
     }
     for (int i = 0; i < n && (s_resuming || (again && !gone)) && !kept; i++) {
-        if (s_init_focus && now[i] == s_init_focus && !(esc_field && takes_keys(s_init_focus))) {
+        if (s_init_focus && now[i] == s_init_focus && !(ret && old_field(s_init_focus, esc_field))) {
             keep = s_init_focus;
             kept = true;
         }
@@ -845,7 +852,7 @@ static void sync_group(void)
     s_resume_focus = NULL;
     s_focus_lost = false;
     lv_obj_t *f = kept ? keep : esc ? esc : gone ? neighbour(scope, now, n, at) : default_focus(scope, now, n, false, again);
-    if (esc_field && !kept && f && takes_keys(f)) {
+    if (ret && !kept && f && old_field(f, esc_field)) {
         f = ret;
         kept = true;
     }
@@ -1136,10 +1143,10 @@ static void field_escape(lv_obj_t *field)
         esc = escape_control();         /* the handler may have rebuilt the page */
         if (esc && lv_group_get_focused(s_group) == field) {
             focus(esc);
-            if (has_marker(esc, return_marker)) {
-                s_esc_field = field;    /* until the focus moves on (ret_watch) */
-                add_marker(field, focus_watch);
-            }
+        }
+        if (esc && lv_group_get_focused(s_group) == esc && has_marker(esc, return_marker)) {
+            s_esc_field = field;        /* until the focus moves on (ret_watch()); its handler may have put it there */
+            add_marker(field, focus_watch);
         }
         return;
     }
