@@ -67,7 +67,22 @@ enum {
 int esp_reset_reason(void);
 
 /* The registers sapp.c writes */
-extern struct fake_hp_sys { struct { int reg_usb_otg11_sys_clk_en, reg_usb_otg20_sys_clk_en; } soc_clk_ctrl1; } HP_SYS_CLKRST;
+extern struct fake_hp_sys {
+    struct { int reg_psram_sys_clk_en; } soc_clk_ctrl0;
+    struct { int reg_usb_otg11_sys_clk_en, reg_usb_otg20_sys_clk_en; } soc_clk_ctrl1;
+    struct { int reg_timergrp0_apb_clk_en; } soc_clk_ctrl2;
+    struct { int reg_psram_pll_clk_en, reg_psram_core_clk_en; } peri_clk_ctrl00;
+    struct { int reg_timergrp0_wdt_clk_en; } peri_clk_ctrl20;
+} HP_SYS_CLKRST;
+extern uint32_t fake_lp_store[16];
+#define LP_SYSTEM_REG_LP_STORE6_REG 6
+#define LP_SYSTEM_REG_LP_STORE15_REG 15
+#define REG_READ(r) (fake_lp_store[r])
+#define REG_WRITE(r, v) (fake_lp_store[r] = (v))
+#define DRAM_ATTR
+#define IRAM_ATTR
+void rv_utils_intr_global_disable(void);
+void esp_rom_software_reset_system(void);
 extern struct fake_lp_aon {
     struct { int usb_otg11_48m_clk_en; } hp_usb_clkrst_ctrl0;
     struct { int rst_en_usb_otg11, rst_en_usb_otg20, rst_en_usb_otg20_phy, usb_otg20_phyref_clk_en; } hp_usb_clkrst_ctrl1;
