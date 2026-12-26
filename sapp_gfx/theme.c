@@ -37,7 +37,8 @@ typedef struct {
 static struct {
     bool ready;                 /* the styles below are initialised (once) */
     lv_style_t scr, scrollbar, obj;
-    btn_set_t normal, primary, danger, ghost, keykey, dd;
+    lv_style_t chip_dis_on;     /* a disabled chip that is chosen */
+    btn_set_t normal, chip, primary, danger, ghost, keykey, dd;
     lv_style_t shape_btn, shape_chip, shape_theme;
     lv_style_t card, dialog;
     lv_style_t field, field_focus, field_dis, field_cursor, field_ph;
@@ -110,6 +111,15 @@ static void init_buttons(void)
 {
     /* NORMAL: CARD_HI; a CHECKED one (a chip that is on, a tab) is amber. */
     set_init(&S.normal, GFX_C_CARD_HI, GFX_C_TEXT, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_FG, GFX_C_ACCENT_PR);
+    /* A chip and a button matrix's item: the same, but a disabled one is an outline without a fill. Among the
+     * choices of a row the fill is what says "can be tapped"; a greyed label alone did not (issue 128). */
+    set_init(&S.chip, GFX_C_CARD_HI, GFX_C_TEXT, GFX_C_LINE, GFX_C_ACCENT, GFX_C_ACCENT_FG, GFX_C_ACCENT_PR);
+    lv_style_set_bg_opa(&S.chip.disabled, LV_OPA_TRANSP);
+    lv_style_set_border_color(&S.chip.disabled, COL(GFX_C_LINE));
+    lv_style_set_border_width(&S.chip.disabled, 1);
+    lv_style_set_pad_hor(&S.chip.disabled, GFX_CHIP_PAD_X - 1);     /* with the border: the width does not change */
+    lv_style_init(&S.chip_dis_on);                                  /* the chosen one still shows which it is */
+    lv_style_set_border_color(&S.chip_dis_on, COL(GFX_C_EDGE));
     set_init(&S.primary, GFX_C_ACCENT, GFX_C_ACCENT_FG, GFX_C_ACCENT_PR, GFX_C_ACCENT, GFX_C_ACCENT_FG,
              GFX_C_ACCENT_PR);
     set_init(&S.danger, GFX_C_BAD, GFX_C_ACCENT_FG, GFX_C_BAD_PR, GFX_C_BAD, GFX_C_ACCENT_FG, GFX_C_BAD_PR);
@@ -460,6 +470,39 @@ static void add_field(lv_obj_t *ta)
 }
 #endif
 
+#if LV_USE_BUTTONMATRIX
+static bool matrix_has(const lv_obj_t *m, const lv_style_t *style)
+{
+    for (uint32_t i = 0; i < m->style_cnt; i++) {
+        if (m->styles[i].style == style && m->styles[i].selector == LV_PART_ITEMS) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* LVGL draws the items of a matrix in their own states and leaves out the matrix's own: one disabled as a whole
+ * (lv_obj_add_state) looked like any other. While it is disabled its items have the disabled look in every state.
+ * On LV_EVENT_STYLE_CHANGED, which a change of that state sends; not once an app has taken the theme's styles off. */
+static void matrix_state_cb(lv_event_t *e)
+{
+    lv_obj_t *m = lv_event_get_target_obj(e);
+    bool off = lv_obj_has_state(m, LV_STATE_DISABLED) && matrix_has(m, &S.chip.base);
+    if (off == matrix_has(m, &S.chip.disabled)) {
+        return;                 /* also from the calls below, which send the event again */
+    }
+    if (off) {
+        lv_obj_add_style(m, &S.chip.disabled, LV_PART_ITEMS);
+        lv_obj_add_style(m, &S.chip.disabled, LV_PART_ITEMS | LV_STATE_CHECKED);
+        lv_obj_add_style(m, &S.chip_dis_on, LV_PART_ITEMS | LV_STATE_CHECKED);
+    } else {
+        lv_obj_remove_style(m, &S.chip.disabled, LV_PART_ITEMS);
+        lv_obj_remove_style(m, &S.chip.disabled, LV_PART_ITEMS | LV_STATE_CHECKED);
+        lv_obj_remove_style(m, &S.chip_dis_on, LV_PART_ITEMS | LV_STATE_CHECKED);
+    }
+}
+#endif
+
 /* The default theme's apply callback sorts widgets by exact class; this follows it branch by branch. */
 static void theme_apply_cb(lv_theme_t *th, lv_obj_t *obj)
 {
@@ -525,8 +568,10 @@ static void theme_apply_cb(lv_theme_t *th, lv_obj_t *obj)
         }
 #endif
         lv_obj_add_style(obj, &S.bm, 0);
-        set_add(obj, &S.normal, LV_PART_ITEMS);
+        set_add(obj, &S.chip, LV_PART_ITEMS);
+        lv_obj_add_style(obj, &S.chip_dis_on, LV_PART_ITEMS | LV_STATE_CHECKED | LV_STATE_DISABLED);
         lv_obj_add_style(obj, &S.shape_theme, LV_PART_ITEMS);
+        lv_obj_add_event_cb(obj, matrix_state_cb, LV_EVENT_STYLE_CHANGED, NULL);
     }
 #endif
 #if LV_USE_BAR
@@ -763,7 +808,7 @@ void gfx_style_button(lv_obj_t *btn, gfx_btn_kind_t kind)
     case GFX_BTN_PRIMARY: set = &S.primary; break;
     case GFX_BTN_DANGER:  set = &S.danger; break;
     case GFX_BTN_GHOST:   set = &S.ghost; break;
-    case GFX_BTN_CHIP:
+    case GFX_BTN_CHIP:    set = &S.chip; break;
     case GFX_BTN_NORMAL:
     default:              break;
     }
@@ -771,6 +816,9 @@ void gfx_style_button(lv_obj_t *btn, gfx_btn_kind_t kind)
     lv_obj_remove_style_all(btn);
     lv_obj_add_style(btn, kind == GFX_BTN_CHIP ? &S.shape_chip : &S.shape_btn, 0);
     set_add(btn, set, 0);
+    if (kind == GFX_BTN_CHIP) {
+        lv_obj_add_style(btn, &S.chip_dis_on, LV_STATE_CHECKED | LV_STATE_DISABLED);
+    }
     focus_restore(btn, &ring);
     lv_obj_t *l = lv_obj_get_child(btn, 0);
     if (l && lv_obj_check_type(l, &lv_label_class)) {

@@ -1609,6 +1609,762 @@ static void test_dialog_before_page(void)
     CHECK(focused() == ta);
 }
 
+/* ---- issue 148: the focus sits on Return to Sentinel (Esc in a field, or put there with the keys) and a tap
+ * switches the page. The ring is hidden after a touch, so Enter must not leave the app. */
+
+typedef struct {
+    lv_obj_t *ret, *tab[3], *pg[3], *f, *a_btn, *b_btn, *dd;
+    int returns, tabs, a_clicks, b_clicks;
+} tabs_t;
+static tabs_t s_t;
+
+static void tabs_show(int n)
+{
+    for (int i = 0; i < 3; i++) {
+        lv_obj_set_flag(s_t.pg[i], LV_OBJ_FLAG_HIDDEN, i != n);
+        lv_obj_set_state(s_t.tab[i], LV_STATE_CHECKED, i == n);
+    }
+}
+
+static void on_tab(lv_event_t *e)
+{
+    s_t.tabs++;
+    tabs_show((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void on_tab_dd(lv_event_t *e) { tabs_show((int)lv_dropdown_get_selected(lv_event_get_target_obj(e))); }
+
+/* Room Sentry's shape: a header, a row of tab chips and a panel per tab. Tab 0 has a field and a button, tab 1 a
+ * button, tab 2 only text. */
+static void tabs_page(void)
+{
+    static const char *names[] = {"Monitor", "Events", "About"};
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *actions = NULL;
+    memset(&s_t, 0, sizeof(s_t));
+    gfx_topbar(scr, "Sentry", &actions);
+    s_t.ret = gfx_return_button(actions, count, &s_t.returns);
+    for (int i = 0; i < 3; i++) {
+        s_t.tab[i] = gfx_button(scr, names[i], GFX_BTN_CHIP, on_tab, (void *)(intptr_t)i);
+        lv_obj_set_pos(s_t.tab[i], 20 + i * 220, 100);
+        lv_obj_set_width(s_t.tab[i], 200);
+        s_t.pg[i] = panel(scr);
+        lv_obj_set_y(s_t.pg[i], 170);
+    }
+    s_t.f = field(s_t.pg[0], 0, 0);
+    s_t.a_btn = button(s_t.pg[0], 0, 100);
+    lv_obj_add_event_cb(s_t.a_btn, count, LV_EVENT_CLICKED, &s_t.a_clicks);
+    s_t.b_btn = button(s_t.pg[1], 0, 100);
+    lv_obj_add_event_cb(s_t.b_btn, count, LV_EVENT_CLICKED, &s_t.b_clicks);
+    gfx_label(s_t.pg[2], "Version 1", GFX_F_MD, GFX_C_TEXT);
+    tabs_show(0);
+}
+
+/* The keyboard attached, the field focused, one Esc: on Return to Sentinel, by design. */
+static void tabs_esc(void)
+{
+    tabs_page();
+    attach();
+    lv_group_focus_obj(s_t.f);
+    key(K_ESC);
+    tick(NULL);
+    CHECK(focused() == s_t.ret && s_t.returns == 0);
+}
+
+static void tap_at(int x, int y)
+{
+    s_ptr.x = x;
+    s_ptr.y = y;
+    s_ptr.down = true;
+    lv_indev_read(s_ptr_indev);
+    s_ptr.down = false;
+    lv_indev_read(s_ptr_indev);
+}
+
+/* The issue as filed. Enter does not leave, one Esc does. To a page with a button, and to one with only text. */
+static void test_return_tab_tap(void)
+{
+    for (int to = 1; to <= 2; to++) {
+        tabs_esc();
+        tap(s_t.tab[to]);
+        CHECK(s_t.tabs == 1);
+        tick(NULL);
+        CHECK(focused() != NULL && focused() != s_t.ret && !is_textarea(focused()));
+        key(K_ENTER);
+        tick(NULL);
+        CHECK(s_t.returns == 0);
+        key(K_ESC);
+        CHECK(s_t.returns == 1);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* Enter comes before the next 100 ms tick. */
+static void test_return_tab_tap_enter_at_once(void)
+{
+    tabs_esc();
+    tap(s_t.tab[1]);
+    key(K_ENTER);
+    CHECK(s_t.returns == 0);
+}
+
+/* Put on Return to Sentinel with the keys, not with Esc: the same after a tap that switches the page. */
+static void test_return_by_hand_tab_tap(void)
+{
+    tabs_page();
+    attach();
+    tap(s_t.tab[2]);                        /* only text there, and on none of the pages a focused control */
+    tick(NULL);
+    lv_group_focus_obj(s_t.ret);
+    key(0x4B);                              /* a key: the ring shows it there */
+    tick(NULL);
+    CHECK(focused() == s_t.ret);
+    tap(s_t.tab[1]);
+    tick(NULL);
+    CHECK(focused() != s_t.ret);
+    key(K_ENTER);
+    CHECK(s_t.returns == 0);
+}
+
+/* The tabs change what one page shows, no control comes or goes (Network Toolkit's tools): the chosen chip tells. */
+static void test_return_tab_same_controls(void)
+{
+    tabs_esc();
+    lv_obj_t *tab = s_t.tab[1];
+    lv_obj_remove_event_cb(tab, on_tab);
+    lv_obj_set_state(s_t.tab[0], LV_STATE_CHECKED, true);
+    tap(tab);
+    tick(NULL);
+    CHECK(focused() == s_t.ret);            /* nothing changed yet */
+    lv_obj_set_state(s_t.tab[0], LV_STATE_CHECKED, false);
+    lv_obj_set_state(tab, LV_STATE_CHECKED, true);
+    tick(NULL);
+    CHECK(focused() != s_t.ret && !is_textarea(focused()));
+    key(K_ESC);
+    CHECK(s_t.returns == 1);
+}
+
+/* Esc, Esc leaves: with tabs, on a page with only the field, and with a tap on empty space between the two. That tap
+ * switches nothing, and the focus stays where it was. */
+static void test_return_esc_esc(void)
+{
+    tabs_esc();
+    key(K_ESC);
+    CHECK(s_t.returns == 1);
+    lv_obj_clean(lv_screen_active());
+    sync_group();
+
+    tabs_esc();
+    tap_at(900, 700);
+    tick(NULL);
+    CHECK(focused() == s_t.ret);
+    key(K_ESC);
+    CHECK(s_t.returns == 1);
+    lv_obj_clean(lv_screen_active());
+    sync_group();
+
+    lv_obj_t *actions = NULL;
+    int returns = 0;
+    gfx_topbar(lv_screen_active(), "Notes", &actions);
+    lv_obj_t *ret = gfx_return_button(actions, count, &returns);
+    lv_obj_t *f = field(lv_screen_active(), 20, 120);
+    attach();
+    lv_group_focus_obj(f);
+    key(K_ESC);
+    tick(NULL);
+    CHECK(focused() == ret);
+    /* Something shows after a touch, but the field is still there: no page switch, and not back into the field,
+     * where the next Esc would not leave. */
+    tap_at(900, 700);
+    gfx_label(panel(lv_screen_active()), "Saved", GFX_F_MD, GFX_C_TEXT);
+    tick(NULL);
+    CHECK(focused() == ret);
+    key(K_ESC);
+    CHECK(returns == 1);
+}
+
+/* Room Sentry's fields: a tap gives them gfx_kbd_focus(), and their CANCEL handler puts the group's focus on Return to
+ * Sentinel before kbd.c does. A tap on a tab and a switch by code move it off; a tap that checks a choice on the same
+ * page does not take it back into the field, where the next Esc would not leave. The same when the keys, not Esc,
+ * moved it from the field to Return to Sentinel. */
+static void sentry_field(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        gfx_kbd_focus(lv_event_get_target_obj(e));
+    } else if (lv_event_get_code(e) == LV_EVENT_CANCEL) {
+        lv_group_focus_obj(s_t.ret);
+    }
+}
+static void test_return_sentry_field(void)
+{
+    enum { TAB, CODE, CHOICE, CHOICE_BY_KEYS, CASES };
+    for (int how = 0; how < CASES; how++) {
+        tabs_page();
+        lv_obj_add_event_cb(s_t.f, sentry_field, LV_EVENT_ALL, NULL);
+        lv_obj_add_flag(s_t.a_btn, LV_OBJ_FLAG_CHECKABLE);
+        attach();
+        tap(s_t.f);
+        tick(NULL);
+        CHECK(focused() == s_t.f);
+        if (how == CHOICE_BY_KEYS) {
+            lv_group_focus_obj(s_t.ret);
+            key(0x4B);
+        } else {
+            key(K_ESC);
+        }
+        tick(NULL);
+        CHECK(focused() == s_t.ret);
+        if (how == TAB) {
+            tap(s_t.tab[1]);
+        } else if (how == CODE) {
+            tabs_show(1);
+        } else {
+            tap(s_t.a_btn);
+            CHECK(lv_obj_has_state(s_t.a_btn, LV_STATE_CHECKED));
+        }
+        tick(NULL);
+        CHECK(focused() != s_t.ret && focused() != s_t.f);
+        key(K_ENTER);
+        CHECK(s_t.returns == 0);
+        key(K_ESC);
+        CHECK(s_t.returns == 1);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* The app puts the focus on Return to Sentinel: it stays over a tab switch, whether the call came before the tap or in
+ * the tab's own handler. */
+static void to_return(lv_event_t *e)
+{
+    (void)e;
+    gfx_kbd_focus(s_t.ret);
+}
+static void test_return_app_chose(void)
+{
+    tabs_page();
+    attach();
+    gfx_kbd_focus(s_t.ret);
+    tick(NULL);
+    tap(s_t.tab[1]);
+    tick(NULL);
+    CHECK(focused() == s_t.ret);
+    lv_obj_clean(lv_screen_active());
+    sync_group();
+    tabs_esc();
+    lv_obj_add_event_cb(s_t.tab[1], to_return, LV_EVENT_CLICKED, NULL);
+    tap(s_t.tab[1]);
+    tick(NULL);
+    CHECK(focused() == s_t.ret);
+}
+
+/* A tap on Return to Sentinel itself still presses it, once. */
+static void test_return_tapped(void)
+{
+    tabs_esc();
+    tap(s_t.ret);
+    CHECK(s_t.returns == 1);
+    tick(NULL);
+    tap(s_t.tab[1]);
+    tick(NULL);
+    tap(s_t.ret);
+    CHECK(s_t.returns == 2);
+}
+
+/* A dropdown that switches the page: opening it moves nothing, picking does. */
+static void test_return_dropdown(void)
+{
+    tabs_page();
+    lv_obj_t *dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_options(dd, "Monitor\nEvents\nAbout");
+    lv_obj_set_pos(dd, 700, 100);
+    lv_obj_add_event_cb(dd, on_tab_dd, LV_EVENT_VALUE_CHANGED, NULL);
+    attach();
+    lv_group_focus_obj(s_t.f);
+    key(K_ESC);
+    tick(NULL);
+    tap(dd);
+    tick(NULL);
+    CHECK(lv_dropdown_is_open(dd));
+    CHECK(focused() == s_t.ret);
+    lv_obj_t *list = lv_dropdown_get_list(dd);
+    lv_obj_update_layout(list);
+    lv_area_t a;
+    lv_obj_get_coords(list, &a);
+    tap_at((a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2);       /* the middle one */
+    CHECK(!lv_obj_has_flag(s_t.pg[1], LV_OBJ_FLAG_HIDDEN));
+    tick(NULL);
+    CHECK(focused() != s_t.ret);
+    key(K_ENTER);
+    CHECK(s_t.returns == 0);
+}
+
+/* A menu opened with a tap while the focus is on Return to Sentinel. Closed again, the focus is back where it was. An
+ * item that switches the page: not on Return to Sentinel. While the menu is up the focus is in it, also when the page
+ * under it changes. */
+static void test_return_dialog(void)
+{
+    for (int by_key = 0; by_key < 2; by_key++) {
+        for (int to = 0; to < 2; to++) {
+            tabs_esc();
+            if (!by_key) {
+                tap(s_t.a_btn);
+            }
+            lv_obj_t *d = open_dialog();
+            tick(NULL);
+            CHECK(focused() && inside(focused(), d));
+            if (to) {
+                tabs_show(to);
+            }
+            tick(NULL);
+            CHECK(focused() && inside(focused(), d));
+            if (by_key) {
+                key(K_TAB);
+                CHECK(focused() && inside(focused(), d));
+            } else {
+                tap(lv_obj_get_child(d, 1));
+            }
+            tick(NULL);
+            lv_obj_delete(d);
+            tick(NULL);
+            CHECK((focused() == s_t.ret) == (to == 0));
+            CHECK(focused() && !is_textarea(focused()));
+            key(K_ESC);
+            CHECK(s_t.returns == 1);
+            lv_obj_clean(lv_screen_active());
+            sync_group();
+        }
+    }
+}
+
+/* The same with the focus put on Return to Sentinel by hand and a dialog from code, answered with the keys. */
+static void test_return_dialog_from_code(void)
+{
+    tabs_page();
+    attach();
+    lv_group_focus_obj(s_t.ret);
+    key(0x4B);
+    lv_obj_t *d = open_dialog();
+    gfx_kbd_focus(lv_obj_get_child(d, 1));
+    tick(NULL);
+    key(K_ENTER);
+    tabs_show(1);
+    lv_obj_delete(d);
+    tick(NULL);
+    CHECK(focused() != s_t.ret);
+    key(K_ENTER);
+    CHECK(s_t.returns == 0);
+}
+
+/* Code switches the page after Esc, with no tap: the field's page is gone, so the focus moves as for a focused field.
+ * The same when the page is rebuilt, and when the CANCEL handler of the Esc itself switches. */
+static void cancel_switches(lv_event_t *e)
+{
+    (void)e;
+    tabs_show(1);
+}
+static void test_return_code_switch(void)
+{
+    tabs_esc();
+    tabs_show(1);
+    tick(NULL);
+    CHECK(focused() != s_t.ret);
+    key(K_ENTER);
+    CHECK(s_t.returns == 0);
+    lv_obj_clean(lv_screen_active());
+    sync_group();
+
+    tabs_esc();
+    lv_obj_clean(s_t.pg[0]);
+    button(s_t.pg[0], 0, 0);
+    tick(NULL);
+    CHECK(focused() != s_t.ret);
+    lv_obj_clean(lv_screen_active());
+    sync_group();
+
+    tabs_page();
+    lv_obj_add_event_cb(s_t.f, cancel_switches, LV_EVENT_CANCEL, NULL);
+    attach();
+    lv_group_focus_obj(s_t.f);
+    key(K_ESC);
+    tick(NULL);
+    CHECK(focused() != s_t.ret);
+    key(K_ESC);
+    CHECK(s_t.returns == 1);
+}
+
+/* Nobody touched the screen: a list that fills, or a scan that ends, leaves the focus on Return to Sentinel. */
+static void test_return_list_fills(void)
+{
+    tabs_esc();
+    for (int i = 0; i < 3; i++) {
+        button(s_t.pg[0], 300, i * 80);
+    }
+    tick(NULL);
+    CHECK(focused() == s_t.ret);
+    key(K_ESC);
+    CHECK(s_t.returns == 1);
+}
+
+/* The other tab has only a field: there, as in the other page switches. */
+static void test_return_tab_to_field(void)
+{
+    tabs_esc();
+    for (int i = 0; i < 3; i++) {
+        lv_obj_add_flag(s_t.tab[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_add_flag(s_t.pg[0], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *f = field(panel(lv_screen_active()), 0, 0);
+    tick(NULL);
+    CHECK(focused() == f);
+}
+
+/* The other page has nothing to focus but Return to Sentinel: there, given once and not again at every tick, and on
+ * to the content when it shows, also when a dialog was up meanwhile. */
+static void test_return_alone(void)
+{
+    for (int dialog = 0; dialog < 2; dialog++) {
+        tabs_esc();
+        int focuses = 0;
+        lv_obj_add_event_cb(s_t.ret, count, LV_EVENT_FOCUSED, &focuses);
+        for (int i = 0; i < 3; i++) {
+            lv_obj_add_flag(s_t.tab[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        lv_obj_add_flag(s_t.pg[0], LV_OBJ_FLAG_HIDDEN);
+        tick(NULL);
+        CHECK(focused() == s_t.ret);
+        int once = focuses;
+        tick(NULL);
+        tick(NULL);
+        CHECK(focuses == once);
+        lv_obj_t *d = dialog ? open_dialog() : NULL;
+        tick(NULL);
+        lv_obj_remove_flag(s_t.pg[1], LV_OBJ_FLAG_HIDDEN);
+        if (d) {
+            tick(NULL);
+            lv_obj_delete(d);
+        }
+        tick(NULL);
+        CHECK(focused() == s_t.b_btn);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* A swipe that switches the page. */
+static void on_swipe(lv_event_t *e)
+{
+    (void)e;
+    tabs_show(1);
+}
+static void test_return_swipe(void)
+{
+    tabs_esc();
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_add_event_cb(scr, on_swipe, LV_EVENT_GESTURE, NULL);
+    s_ptr.x = 1000;
+    s_ptr.y = 700;
+    s_ptr.down = true;
+    for (int i = 0; i < 12; i++) {
+        lv_indev_read(s_ptr_indev);
+        s_ptr.x -= 40;
+    }
+    s_ptr.down = false;
+    lv_indev_read(s_ptr_indev);
+    lv_obj_remove_event_cb(scr, on_swipe);
+    CHECK(!lv_obj_has_flag(s_t.pg[1], LV_OBJ_FLAG_HIDDEN));
+    tick(NULL);
+    CHECK(focused() != s_t.ret);
+    key(K_ENTER);
+    CHECK(s_t.returns == 0);
+}
+
+/* The keyboard goes with the focus on Return to Sentinel, a tap switches the page, the keyboard is back. Without a
+ * switch the focus is back where it was (issue 130). */
+static void test_return_keyboard_away(void)
+{
+    for (int to = 0; to < 2; to++) {
+        tabs_esc();
+        s_t_present = false;
+        tick(NULL);
+        CHECK(focused() == NULL);
+        tap(s_t.tab[to]);
+        s_t_present = true;
+        tick(NULL);
+        CHECK((focused() == s_t.ret) == (to == 0));
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* A CANCEL handler that deletes the field at once, not its keyboard (an inline edit), and one that does it as the field
+ * loses the focus: nothing reads the field afterwards, and the focus is on another control of the page. */
+static void deletes_field(lv_event_t *e)
+{
+    (void)e;
+    if (s_t.f) {
+        lv_obj_t *f = s_t.f;
+        s_t.f = NULL;
+        lv_obj_delete(f);
+    }
+}
+static void deletes_field_on_return(lv_event_t *e)
+{
+    lv_group_focus_obj(s_t.ret);
+    deletes_field(e);
+}
+static void test_return_cancel_deletes_field(void)
+{
+    for (int how = 0; how < 4; how++) {
+        tabs_page();
+        lv_obj_t *kb = lv_keyboard_create(lv_screen_active());
+        lv_keyboard_set_textarea(kb, s_t.f);
+        lv_obj_add_flag(kb, LV_OBJ_FLAG_HIDDEN);
+        if (how == 3) {
+            lv_keyboard_set_textarea(kb, NULL);
+        }
+        lv_obj_add_event_cb(how < 2 ? kb : s_t.f, how == 1 ? deletes_field_on_return : deletes_field,
+                            how == 2 ? LV_EVENT_DEFOCUSED : LV_EVENT_CANCEL, NULL);
+        attach();
+        lv_group_focus_obj(s_t.f);
+        key(K_ESC);
+        CHECK(s_t.f == NULL);
+        CHECK(!s_esc_field);
+        tick(NULL);
+        CHECK(focused() && focused() != s_t.ret);
+        key(K_ENTER);
+        CHECK(s_t.returns == 0);
+        key(K_ESC);
+        CHECK(s_t.returns == 1);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+static void ticks(int n)
+{
+    while (n-- > 0) {
+        tick(NULL);
+    }
+}
+
+/* A touch counts for RET_LOOKS ticks. A row that a timer adds later does not take the focus, nor one that comes while
+ * the finger still scrolls. A page built a moment after the tap, or after a long press, does move it. */
+static void test_return_touch_ends(void)
+{
+    enum { LATE, HELD, KEY, SOON, SOON_AFTER_HOLD, SWIPE, CASES };
+    for (int how = 0; how < CASES; how++) {
+        tabs_esc();
+        s_ptr.x = 900;
+        s_ptr.y = 700;
+        s_ptr.down = true;
+        lv_indev_read(s_ptr_indev);
+        if (how == HELD || how == SOON_AFTER_HOLD) {
+            ticks(RET_LOOKS + 5);
+        }
+        if (how == SWIPE) {                 /* the page is switched before the finger is up */
+            button(s_t.pg[0], 300, 0);
+            s_ptr.down = false;
+            lv_indev_read(s_ptr_indev);
+        } else if (how != HELD) {
+            s_ptr.down = false;
+            lv_indev_read(s_ptr_indev);
+            ticks(how == LATE ? RET_LOOKS : RET_LOOKS - 1);
+        }
+        if (how == KEY) {
+            key(0x4B);                      /* the ring shows where the focus is: the touch is over */
+        }
+        CHECK(focused() == s_t.ret);
+        if (how != SWIPE) {
+            button(s_t.pg[0], 300, 0);
+        }
+        tick(NULL);
+        CHECK((focused() == s_t.ret) == (how <= KEY));
+        CHECK(focused() && !is_textarea(focused()));
+        s_ptr.down = false;
+        lv_indev_read(s_ptr_indev);
+        ticks(RET_LOOKS + 2);
+        CHECK((focused() == s_t.ret) == (how <= KEY));
+        key(K_ESC);
+        CHECK(s_t.returns == 1);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* The same for a dialog: a row added long after it closed, or while it is up and nobody uses it, does not take the
+ * focus. A page switched by a key in it, as it closes, or a moment after that, does. The field stays on the page. */
+static void test_return_dialog_ends(void)
+{
+    enum { LATE, WHILE_UP, BY_KEY, AS_IT_CLOSES, SOON, CASES };
+    for (int how = 0; how < CASES; how++) {
+        tabs_esc();
+        lv_obj_t *d = open_dialog();
+        ticks(RET_LOOKS + 5);
+        if (how == BY_KEY) {
+            key(K_TAB);
+        }
+        if (how == WHILE_UP || how == BY_KEY) {
+            button(s_t.pg[0], 300, 0);
+            ticks(RET_LOOKS + 5);
+        }
+        if (how == AS_IT_CLOSES) {
+            button(s_t.pg[0], 300, 0);
+        }
+        lv_obj_delete(d);
+        ticks(how == LATE ? RET_LOOKS : how == SOON ? RET_LOOKS - 1 : 1);
+        if (how == LATE || how == SOON) {
+            CHECK(focused() == s_t.ret);
+            button(s_t.pg[0], 300, 0);
+        }
+        tick(NULL);
+        CHECK((focused() == s_t.ret) == (how == LATE || how == WHILE_UP));
+        CHECK(focused() && !is_textarea(focused()));
+        key(K_ESC);
+        CHECK(s_t.returns == 1);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* A tap whose handler switches the page, opens a dialog and puts the focus in it, all at once. */
+static void switches_and_asks(lv_event_t *e)
+{
+    (void)e;
+    button(s_t.pg[0], 300, 0);              /* the field stays */
+    gfx_kbd_focus(lv_obj_get_child(open_dialog(), 1));
+}
+static void test_return_switch_and_dialog(void)
+{
+    tabs_esc();
+    lv_obj_add_event_cb(s_t.a_btn, switches_and_asks, LV_EVENT_CLICKED, NULL);
+    tap(s_t.a_btn);
+    ticks(RET_LOOKS + 5);
+    CHECK(focused() && !on_page(focused()));
+    lv_obj_clean(lv_layer_top());
+    tick(NULL);
+    CHECK(focused() && focused() != s_t.ret && !is_textarea(focused()));
+}
+
+/* The keyboard is away: the touch ends there too, and a switch it made is remembered. */
+static void test_return_away_ends(void)
+{
+    for (int late = 0; late < 2; late++) {
+        tabs_esc();
+        s_t_present = false;
+        tick(NULL);
+        tap_at(900, 700);
+        ticks(late ? RET_LOOKS + 1 : 1);
+        button(s_t.pg[0], 300, 0);
+        ticks(RET_LOOKS + 1);
+        s_t_present = true;
+        tick(NULL);
+        CHECK((focused() == s_t.ret) == late);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* A control that reads keys (a console, a PIN pad) stays over the tabs. The focus goes to another control of the
+ * page, not back to Return to Sentinel; to the key reader itself when there is nothing else. */
+static void on_pad_key(lv_event_t *e) { (void)e; }
+static void test_return_keys_over_tabs(void)
+{
+    for (int field_stays = 0; field_stays < 2; field_stays++) {
+        tabs_page();
+        lv_obj_t *pad = button(lv_screen_active(), 20, 500);
+        lv_obj_add_event_cb(pad, on_pad_key, LV_EVENT_KEY, NULL);
+        if (field_stays) {
+            lv_obj_set_parent(s_t.f, lv_screen_active());
+            lv_obj_set_pos(s_t.f, 700, 500);
+        }
+        attach();
+        lv_group_focus_obj(s_t.f);
+        key(K_ESC);
+        tick(NULL);
+        CHECK(focused() == s_t.ret);
+        tap(s_t.tab[1]);
+        CHECK(lv_obj_has_state(s_t.tab[1], LV_STATE_CHECKED));
+        tick(NULL);
+        CHECK(focused() && focused() != s_t.ret && focused() != pad && focused() != s_t.f);
+        key(K_ENTER);
+        CHECK(s_t.returns == 0);
+        key(K_ESC);
+        CHECK(s_t.returns == 1);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+    tabs_page();
+    lv_obj_t *pad = button(lv_screen_active(), 20, 500);
+    lv_obj_add_event_cb(pad, on_pad_key, LV_EVENT_KEY, NULL);
+    attach();
+    lv_group_focus_obj(s_t.f);
+    key(K_ESC);
+    for (int i = 0; i < 3; i++) {
+        lv_obj_add_flag(s_t.tab[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_add_flag(s_t.pg[0], LV_OBJ_FLAG_HIDDEN);
+    tick(NULL);
+    CHECK(focused() == pad);
+}
+
+/* Only the field Esc was pressed in and Return to Sentinel, and the page changes as a dialog closes: the field is new
+ * to the group then, but nothing was switched. Not back into it. */
+static void test_return_dialog_field_stays(void)
+{
+    lv_obj_t *actions = NULL;
+    int returns = 0;
+    gfx_topbar(lv_screen_active(), "Notes", &actions);
+    lv_obj_t *ret = gfx_return_button(actions, count, &returns);
+    lv_obj_t *f = field(lv_screen_active(), 20, 120);
+    attach();
+    lv_group_focus_obj(f);
+    key(K_ESC);
+    lv_obj_t *d = open_dialog();
+    tick(NULL);
+    gfx_label(panel(lv_screen_active()), "Saved", GFX_F_MD, GFX_C_TEXT);
+    lv_obj_delete(d);
+    tick(NULL);
+    CHECK(focused() == ret);
+    s_dirty = true;                         /* nor at the next rebuild of the group */
+    tick(NULL);
+    CHECK(focused() == ret);
+    key(K_ESC);
+    CHECK(returns == 1);
+}
+
+/* A dialog's item opens a sub-page with a Back: there, as in the other page switches, not on what is next to Return to
+ * Sentinel. */
+static void test_return_dialog_to_back(void)
+{
+    tabs_esc();
+    lv_obj_t *d = open_dialog();
+    tick(NULL);
+    gfx_kbd_mark_escape(s_t.b_btn);
+    tabs_show(1);
+    lv_obj_delete(d);
+    tick(NULL);
+    CHECK(focused() == s_t.b_btn);
+}
+
+/* No keyboard: taps on tabs focus nothing, draw no ring, and press what they press. */
+static void test_return_touch_only(void)
+{
+    tabs_page();
+    tick(NULL);
+    tap(s_t.f);
+    tap(s_t.tab[1]);
+    tick(NULL);
+    tap(s_t.b_btn);
+    tap(s_t.tab[2]);
+    tick(NULL);
+    CHECK(s_t.tabs == 2 && s_t.b_clicks == 1 && s_t.returns == 0);
+    CHECK(rings() == 0 && !has_state(s_t.ret) && lv_group_get_obj_count(s_group) == 0);
+    tap(s_t.ret);
+    CHECK(s_t.returns == 1);
+}
+
 int main(void)
 {
     lv_init();
@@ -1654,6 +2410,13 @@ int main(void)
                              test_switch_after_dialog,
                              test_switch_to_keys_page,
                              test_rebuild_keeps_dropdown_open,
+                             test_return_tab_tap, test_return_tab_tap_enter_at_once, test_return_by_hand_tab_tap,
+                             test_return_tab_same_controls, test_return_sentry_field, test_return_esc_esc, test_return_app_chose, test_return_tapped,
+                             test_return_dropdown, test_return_dialog, test_return_dialog_from_code,
+                             test_return_code_switch, test_return_list_fills, test_return_tab_to_field, test_return_alone,
+                             test_return_swipe, test_return_cancel_deletes_field, test_return_touch_ends, test_return_dialog_ends,
+                             test_return_switch_and_dialog, test_return_away_ends, test_return_keys_over_tabs, test_return_dialog_field_stays,
+                             test_return_dialog_to_back, test_return_keyboard_away, test_return_touch_only,
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         /* A fresh page for each case: the screen's children and the top layer go, the group is rebuilt. */

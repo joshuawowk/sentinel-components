@@ -27,6 +27,25 @@ static void test_states(void)
     }
 }
 
+/* Issue 128 (point 5): no "absent" before something looked. Every other state is told as it is. */
+static void test_console_word(void)
+{
+    static const char *const words[] = {"none", "off", "app", "absent", "wait", "other", "ready"};
+    const char *t = NULL;
+    CHECK(!strcmp(net_c5_console_word(NET_C5_ABSENT, NET_C5_LOOK_NOT_YET, &t), "unchecked") &&
+          !strcmp(t, "C5 not checked yet."));
+    CHECK(!strcmp(net_c5_console_word(NET_C5_ABSENT, NET_C5_LOOK_FAILED, &t), "failed") && strstr(t, "failed"));
+    for (int s = NET_C5_NONE; s <= NET_C5_READY; s++) {
+        for (int look = NET_C5_LOOK_NOT_YET; look <= NET_C5_LOOK_FAILED; look++) {
+            if (s == NET_C5_ABSENT && look != NET_C5_LOOK_DONE) {
+                continue;
+            }
+            CHECK(!strcmp(net_c5_console_word((net_c5_state_t)s, (net_c5_look_t)look, &t), words[s]));
+            CHECK(!strcmp(t, net_c5_state_text((net_c5_state_t)s)));
+        }
+    }
+}
+
 static void test_merge(void)
 {
     net_ap_t l[4];
@@ -63,6 +82,7 @@ static void test_merge(void)
 int main(void)
 {
     test_states();
+    test_console_word();
     test_merge();
     return DONE();
 }

@@ -16,6 +16,7 @@
 #include "esp_wifi.h"
 #include "board.h"
 #include "sapp_settings.h"
+#include "net_c5_rule.h"
 #include "net_priv.h"
 
 /* wifi radio [auto|c6|<key>] ["SSID"]: the radio pick for a network (sapp_net.h, "Two Wi-Fi
@@ -136,9 +137,9 @@ static void cmd_wifi(int argc, char **argv)
     const char *psn = esp_wifi_get_ps(&ps) != ESP_OK ? "?" : ps == WIFI_PS_NONE ? "none" : ps == WIFI_PS_MIN_MODEM ? "min" : "max";
     char wip[16];
     net_wifi_ip(wip);
-    static const char *const c5names[] = {"none", "off", "app", "absent", "wait", "other", "ready"};
-    net_c5_state_t c5 = net_c5_state();
-    console_line("c5 %s: %s", c5names[c5], net_c5_state_text(c5));
+    const char *c5text;
+    const char *c5 = net_c5_console_word(net_c5_state(), net_c5_look(), &c5text);
+    console_line("c5 %s: %s", c5, c5text);
     console_ok("wifi %s ssid \"%s\" ip %s rssi %d radio %s wifi_ip %s c6 %s host %s ps %s tcp_kicks %lu",
                names[net_state()], net_ssid(), ip[0] ? ip : "-", net_rssi(), net_wifi_radio_key(net_wifi_radio()),
                wip[0] ? wip : "-", c6[0] ? c6 : "-", net_hostname(), psn, (unsigned long)net_tcp_kicks());

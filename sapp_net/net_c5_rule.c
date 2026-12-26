@@ -46,6 +46,21 @@ const char *net_c5_state_text(net_c5_state_t s)
     }
 }
 
+const char *net_c5_console_word(net_c5_state_t s, net_c5_look_t look, const char **text)
+{
+    static const char *const words[] = {"none", "off", "app", "absent", "wait", "other", "ready"};
+    if (s == NET_C5_ABSENT && look == NET_C5_LOOK_NOT_YET) {
+        *text = "C5 not checked yet.";
+        return "unchecked";
+    }
+    if (s == NET_C5_ABSENT && look == NET_C5_LOOK_FAILED) {
+        *text = "C5 check failed: the link to it did not start.";
+        return "failed";
+    }
+    *text = net_c5_state_text(s);
+    return words[s];
+}
+
 void net_ap_merge(net_ap_t *list, int *n, int max, const char *ssid, int8_t rssi, uint8_t channel, bool secure,
                   uint8_t radio, bool known)
 {

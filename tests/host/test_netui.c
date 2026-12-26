@@ -363,6 +363,71 @@ static void test_password_arrows_and_join(void)
     CHECK(!strcmp(s_joined_pass, "secretpw"));
 }
 
+/* Issue 140: the dialog closed with Esc, Cancel or Join puts the focus back on the network it was opened from (with a
+ * key or a tap), or on Scan when that is no longer listed. kbd.c's tick may run before the dialog is deleted. */
+static void test_join_closed_focus(void)
+{
+    open_screen();
+    for (int how = 0; how < 4; how++) {
+        lv_group_focus_obj(row(1));
+        if (how == 3) {
+            lv_group_focus_obj(s_forget);       /* a tap does not move the focus */
+            tap(row(1));
+        } else {
+            key(K_ENTER);
+        }
+        tick(NULL);
+        CHECK(s_pw && focused() == s_pw);
+        if (!s_pw) {
+            return;
+        }
+        if (how == 1) {
+            tap(find_button(s_dlg, "Cancel"));
+        } else if (how == 2) {
+            lv_textarea_set_text(s_pw, "secretpw");
+            key(K_ENTER);
+        } else {
+            key(K_ESC);
+        }
+        CHECK(s_dlg == NULL);
+        tick(NULL);
+        CHECK(!strcmp(row_ssid(focused()), "beta"));
+        lv_timer_handler();                     /* the dialog is deleted here */
+        tick(NULL);
+        CHECK(!strcmp(row_ssid(focused()), "beta"));
+        if (how == 2) {
+            run_worker();
+            tick(NULL);
+            CHECK(!strcmp(row_ssid(focused()), "beta"));
+        }
+    }
+    key(K_ENTER);
+    tick(NULL);
+    if (!s_dlg) {
+        CHECK(s_dlg != NULL);
+        return;
+    }
+    show_list(s_air, 1);                        /* only "alpha" is left behind the dialog */
+    key(K_ESC);
+    lv_timer_handler();
+    tick(NULL);
+    CHECK(is_scan_button(focused()));
+}
+
+/* Touch only: closing the dialog focuses nothing. */
+static void test_join_closed_touch(void)
+{
+    air(&AP_A, &AP_B, &AP_C);
+    netui_wifi_open(NULL);
+    run_worker();
+    tap(row(1));
+    CHECK(s_dlg != NULL);
+    tap(find_button(s_dlg, "Cancel"));
+    lv_timer_handler();
+    tick(NULL);
+    CHECK(s_dlg == NULL && !lv_obj_has_state(row(1), LV_STATE_FOCUSED) && !lv_obj_has_state(s_scan, LV_STATE_FOCUSED));
+}
+
 /* Touch only, no keyboard: the field opens the on-screen keyboard, the button toggles and it stays. */
 static void test_password_touch(void)
 {
@@ -433,6 +498,43 @@ static void test_password_layout(void)
     lv_obj_set_size(lv_screen_active(), 1280, 720);
 }
 
+/* Issue 140: the page itself. On its side the card is beside the list, upright above it; both inside the screen, the
+ * card's last button whole, and room for at least four rows. */
+static void page_layout(int32_t w, int32_t h)
+{
+    lv_display_set_resolution(lv_display_get_default(), w, h);
+    lv_obj_set_size(lv_screen_active(), w, h);
+    air(&AP_A, &AP_B, &AP_C);
+    netui_wifi_open(NULL);
+    run_worker();
+    for (int i = 0; i < 3; i++) {
+        lv_refr_now(NULL);
+    }
+    lv_area_t card, forget, list, r, note, status;
+    lv_obj_get_coords(lv_obj_get_parent(s_forget), &card);
+    lv_obj_get_coords(s_forget, &forget);
+    lv_obj_get_coords(s_list, &list);
+    lv_obj_get_coords(row(0), &r);
+    lv_obj_get_coords(s_note, &note);
+    lv_obj_get_coords(s_status, &status);
+    CHECK(w > h ? card.x2 < list.x1 : card.y2 < list.y1);
+    CHECK(card.x1 >= 0 && card.x2 < w && list.x1 >= 0 && list.x2 < w && status.y2 < h);
+    CHECK(forget.y2 < card.y2 && note.y2 < forget.y1 && lv_area_get_height(&forget) >= GFX_BTN_H);
+    CHECK(w > h || lv_area_get_height(&card) < 420);            /* no higher than what is in it */
+    CHECK(lv_area_get_height(&list) >= 4 * GFX_ROW_H_COMPACT + 3 * GFX_ROW_GAP_COMPACT);
+    CHECK(lv_area_get_width(&r) >= 400 && (w > h || lv_area_get_width(&card) > w - 100));
+    netui_wifi_close();
+    lv_timer_handler();
+}
+
+static void test_page_layout(void)
+{
+    page_layout(1280, 720);
+    page_layout(720, 1280);
+    lv_display_set_resolution(lv_display_get_default(), 1280, 720);
+    lv_obj_set_size(lv_screen_active(), 1280, 720);
+}
+
 int main(void)
 {
     lv_init();
@@ -448,7 +550,8 @@ int main(void)
     gfx_kbd_init(disp);
 
     void (*cases[])(void) = {test_scan_keeps_network, test_scan_leaves_other_focus, test_password_masked_and_shown,
-                             test_password_arrows_and_join, test_password_touch, test_password_layout};
+                             test_password_arrows_and_join, test_password_touch, test_password_layout,
+                             test_join_closed_focus, test_join_closed_touch, test_page_layout};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         netui_wifi_close();
         lv_timer_handler();                     /* the view's deferred deletion */

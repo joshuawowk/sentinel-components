@@ -1,4 +1,5 @@
 /* Sharing the C5 between the app and sapp_net: the rule (radio_share.h). Plain C. */
+#include <stdio.h>
 #include "radio_share.h"
 
 #define CAP_WIFI (1u << 2)  /* SRP_CAP_WIFI (srp_msg.h); a copy keeps this file free of the protocol */
@@ -31,6 +32,18 @@ bool rshare_usb_match(uint16_t want_vid, uint16_t want_pid, uint16_t vid, uint16
         return vid == want_vid && pid == want_pid;
     }
     return (vid == 0x303a && pid == 0x1001) || vid == 0x1a86 || vid == 0x10c4;
+}
+
+void rshare_usb_text(uint16_t want_vid, uint16_t want_pid, bool open, uint16_t port_vid, uint16_t port_pid,
+                     char out[RSHARE_USB_TEXT])
+{
+    if (want_vid != RSHARE_USB_ANY || want_pid != RSHARE_USB_ANY) {
+        snprintf(out, RSHARE_USB_TEXT, "USB %04x:%04x%s", want_vid, want_pid, open ? "" : " not plugged in");
+    } else if (open) {
+        snprintf(out, RSHARE_USB_TEXT, "USB %04x:%04x (any C5 adapter accepted)", port_vid, port_pid);
+    } else {
+        snprintf(out, RSHARE_USB_TEXT, "USB (any C5 adapter accepted), none plugged in");
+    }
 }
 
 bool rshare_same_link(uint8_t app_link, uint16_t app_vid, uint16_t app_pid, int app_uart, uint8_t open_link,

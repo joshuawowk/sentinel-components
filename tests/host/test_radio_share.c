@@ -1,4 +1,5 @@
 /* sapp_radio/radio_share.c: when sapp_net may use the C5 (sapp_radio.h, "Sharing the C5"). */
+#include <string.h>
 #include "radio_share.h"
 #include "t.h"
 
@@ -64,6 +65,21 @@ static void test_same_link(void)
     CHECK(!rshare_same_link(0, 0, 0, 1, 0, 0, 0, 2));
 }
 
+/* Issue 141: "ffff:ffff" is no adapter; a pinned one keeps its text. */
+static void test_usb_text(void)
+{
+    const uint16_t A = RSHARE_USB_ANY;
+    char t[RSHARE_USB_TEXT];
+    rshare_usb_text(A, A, true, 0x1a86, 0x55d3, t);
+    CHECK(!strcmp(t, "USB 1a86:55d3 (any C5 adapter accepted)"));
+    rshare_usb_text(A, A, false, 0x1a86, 0x55d3, t);        /* unplugged: not the last one's id */
+    CHECK(!strcmp(t, "USB (any C5 adapter accepted), none plugged in"));
+    rshare_usb_text(0x303a, 0x1001, true, 0x303a, 0x1001, t);
+    CHECK(!strcmp(t, "USB 303a:1001"));
+    rshare_usb_text(0x303a, 0x1001, false, 0, 0, t);
+    CHECK(!strcmp(t, "USB 303a:1001 not plugged in"));
+}
+
 int main(void)
 {
     test_app_opens_first();
@@ -71,5 +87,6 @@ int main(void)
     test_wifi_caps();
     test_usb_match();
     test_same_link();
+    test_usb_text();
     return DONE();
 }

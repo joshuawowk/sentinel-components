@@ -48,7 +48,8 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   A page or tab switch that hides the focused control puts the focus on what the app last gave
   `gfx_kbd_focus()`, else on a control that reads keys, else on the page's Back, else on its top-left control
   in view. A text field gets it only when there is no such control, and Return to Sentinel, where another Enter would
-  leave the app, only when it is alone. A
+  leave the app, only when it is alone. The same when the focus sat on Return to Sentinel (Esc in a field puts it
+  there) and a tap switches the page within 0.6 s. A
   button that disables itself keeps the focus, and a rebuilt list keeps its place (`gfx.h`). A field with a "Show password" control is marked with `gfx_kbd_mark_secret()`, so the
   console's `kbd` never prints it.
   A terminal that needs every key (Ctrl chords, Tab, Esc, function keys) registers its view with
@@ -420,7 +421,7 @@ Wi-Fi radios").
 - **Test:** `test_apps/c5_wifi` is a probe app built the way an app adopts the C5, and
   `test_c5_wifi.sh` its device test (a C5 on the Tab5's USB-A port or wiring);
   `tests/host/test_net_pick.c` covers the choice itself (`sapp_net/net_pick.c`, plain C),
-  `test_net_c5.c` the C5's states and the scan merge, `test_radio_share.c` the claim rule.
+  `test_net_c5.c` the C5's states and the scan merge, `test_net_c5_look.c` when an absent C5 is known, `test_radio_share.c` the claim rule.
 
 ## VPN (WireGuard)
 
@@ -536,6 +537,10 @@ the header's actions row is now child 2, so take it from `gfx_topbar()`'s `actio
   matrix, because LVGL sizes items as the matrix's height divided by its rows. That is exact for one
   row; for r rows the app still sets a height of at least `r * 48 + (r - 1) * 8`. The on-screen keyboard
   keeps its own sizing.
+- **A disabled chip** (`GFX_BTN_CHIP`), button matrix item, or button matrix as a whole
+  (`lv_obj_add_state(m, LV_STATE_DISABLED)`) is a `LINE` outline without a fill and `MUTED` text, on the screen and
+  on a card; the chosen one has an `EDGE` outline. No dimming in the app. Other disabled buttons stay `CARD_HI` with
+  `MUTED` text.
 
 Screen frame, rows of choices and status lines (from the review of the first three apps; apply to every
 app; one visible change to existing layouts: `GFX_TOP_H` is 72, not 68, and the header's buttons start

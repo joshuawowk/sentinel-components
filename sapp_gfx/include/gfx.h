@@ -198,9 +198,23 @@ void gfx_register_cmds(void);
  *     on it, Tab and the arrows move away, and it works again once enabled;
  *   - is deleted (a list rebuilt), or is disabled and not a plain button: the control now at its
  *     place, else the nearest that is neither a text field nor a way out, else a text field, else Back.
+ * While the focus is on Return to Sentinel, which no page switch hides (Esc in a text field puts it there),
+ * it moves as for a hidden control when:
+ *   - the field Esc was pressed in is hidden or deleted, by a tap or by code;
+ *   - within 0.6 s of a touch, of a key or touch in a dialog, or of a dialog opening or closing, the page
+ *     changed: a control, or a container with something in it, came or went, or another tab or choice is
+ *     checked. A tap that changes nothing leaves the focus, and so does a list that a timer refills later.
+ * A text field or another control that reads keys is passed over there if it was on the page before (a console
+ * beside the tabs): the page's other controls come first. If there are none, the focus goes to it when the page
+ * was switched, and stays on Return to Sentinel while the field Esc was pressed in is still shown.
+ * A page built later than 0.6 s after the tap, with that field still shown and no tab checked at the tap, is not
+ * noticed: call gfx_kbd_focus() on one of its controls when it is ready.
+ * It stays there when the app put it there (gfx_kbd_focus()), and when the user moved it there with the keys
+ * and has not touched the screen since. A page that redraws the same controls for another tab without
+ * LV_STATE_CHECKED on that tab is not noticed: call gfx_kbd_focus() on the tab.
  * Gaps, where Return to Sentinel is left with the page's focus: a control that hides itself and opens a
- * dialog in the same handler; a loading page with nothing else on it when a dialog opens, or the keyboard
- * goes, before its content shows. Call gfx_kbd_focus() on a control of the page first.
+ * dialog in the same handler; a loading page with nothing else on it when the keyboard goes before its
+ * content shows. Call gfx_kbd_focus() on a control of the page first.
  * So only a hidden control sends the focus to a page's Back. An app that wants a field focused after a
  * switch calls gfx_kbd_focus() on it.
  * While a dropdown's list is open the group is not rebuilt; it is once the list closes.

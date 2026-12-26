@@ -276,20 +276,45 @@ static void on_scan(lv_event_t *e)
 
 /* ------------------------------------------------------------ the join dialog */
 
+/* The keyboard focus on a network's row, or on Scan when it is not listed. */
+static void focus_network(const char *ssid)
+{
+    lv_obj_t *to = s_scan;
+    for (int i = 0; i < s_nrows; i++) {
+        if (!strcmp(s_aps[i].ssid, ssid)) {
+            to = s_rows[i];
+            break;
+        }
+    }
+    gfx_kbd_focus(to);
+}
+
 static void dlg_close(void)
 {
     if (s_dlg) {
-        /* The shade, with the card and the keyboard; later, since this runs in their own events. */
-        lv_obj_delete_async(lv_obj_get_parent(s_dlg));
+        /* The shade, with the card and the keyboard; later, since this runs in their own events. Hidden at once:
+         * a keyboard sync before the deletion would take the dialog for the one in front. */
+        lv_obj_t *shade = lv_obj_get_parent(s_dlg);
+        lv_obj_add_flag(shade, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_delete_async(shade);
     }
     s_dlg = s_pw = s_kb = s_derr = NULL;
     memset(s_dradio, 0, sizeof(s_dradio));
 }
 
+/* Cancel and Join: with a keyboard, back on the network the dialog was opened from (issue 140). */
+static void dlg_done(void)
+{
+    dlg_close();
+    if (gfx_kbd_present()) {
+        focus_network(s_dssid);
+    }
+}
+
 static void on_dlg_cancel(lv_event_t *e)
 {
     (void)e;
-    dlg_close();
+    dlg_done();
 }
 
 /* WPA: a passphrase of 8 to 63 characters, or the key as 64 hex digits. */
@@ -331,7 +356,7 @@ static void on_dlg_join(lv_event_t *e)
     if (s_dradio[0] && net_wifi_set_pick(s_dssid, s_dpick) != ESP_OK && s_dpick != NET_PICK_AUTO) {
         gfx_status_set(s_status, GFX_ST_WARN, "The radio choice was not saved; joining with Auto.");
     }
-    dlg_close();
+    dlg_done();
     char t[80];
     snprintf(t, sizeof(t), "Joining %s...", j->ssid);
     if (start_job(j)) {
@@ -496,17 +521,9 @@ static void fill_list(const net_ap_t *aps, int n)
     char had[33];
     bool on_row = focused_ssid(had);
     show_list(aps, n);
-    if (!on_row) {
-        return;
+    if (on_row) {
+        focus_network(had);
     }
-    lv_obj_t *to = s_scan;
-    for (int i = 0; i < s_nrows; i++) {
-        if (!strcmp(s_aps[i].ssid, had)) {
-            to = s_rows[i];
-            break;
-        }
-    }
-    gfx_kbd_focus(to);
 }
 
 /* ------------------------------------------------------------ open and close */
@@ -566,21 +583,28 @@ void netui_wifi_open(const netui_wifi_cfg_t *cfg)
     s_scan = gfx_button(actions, LV_SYMBOL_REFRESH "  Scan", GFX_BTN_PRIMARY, on_scan, NULL);
     gfx_kbd_mark_escape(gfx_button(actions, LV_SYMBOL_LEFT "  Back", GFX_BTN_NORMAL, on_back, NULL));
 
+    /* Upright, the network in use is above the list, as high as it needs; else beside it. */
+    bool upright = lv_obj_get_width(lv_screen_active()) < lv_obj_get_height(lv_screen_active());
     lv_obj_t *body = gfx_body(s_panel);
-    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_flow(body, upright ? LV_FLEX_FLOW_COLUMN : LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(body, GFX_GAP, 0);
+    lv_obj_set_style_pad_row(body, 8, 0);
 
     /* Left: the network in use. The column ends with a status line of its own, like the list's, so
      * the card ends level with the list (ui.md, rule 2). */
     lv_obj_t *left = lv_obj_create(body);
     lv_obj_remove_style_all(left);
-    lv_obj_set_size(left, LV_PCT(40), LV_PCT(100));
+    lv_obj_set_size(left, upright ? LV_PCT(100) : LV_PCT(40), upright ? LV_SIZE_CONTENT : LV_PCT(100));
     lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(left, 8, 0);
     gfx_focus_room(left);
     lv_obj_t *card = gfx_card(left);
     lv_obj_set_width(card, LV_PCT(100));
-    lv_obj_set_flex_grow(card, 1);
+    if (upright) {
+        lv_obj_set_height(card, LV_SIZE_CONTENT);
+    } else {
+        lv_obj_set_flex_grow(card, 1);
+    }
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(card, 8, 0);
     gfx_label(card, "Network", GFX_F_SM, GFX_C_MUTED);
@@ -602,18 +626,22 @@ void netui_wifi_open(const netui_wifi_cfg_t *cfg)
         lv_obj_set_width(s_note, LV_PCT(100));
         lv_label_set_long_mode(s_note, LV_LABEL_LONG_WRAP);
     }
-    lv_obj_t *grow = lv_obj_create(card);
+    lv_obj_t *grow = lv_obj_create(card);       /* the button at the card's foot */
     lv_obj_remove_style_all(grow);
-    lv_obj_set_width(grow, 1);
-    lv_obj_set_flex_grow(grow, 1);
+    lv_obj_set_size(grow, 1, 0);
+    lv_obj_set_flex_grow(grow, upright ? 0 : 1);
     s_forget = gfx_button(card, LV_SYMBOL_TRASH "  Forget this network", GFX_BTN_DANGER, on_forget, NULL);
     lv_obj_set_width(s_forget, LV_PCT(100));
     s_link_status = gfx_status_line(left);
 
-    /* Right: the networks in reach, and the status line under them. */
+    /* Right (upright: below): the networks in reach, and the status line under them. */
     lv_obj_t *col = lv_obj_create(body);
     lv_obj_remove_style_all(col);
-    lv_obj_set_height(col, LV_PCT(100));
+    if (upright) {
+        lv_obj_set_width(col, LV_PCT(100));
+    } else {
+        lv_obj_set_height(col, LV_PCT(100));
+    }
     lv_obj_set_flex_grow(col, 1);
     lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(col, 8, 0);

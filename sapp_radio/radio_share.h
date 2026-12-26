@@ -12,6 +12,7 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -40,6 +41,15 @@ bool rshare_wifi_ok(const rshare_t *s, bool hello, uint32_t caps);
  * VID:PID. */
 #define RSHARE_USB_ANY 0xffffu
 bool rshare_usb_match(uint16_t want_vid, uint16_t want_pid, uint16_t vid, uint16_t pid);
+
+/* The adapter in the console's `radio` line; port_vid and port_pid are the open port's.
+ *            open                                       not open
+ *   pinned   "USB 1a86:55d3"                            "USB 1a86:55d3 not plugged in"
+ *   any      "USB 1a86:55d3 (any C5 adapter accepted)"  "USB (any C5 adapter accepted), none plugged in"
+ * out: RSHARE_USB_TEXT bytes. */
+#define RSHARE_USB_TEXT 56
+void rshare_usb_text(uint16_t want_vid, uint16_t want_pid, bool open, uint16_t port_vid, uint16_t port_pid,
+                     char out[RSHARE_USB_TEXT]);
 
 /* An app's radio_init() while sapp_net has the link open: the app keeps that link (and gets
  * ESP_OK) when it asks for the same kind. link: 0 UART, 1 USB (radio_link_t). The open link's

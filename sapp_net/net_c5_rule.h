@@ -29,6 +29,20 @@ typedef struct {
 
 net_c5_state_t net_c5_classify(const net_c5_in_t *in);
 
+/* Whether "absent" is known: something has looked for the C5 (net_c5_look()). Not states of net_c5_state_t: an app's
+ * switch over those would no longer compile without a warning. */
+typedef enum {
+    NET_C5_LOOK_NOT_YET,
+    NET_C5_LOOK_DONE,
+    NET_C5_LOOK_FAILED,     /* the link did not start, so nothing looks */
+} net_c5_look_t;
+
+/* The `wifi` command's C5 line: the state's word, and its sentence in *text. An absent C5 is "unchecked" or "failed"
+ * unless the look is done. */
+const char *net_c5_console_word(net_c5_state_t s, net_c5_look_t look, const char **text);
+/* A C5 on USB-A shows up within this time of the link's start: it enumerates, and the link looks twice a second. */
+#define NET_C5_LOOK_MS 3000u
+
 /* Add one network a radio found (radio: NET_AP_C6 or NET_AP_EXTRA) to list[0..*n), at most max:
  * a network already listed (same SSID) gets the radio's bit, and the stronger signal's RSSI and
  * channel; a new one goes at the end while there is room. known: it is the saved network. */
