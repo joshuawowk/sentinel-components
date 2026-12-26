@@ -1,7 +1,6 @@
 # Licensing
 
-sentinel-components is **dual-licensed**. The commercial license and the contributor terms are drafts
-(2026-12-02) awaiting an attorney's review.
+sentinel-components is **dual-licensed**.
 
 | You are | Your license |
 |---|---|

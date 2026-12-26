@@ -1,6 +1,6 @@
 # Contributor terms (short-form CLA)
 
-**DRAFT, version 0.1 (2026-12-02). Not legal advice; to be reviewed by an attorney.**
+**Version 1.0 (2026-12-24).**
 
 This repository is dual-licensed (see [LICENSING.md](LICENSING.md)), so outside contributions
 need these terms. By submitting a contribution (a pull request, patch, or any other material

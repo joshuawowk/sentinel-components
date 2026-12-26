@@ -1,7 +1,6 @@
 # Sentinel Device Commercial License
 
-**DRAFT TEMPLATE, version 0.1 (2026-12-02). Not legal advice. An attorney must review this
-text before it is issued to anyone. Until a license based on it is issued for a device, the
+**Template, version 1.0 (2026-12-24). Until a license based on it is issued for a device, the
 only license offered for this software is the PolyForm Noncommercial License 1.0.0 in
 [LICENSE](LICENSE).**
 
