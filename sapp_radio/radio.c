@@ -664,11 +664,14 @@ int radio_set_mode_raw(uint8_t mode)
 static void show_link(void)
 {
     if (on_usb()) {
-        if (s_usb_open) {
-            console_line("link: %s, USB %04x:%04x, %s (%s)%s", s_up ? "up" : "down", s_cfg.usb_vid, s_cfg.usb_pid,
-                         s_usb_port.id, s_usb_port.name, s_usb_dropped ? ", bytes dropped" : "");
+        char usb[RSHARE_USB_TEXT];
+        bool open = s_usb_open;
+        rshare_usb_text(s_cfg.usb_vid, s_cfg.usb_pid, open, s_usb_port.vid, s_usb_port.pid, usb);
+        if (open) {
+            console_line("link: %s, %s, %s (%s)%s", s_up ? "up" : "down", usb, s_usb_port.id, s_usb_port.name,
+                         s_usb_dropped ? ", bytes dropped" : "");
         } else {
-            console_line("link: down, USB %04x:%04x not plugged in", s_cfg.usb_vid, s_cfg.usb_pid);
+            console_line("link: down, %s", usb);
         }
     } else {
         console_line("link: %s, UART%d (TX %d, RX %d%s), %u bit/s", s_up ? "up" : "down", s_cfg.uart_port,
