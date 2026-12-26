@@ -48,7 +48,8 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   A page or tab switch that hides the focused control puts the focus on what the app last gave
   `gfx_kbd_focus()`, else on a control that reads keys, else on the page's Back, else on its top-left control
   in view. A text field gets it only when there is no such control, and Return to Sentinel, where another Enter would
-  leave the app, only when it is alone. A
+  leave the app, only when it is alone. The same when the focus sat on Return to Sentinel (Esc in a field puts it
+  there) and a tap switches the page. A
   button that disables itself keeps the focus, and a rebuilt list keeps its place (`gfx.h`). A field with a "Show password" control is marked with `gfx_kbd_mark_secret()`, so the
   console's `kbd` never prints it.
   A terminal that needs every key (Ctrl chords, Tab, Esc, function keys) registers its view with

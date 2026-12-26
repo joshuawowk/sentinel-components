@@ -67,6 +67,12 @@ static lv_obj_t *s_on;                  /* the focused control, as on_focus() la
 static bool s_pushed;                   /* it hid itself, and LVGL moved the focus on to Return to Sentinel */
 static int s_pushed_at;                 /* ... where in s_cands it was */
 static lv_obj_t *s_alone;               /* Return to Sentinel, focused only because the page had nothing else */
+/* The page's focus is on Return to Sentinel, and not because the app put it there (ret_watch(), issue 148) */
+static lv_obj_t *s_esc_field;           /* Esc in this text field put it there */
+static bool s_esc_lost;                 /* ... and the field was deleted since */
+static bool s_ret_armed;                /* the screen was touched, or a dialog opened over the page, since */
+static uint32_t s_ret_print;            /* ... page_print() just before that */
+static bool s_ret_left;                 /* the page was switched since: it does not stay there */
 static bool s_resuming;                 /* the keyboard went away and the group is empty: the next sync is a return */
 static volatile int64_t s_remote_until;  /* gfx_kbd_remote_key(): a keyboard elsewhere counts as attached until then */
 
@@ -128,6 +134,10 @@ static void focus_watch(lv_event_t *e)
     }
     if (lv_event_get_target(e) == s_alone) {
         s_alone = NULL;
+    }
+    if (lv_event_get_target(e) == s_esc_field) {
+        s_esc_field = NULL;
+        s_esc_lost = true;
     }
 }
 
@@ -237,6 +247,7 @@ void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg)
 
 static bool is_keyboard(lv_obj_t *o);
 static bool inside(lv_obj_t *o, lv_obj_t *scope);
+static bool on_page(lv_obj_t *o);
 
 static lv_obj_t *front_scope(void)
 {
@@ -611,6 +622,77 @@ static lv_obj_t *neighbour(lv_obj_t *scope, lv_obj_t **c, int n, int at)
     return NULL;
 }
 
+/* ------------------------------------------------------------ on Return to Sentinel while the page switches */
+
+/* The other page switches are noticed because they hide the focused control. Return to Sentinel stays on the screen,
+ * so while the page's focus is on it a switch is told by what the page shows (issue 148). */
+
+/* What the page is made of: its controls, the containers that hold something, and which of them are checked (a tab).
+ * Not its texts, icons and bars, which come and go on any page, and not an on-screen keyboard or a dropdown's list. */
+static uint32_t page_print_of(lv_obj_t *o, uint32_t h)
+{
+    if (lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) || is_keyboard(o)) {
+        return h;
+    }
+    bool checked = lv_obj_has_state(o, LV_STATE_CHECKED);
+#if LV_USE_DROPDOWN
+    if (lv_obj_check_type(o, &lv_dropdownlist_class)) {
+        return h;
+    }
+    checked = checked && !lv_obj_check_type(o, &lv_dropdown_class);     /* checked while its list is open */
+#endif
+    uint32_t n = lv_obj_get_child_count(o);
+    if (n > 0 || is_control(o)) {
+        h = (h ^ (uint32_t)(uintptr_t)o ^ (checked ? 1u : 0u)) * 16777619u;     /* FNV-1a; an address is even */
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        h = page_print_of(lv_obj_get_child(o, i), h);
+    }
+    return h;
+}
+
+static uint32_t page_print(void)
+{
+    return page_print_of(lv_screen_active(), 2166136261u);
+}
+
+/* The page's focus, also while a dialog has the group's or the keyboard is away; NULL: none. */
+static lv_obj_t *page_focus(void)
+{
+    lv_obj_t *o = s_page_focus ? s_page_focus : s_resuming ? s_resume_focus : s_focus_lost ? NULL :
+                  lv_group_get_focused(s_group);
+    return o && on_page(o) ? o : NULL;
+}
+
+static bool ret_has_focus(void)
+{
+    lv_obj_t *o = page_focus();
+    /* The app's own choice stays, as after every page switch (s_init_focus). */
+    return o && has_marker(o, return_marker) && o != s_app_focus && o != s_init_focus;
+}
+
+/* Before a sync and a touch: was the page switched while its focus is on Return to Sentinel? After Esc in a text
+ * field, when that field is gone. Else only when the user did something else than press a key there (a touch, a
+ * dialog): a page that changes under a focus the user moved there and sees leaves it alone. */
+static void ret_watch(void)
+{
+    if (!ret_has_focus()) {
+        s_esc_field = NULL;
+        s_esc_lost = s_ret_armed = s_ret_left = false;
+        return;
+    }
+    s_ret_left |= s_esc_lost || (s_esc_field && !shown(s_esc_field)) || (s_ret_armed && page_print() != s_ret_print);
+}
+
+/* A dialog opens over the page. */
+static void ret_arm(void)
+{
+    if (!s_ret_armed && ret_has_focus()) {
+        s_ret_armed = true;
+        s_ret_print = page_print();
+    }
+}
+
 /* Keep the group equal to the controls of the front-most scope. */
 static void sync_group(void)
 {
@@ -625,7 +707,19 @@ static void sync_group(void)
     for (int i = 0; same && i < n; i++) {
         same = lv_obj_get_group(now[i]) == s_group;
     }
-    if (same && !s_pushed) {        /* pushed: the control hid itself and is back (a refresh) */
+    bool page = scope == lv_screen_active();
+    ret_watch();
+    lv_obj_t *ret = page && s_ret_left ? page_focus() : NULL;   /* Return to Sentinel, which loses the focus */
+    /* The field Esc was pressed in still shows: the focus does not go back into a field, where Esc would not leave. */
+    bool esc_field = ret && s_esc_field && shown(s_esc_field);
+    if (page && (ret || !s_ring_hidden)) {
+        s_ret_armed = s_ret_left = false;       /* done, or a key came since: the user sees where the focus is */
+    }
+    if (ret && !esc_field) {
+        s_esc_field = NULL;                     /* once: Return to Sentinel may be all there is */
+        s_esc_lost = false;
+    }
+    if (same && !s_pushed && !ret) {        /* pushed: the control hid itself and is back (a refresh) */
         s_app_focus = NULL;
         return;
     }
@@ -645,10 +739,10 @@ static void sync_group(void)
 #endif
     bool new_scope = scope != s_scope;
     lv_obj_t *keep = lv_group_get_focused(s_group);
-    bool page = scope == lv_screen_active();
     /* On Return to Sentinel, and neither the user nor the app put it there: it does not stay. */
     bool pushed = page && !new_scope && s_pushed && keep && keep != s_app_focus;
-    bool drop = pushed || (page && !new_scope && keep && keep == s_alone && keep != s_app_focus && n > 1);
+    bool drop = pushed || (ret && keep == ret) ||
+                (page && !new_scope && keep && keep == s_alone && keep != s_app_focus && n > 1);
     int pushed_at = s_pushed_at;
     bool from_dialog = page && s_scope && !s_scope_page;
     if (new_scope && s_scope == lv_screen_active() && !s_page_focus) {
@@ -658,6 +752,7 @@ static void sync_group(void)
         s_page_lost = s_focus_lost;
         s_page_index = s_focus_lost ? s_lost_index : index_of(keep);
         add_marker(s_page_focus, focus_watch);
+        ret_arm();
     }
     /* A page that had the focus before: not a first build (nothing was focused, also a page first seen
      * under a start-up dialog), which opens on its own first field as it always did. */
@@ -669,7 +764,7 @@ static void sync_group(void)
     int at = -1;
     if (again && !s_resuming) {
         if (from_dialog) {
-            gone = s_page_lost || (s_page_focus && inside(s_page_focus, scope) && shown(s_page_focus));
+            gone = !ret && (s_page_lost || (s_page_focus && inside(s_page_focus, scope) && shown(s_page_focus)));
             at = s_page_index;
         } else if (!new_scope) {
             gone = s_focus_lost || (keep && inside(keep, scope) && shown(keep));
@@ -682,7 +777,7 @@ static void sync_group(void)
     }
     lv_obj_t *back_to = NULL;
     if (page) {
-        back_to = s_page_focus;                         /* ... and closes: back where we were */
+        back_to = s_page_focus != ret ? s_page_focus : NULL;    /* ... and closes: back where we were */
         s_page_focus = NULL;
         s_page_lost = false;
     }
@@ -729,13 +824,13 @@ static void sync_group(void)
      * A dialog keeps its own default (its text field). */
     lv_obj_t *esc = NULL;
     for (int i = 0; i < n && s_resuming && !kept; i++) {
-        if (s_resume_focus && now[i] == s_resume_focus) {
+        if (s_resume_focus && now[i] == s_resume_focus && s_resume_focus != ret) {
             keep = s_resume_focus;
             kept = true;
         }
     }
     for (int i = 0; i < n && (s_resuming || (again && !gone)) && !kept; i++) {
-        if (s_init_focus && now[i] == s_init_focus) {
+        if (s_init_focus && now[i] == s_init_focus && !(esc_field && takes_keys(s_init_focus))) {
             keep = s_init_focus;
             kept = true;
         }
@@ -750,6 +845,10 @@ static void sync_group(void)
     s_resume_focus = NULL;
     s_focus_lost = false;
     lv_obj_t *f = kept ? keep : esc ? esc : gone ? neighbour(scope, now, n, at) : default_focus(scope, now, n, false, again);
+    if (esc_field && !kept && f && takes_keys(f)) {
+        f = ret;
+        kept = true;
+    }
     if (f) {
         lv_group_focus_obj(f);
         if (again && !kept && !takes_keys(f)) {     /* a PIN pad with its own keys would take Enter as a button */
@@ -1037,6 +1136,10 @@ static void field_escape(lv_obj_t *field)
         esc = escape_control();         /* the handler may have rebuilt the page */
         if (esc && lv_group_get_focused(s_group) == field) {
             focus(esc);
+            if (has_marker(esc, return_marker)) {
+                s_esc_field = field;    /* until the focus moves on (ret_watch) */
+                add_marker(field, focus_watch);
+            }
         }
         return;
     }
@@ -1176,6 +1279,11 @@ static void way_back(lv_obj_t *obj);
 static void on_touch(lv_event_t *e)
 {
     ring_show(false);
+    if (s_group) {
+        ret_watch();                    /* what the last touch did, before this one counts */
+        s_ret_armed = false;
+        ret_arm();
+    }
     lv_obj_t *o = lv_event_get_param(e);
     if (!s_group || !o || !is_textarea(o) || !usable(o) || !inside(o, front_scope())) {
         return;
@@ -1720,6 +1828,7 @@ static void way_back(lv_obj_t *obj)
         s_page_index = index_of(cur);
         s_page_lost = false;
         add_marker(cur, focus_watch);
+        ret_arm();
     }
 }
 

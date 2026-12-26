@@ -198,9 +198,17 @@ void gfx_register_cmds(void);
  *     on it, Tab and the arrows move away, and it works again once enabled;
  *   - is deleted (a list rebuilt), or is disabled and not a plain button: the control now at its
  *     place, else the nearest that is neither a text field nor a way out, else a text field, else Back.
+ * While the focus is on Return to Sentinel, which no page switch hides (Esc in a text field puts it there),
+ * it moves as for a hidden control when:
+ *   - the field Esc was pressed in is hidden or deleted, by a tap or by code;
+ *   - after a touch, or while a dialog was open, the page changed: a control, or a container with something
+ *     in it, came or went, or another tab or choice is checked. A tap that changes nothing leaves the focus.
+ * It stays there when the app put it there (gfx_kbd_focus()), and when the user moved it there with the keys
+ * and has not touched the screen since. A page that redraws the same controls for another tab without
+ * LV_STATE_CHECKED on that tab is not noticed: call gfx_kbd_focus() on the tab.
  * Gaps, where Return to Sentinel is left with the page's focus: a control that hides itself and opens a
- * dialog in the same handler; a loading page with nothing else on it when a dialog opens, or the keyboard
- * goes, before its content shows. Call gfx_kbd_focus() on a control of the page first.
+ * dialog in the same handler; a loading page with nothing else on it when the keyboard goes before its
+ * content shows. Call gfx_kbd_focus() on a control of the page first.
  * So only a hidden control sends the focus to a page's Back. An app that wants a field focused after a
  * switch calls gfx_kbd_focus() on it.
  * While a dropdown's list is open the group is not rebuilt; it is once the list closes.
