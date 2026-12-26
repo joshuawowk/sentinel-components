@@ -9,6 +9,9 @@
  *     a chosen one, and the theme's lv_list.
  * A tap on a row (or Enter on it) marks it chosen; a row action shows a toast. Esc or Return to Sentinel
  * leaves. Compare a screenshot with the launcher's Library (list mode) and Storage page.
+ *
+ * The console command `lvassert` fails an LVGL assertion on purpose, to check that it panics and leaves a crash
+ * record (sapp_gfx/lvgl_assert.h). Only here: no app has it.
  */
 #include <stdio.h>
 #include "esp_log.h"
@@ -17,6 +20,7 @@
 #include "gfx.h"
 #include "gfx_theme.h"
 #include "sapp.h"
+#include "sapp_console.h"
 
 static const char *TAG = "gallery";
 
@@ -94,6 +98,23 @@ static void compact_rows(lv_obj_t *card)
     }
 }
 
+/* As a press handler of an app with a NULL object: on the UI task, with the screen locked. */
+static void fail_assertion(void *arg)
+{
+    (void)arg;
+    lv_obj_get_child(NULL, 0);
+}
+
+static void cmd_lvassert(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    console_ok("lvassert: the app panics now");
+    gfx_lock();
+    lv_async_call(fail_assertion, NULL);
+    gfx_unlock();
+}
+
 void app_main(void)
 {
     gfx_early_init();
@@ -113,6 +134,7 @@ void app_main(void)
     }
     board_touch_init();
     gfx_init();
+    console_register("lvassert", "lvassert: fail an LVGL assertion on purpose (this test app only)", cmd_lvassert);
     gfx_register_cmds();                /* shot, tap, drag, settle: the bench takes its screenshots with them */
 
     gfx_lock();

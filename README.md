@@ -502,6 +502,18 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   and two files of `sapp_espflash` (`flash_port.c`, the loader port, and `resetseq.c`) with only
   esp-serial-flasher's ESP32-C5 stub, to stay small; the field probes are meant to share it. `CONFIG_SAPP_USBSERIAL_FTDI=n` leaves the FTDI driver out (1.4 KB).
 
+## Failed LVGL assertions
+
+LVGL checks its arguments and its allocations (a NULL object, no memory). Its own answer to a failed check is
+`while (1);`: with LVGL's log off nothing is printed, the UI task keeps the screen lock, and the app freezes with no
+trace. In an app with `sapp_gfx` it panics instead, with `assert failed: LVGL <file>:<line> (assertion)`, a backtrace
+and a crash record (`crashlog`, core dump), and the app restarts.
+
+- **Nothing to set:** `sapp_gfx/CMakeLists.txt` gives LVGL the handler (`lvgl_assert.cmake`, `lvgl_assert.h`). An app
+  that sets `CONFIG_LV_ASSERT_HANDLER_INCLUDE` to a header of its own keeps that one, and the build warns about it.
+- **Size:** about 13 KB of the app's image (13,168 and 12,960 bytes in two apps).
+- **Test:** `tests/host/test_lvgl_assert.c`; on a Tab5 the console command `lvassert` of `test_apps/theme_gallery`.
+
 ## Theme
 
 `gfx_init()` applies the Sentinel theme, so an app looks like the launcher: dark, amber accent, flat
