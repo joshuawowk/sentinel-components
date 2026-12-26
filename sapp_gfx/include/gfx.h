@@ -201,8 +201,14 @@ void gfx_register_cmds(void);
  * While the focus is on Return to Sentinel, which no page switch hides (Esc in a text field puts it there),
  * it moves as for a hidden control when:
  *   - the field Esc was pressed in is hidden or deleted, by a tap or by code;
- *   - after a touch, or while a dialog was open, the page changed: a control, or a container with something
- *     in it, came or went, or another tab or choice is checked. A tap that changes nothing leaves the focus.
+ *   - within 0.6 s of a touch, of a key or touch in a dialog, or of a dialog opening or closing, the page
+ *     changed: a control, or a container with something in it, came or went, or another tab or choice is
+ *     checked. A tap that changes nothing leaves the focus, and so does a list that a timer refills later.
+ * A text field or another control that reads keys is passed over there if it was on the page before (a console
+ * beside the tabs): the page's other controls come first. If there are none, the focus goes to it when the page
+ * was switched, and stays on Return to Sentinel while the field Esc was pressed in is still shown.
+ * A page built later than 0.6 s after the tap, with that field still shown and no tab checked at the tap, is not
+ * noticed: call gfx_kbd_focus() on one of its controls when it is ready.
  * It stays there when the app put it there (gfx_kbd_focus()), and when the user moved it there with the keys
  * and has not touched the screen since. A page that redraws the same controls for another tab without
  * LV_STATE_CHECKED on that tab is not noticed: call gfx_kbd_focus() on the tab.
