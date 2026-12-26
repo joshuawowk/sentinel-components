@@ -41,3 +41,5 @@ void net_wifi_radio_gone(void);
 bool net_wifi_radio_registered(void);
 /* net_c5.c (CONFIG_SAPP_NET_C5): open the C5 and register it as the second radio; from net_start(). */
 void net_c5_start(bool eth_only);
+/* net_c5.c: something has looked for a C5 long enough to say that there is none: net_start(), or the app itself. */
+bool net_c5_looked(void);
