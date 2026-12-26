@@ -40,9 +40,9 @@ static int s_nexit;
  * console. A session that crashed or restarted may have left one running - a TinyUSB
  * device on OTG FS, a USB host on the HS controller with its DMA - and their resets live in
  * LP_AON_CLKRST, which a software reset leaves alone. Register writes only: also called
- * from the panic handler (crashlog.c).
+ * from the panic handler (crashlog.c) and as the last step of leaving, so in IRAM.
  */
-void sapp_usb_hw_reset(void)
+void IRAM_ATTR sapp_usb_hw_reset(void)
 {
     if (HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg11_sys_clk_en) {
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg11 = 1;
@@ -158,9 +158,17 @@ static void __attribute__((noreturn)) restart_quietly(void)
  *     reset opens again, and the launcher needs; and the main watchdog's that guards the ROM's start,
  *   - it clears the marker (LP_STORE15), so whatever the reset's reason, the launcher starts and the
  *     crash guard counts nothing,
- *   - it resets the digital core, not only the CPUs: peripherals and their DMA stop, as when the launcher
- *     starts an app. The low-power domain stays as it is. Should that reset not come, the interrupt
- *     watchdog (on in ESP-IDF's defaults) causes the same one, as interrupts are off.
+ *   - it resets the USB controllers and the SD card host, whose resets live in the low-power domain and
+ *     whose DMA would otherwise write into the launcher as it starts (a USB host left running, an SD write),
+ *   - it resets the digital core, not only the CPUs: the other peripherals and their DMA stop, as when the
+ *     launcher starts an app. The low-power domain stays as it is.
+ * In that order: whatever hangs after the marker is cleared, the next boot is the launcher. Registers only,
+ * no flash, PSRAM or lock: the cache may be off, and the other core runs on until the core reset. It is not
+ * stalled: the stall is a register of the low-power domain, which outlives the core reset, and an app that
+ * leaves from core 1 would hand the ROM a core 0 that never starts. Should the core reset not come, the
+ * interrupt watchdog (on in ESP-IDF's defaults) ends the app: its first stage panics on the other core (CPU
+ * reset, reason 12, hint 5), the launcher starts and shows a crash; if that core is stuck too, its second
+ * stage resets the digital core.
  * A panic comes through here too, on its way to the old reset: ESP-IDF has then left its reset hint
  * (bit 31 of LP_STORE6), and the marker must stay for the bootloader to count the crash. In IRAM for the
  * same reason.
@@ -182,6 +190,9 @@ void IRAM_ATTR __wrap_esp_restart_noos(void)
     HP_SYS_CLKRST.soc_clk_ctrl2.reg_timergrp0_apb_clk_en = 1;
     HP_SYS_CLKRST.peri_clk_ctrl20.reg_timergrp0_wdt_clk_en = 1;
     REG_WRITE(LP_SYSTEM_REG_LP_STORE15_REG, 0);
+    sapp_usb_hw_reset();
+    LP_AON_CLKRST.hp_sdmmc_emac_rst_ctrl.rst_en_sdmmc = 1;
+    LP_AON_CLKRST.hp_sdmmc_emac_rst_ctrl.rst_en_sdmmc = 0;
     esp_rom_software_reset_system();
     while (1) {
     }

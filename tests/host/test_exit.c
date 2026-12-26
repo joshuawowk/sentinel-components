@@ -13,7 +13,6 @@ esp_err_t handoff_write(const char *app, const char *arg);
 esp_err_t handoff_write_leaving(const char *app, const char *arg);
 
 struct fake_hp_sys HP_SYS_CLKRST;
-struct fake_lp_aon LP_AON_CLKRST;
 struct fake_lp_sys LP_SYS;
 struct fake_usj USB_SERIAL_JTAG;
 uint32_t fake_lp_store[16];
@@ -27,6 +26,25 @@ static void step(const char *w)
 {
     strcat(s_steps, s_steps[0] ? " " : "");
     strcat(s_steps, w);
+}
+
+/* The resets in the low-power domain. A step when one is put on, "+" when it is let go again. */
+struct fake_lp_aon *fake_lp_aon(void)
+{
+    static struct fake_lp_aon regs, seen;
+    const struct { int *now, *was; const char *on, *off; } r[] = {
+        {&regs.hp_usb_clkrst_ctrl1.rst_en_usb_otg11, &seen.hp_usb_clkrst_ctrl1.rst_en_usb_otg11, "usb-fs", "+"},
+        {&regs.hp_usb_clkrst_ctrl1.rst_en_usb_otg20, &seen.hp_usb_clkrst_ctrl1.rst_en_usb_otg20, "usb-hs", "+"},
+        {&regs.hp_sdmmc_emac_rst_ctrl.rst_en_sdmmc, &seen.hp_sdmmc_emac_rst_ctrl.rst_en_sdmmc, "sd", "+"},
+    };
+    for (size_t i = 0; i < sizeof(r) / sizeof(r[0]); i++) {
+        if (*r[i].now != *r[i].was) {
+            step(*r[i].now ? r[i].on : r[i].off);
+            CHECK(fake_lp_store[15] == 0);  /* disarmed first: a hang here ends in the launcher */
+            *r[i].was = *r[i].now;
+        }
+    }
+    return &regs;
 }
 
 #ifdef WITH_PARTS
@@ -75,7 +93,7 @@ void vTaskDelay(TickType_t t) { (void)t; step("delay"); }
 
 #define MARKER 0x53454E54u
 #define HINT_PANIC 0x80040004u
-static bool s_sentinel, s_panic;
+static bool s_sentinel, s_panic, s_usb_host;
 static const esp_partition_t VIEW = {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x100000, "app"};
 const esp_partition_t *esp_ota_get_running_partition(void) { return s_sentinel ? &VIEW : NULL; }
 
@@ -96,6 +114,9 @@ void esp_rom_software_reset_system(void)
     bool gates = HP_SYS_CLKRST.soc_clk_ctrl0.reg_psram_sys_clk_en && HP_SYS_CLKRST.peri_clk_ctrl00.reg_psram_pll_clk_en &&
                  HP_SYS_CLKRST.peri_clk_ctrl00.reg_psram_core_clk_en && HP_SYS_CLKRST.soc_clk_ctrl2.reg_timergrp0_apb_clk_en &&
                  HP_SYS_CLKRST.peri_clk_ctrl20.reg_timergrp0_wdt_clk_en;
+    fake_lp_aon();
+    step(HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en || HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg11_sys_clk_en
+             ? "USB-CLOCKED" : "usb-off");
     step(gates ? "gates-open" : "GATES-CLOSED");
     step(fake_lp_store[15] ? "ARMED" : "disarmed");
     step("core-reset");
@@ -125,6 +146,7 @@ static void fresh(void)
     memset(&HP_SYS_CLKRST, 0, sizeof(HP_SYS_CLKRST));     /* an app without PSRAM: its gates are closed */
     memset(fake_lp_store, 0, sizeof(fake_lp_store));
     fake_lp_store[15] = MARKER;
+    HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en = s_usb_host;
     sapp_on_exit(app_exit);
     sapp_on_exit(late_exit);
 }
@@ -143,10 +165,15 @@ int main(void)
     /* Under Sentinel the way to the launcher ends in the app's own core reset, disarmed. */
     s_sentinel = true;
     LEAVE(sapp_return_to_launcher());
-    STEPS(CAM "late app-saves erase-otadata " UI "delay restart irq-off gates-open disarmed core-reset");
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart irq-off sd + usb-off gates-open disarmed core-reset");
+    /* A USB host left running: its controller is reset after interrupts are off and before the core reset. */
+    s_usb_host = true;
+    LEAVE(sapp_return_to_launcher());
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart irq-off usb-hs + sd + usb-off gates-open disarmed core-reset");
+    s_usb_host = false;
     LEAVE(sapp_handoff("sentinel-kvm", "x"));
     STEPS(CAM "erase-mailbox write-mailbox " CAM "late app-saves erase-otadata " UI
-              "delay restart irq-off gates-open disarmed core-reset");
+              "delay restart irq-off sd + usb-off gates-open disarmed core-reset");
     /* A restart of the app itself stays armed: the bootloader starts it again. */
     LEAVE(sapp_restart());
     STEPS(CAM "late app-saves " UI "delay restart cpu-reset");

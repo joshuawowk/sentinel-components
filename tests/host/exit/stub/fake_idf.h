@@ -83,9 +83,12 @@ extern uint32_t fake_lp_store[16];
 #define IRAM_ATTR
 void rv_utils_intr_global_disable(void);
 void esp_rom_software_reset_system(void);
-extern struct fake_lp_aon {
+struct fake_lp_aon {
     struct { int usb_otg11_48m_clk_en; } hp_usb_clkrst_ctrl0;
     struct { int rst_en_usb_otg11, rst_en_usb_otg20, rst_en_usb_otg20_phy, usb_otg20_phyref_clk_en; } hp_usb_clkrst_ctrl1;
-} LP_AON_CLKRST;
+    struct { int rst_en_sdmmc; } hp_sdmmc_emac_rst_ctrl;
+};
+struct fake_lp_aon *fake_lp_aon(void);      /* called before every access: the test sees each write, in order */
+#define LP_AON_CLKRST (*fake_lp_aon())
 extern struct fake_lp_sys { struct { int sw_hw_usb_phy_sel, sw_usb_phy_sel; } usb_ctrl; } LP_SYS;
 extern struct fake_usj { struct { int usb_pad_enable; } conf0; } USB_SERIAL_JTAG;
