@@ -46,12 +46,16 @@ const char *net_c5_state_text(net_c5_state_t s)
     }
 }
 
-const char *net_c5_console_word(net_c5_state_t s, bool looked, const char **text)
+const char *net_c5_console_word(net_c5_state_t s, net_c5_look_t look, const char **text)
 {
     static const char *const words[] = {"none", "off", "app", "absent", "wait", "other", "ready"};
-    if (s == NET_C5_ABSENT && !looked) {
+    if (s == NET_C5_ABSENT && look == NET_C5_LOOK_NOT_YET) {
         *text = "C5 not checked yet.";
         return "unchecked";
+    }
+    if (s == NET_C5_ABSENT && look == NET_C5_LOOK_FAILED) {
+        *text = "C5 check failed: the link to it did not start.";
+        return "failed";
     }
     *text = net_c5_state_text(s);
     return words[s];

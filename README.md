@@ -421,7 +421,7 @@ Wi-Fi radios").
 - **Test:** `test_apps/c5_wifi` is a probe app built the way an app adopts the C5, and
   `test_c5_wifi.sh` its device test (a C5 on the Tab5's USB-A port or wiring);
   `tests/host/test_net_pick.c` covers the choice itself (`sapp_net/net_pick.c`, plain C),
-  `test_net_c5.c` the C5's states and the scan merge, `test_radio_share.c` the claim rule.
+  `test_net_c5.c` the C5's states and the scan merge, `test_net_c5_look.c` when an absent C5 is known, `test_radio_share.c` the claim rule.
 
 ## VPN (WireGuard)
 

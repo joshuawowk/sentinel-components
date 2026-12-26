@@ -24,6 +24,7 @@ static int s_id = -1;
 static volatile bool s_off;             /* setting c5_wifi off, or net = eth */
 static volatile bool s_app;             /* the app had opened the link before net_start() */
 static volatile uint32_t s_look_ms;     /* when net_start() opened the link, 0: not */
+static volatile bool s_look_failed;     /* net_start() could not open it */
 static int64_t s_open_since;            /* ms; the link open and silent since, 0: not */
 
 static void changed(void *ctx, bool up)
@@ -62,11 +63,12 @@ void net_c5_start(bool eth_only)
         return;
     }
     if (e != ESP_OK) {
+        s_look_failed = true;
         ESP_LOGW(TAG, "C5 Wi-Fi: no link (%s)", esp_err_to_name(e));
         return;
     }
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-    s_look_ms = now ? now : 1;
+    s_look_ms = now ? now : UINT32_MAX;     /* a millisecond ago, not one ahead */
     radio_on_claim(claimed, NULL);
     e = radio_wifi_netif_start(&(radio_wifi_netif_cfg_t){.on_change = changed});
     if (e != ESP_OK) {
@@ -78,10 +80,13 @@ void net_c5_start(bool eth_only)
     ESP_LOGI(TAG, "C5 Wi-Fi: looking for the C5 on %s", rc.link == RADIO_LINK_USB ? "USB-A" : "the UART");
 }
 
-bool net_c5_looked(void)
+net_c5_look_t net_c5_look(void)
 {
     uint32_t since = s_look_ms;
-    return radio_claimed() || (since && (uint32_t)(esp_timer_get_time() / 1000) - since >= NET_C5_LOOK_MS);
+    if (radio_claimed() || (since && (uint32_t)(esp_timer_get_time() / 1000) - since >= NET_C5_LOOK_MS)) {
+        return NET_C5_LOOK_DONE;
+    }
+    return s_look_failed ? NET_C5_LOOK_FAILED : NET_C5_LOOK_NOT_YET;
 }
 
 net_c5_state_t net_c5_state(void)
@@ -113,9 +118,9 @@ void net_c5_start(bool eth_only)
     (void)eth_only;
 }
 
-bool net_c5_looked(void)
+net_c5_look_t net_c5_look(void)
 {
-    return true;                /* never absent here */
+    return NET_C5_LOOK_DONE;    /* never absent here */
 }
 
 net_c5_state_t net_c5_state(void)

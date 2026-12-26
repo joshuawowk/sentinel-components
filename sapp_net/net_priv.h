@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include "esp_netif.h"
 #include "sapp_net.h"
+#include "net_c5_rule.h"
 
 /* eth_usb.c: Ethernet got an address (true) or lost its link or adapter (false). Posts an
  * event; net.c acts on it on the event task, in line with the Wi-Fi events. False if the
@@ -41,5 +42,6 @@ void net_wifi_radio_gone(void);
 bool net_wifi_radio_registered(void);
 /* net_c5.c (CONFIG_SAPP_NET_C5): open the C5 and register it as the second radio; from net_start(). */
 void net_c5_start(bool eth_only);
-/* net_c5.c: something has looked for a C5 long enough to say that there is none: net_start(), or the app itself. */
-bool net_c5_looked(void);
+/* net_c5.c: whether something has looked for a C5 long enough to say that there is none: net_start(), or the app
+ * itself. */
+net_c5_look_t net_c5_look(void);

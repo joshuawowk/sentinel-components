@@ -138,7 +138,7 @@ static void cmd_wifi(int argc, char **argv)
     char wip[16];
     net_wifi_ip(wip);
     const char *c5text;
-    const char *c5 = net_c5_console_word(net_c5_state(), net_c5_looked(), &c5text);
+    const char *c5 = net_c5_console_word(net_c5_state(), net_c5_look(), &c5text);
     console_line("c5 %s: %s", c5, c5text);
     console_ok("wifi %s ssid \"%s\" ip %s rssi %d radio %s wifi_ip %s c6 %s host %s ps %s tcp_kicks %lu",
                names[net_state()], net_ssid(), ip[0] ? ip : "-", net_rssi(), net_wifi_radio_key(net_wifi_radio()),

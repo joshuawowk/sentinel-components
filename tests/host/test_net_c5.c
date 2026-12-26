@@ -32,10 +32,15 @@ static void test_console_word(void)
 {
     static const char *const words[] = {"none", "off", "app", "absent", "wait", "other", "ready"};
     const char *t = NULL;
-    CHECK(!strcmp(net_c5_console_word(NET_C5_ABSENT, false, &t), "unchecked") && !strcmp(t, "C5 not checked yet."));
+    CHECK(!strcmp(net_c5_console_word(NET_C5_ABSENT, NET_C5_LOOK_NOT_YET, &t), "unchecked") &&
+          !strcmp(t, "C5 not checked yet."));
+    CHECK(!strcmp(net_c5_console_word(NET_C5_ABSENT, NET_C5_LOOK_FAILED, &t), "failed") && strstr(t, "failed"));
     for (int s = NET_C5_NONE; s <= NET_C5_READY; s++) {
-        for (int looked = s == NET_C5_ABSENT; looked < 2; looked++) {
-            CHECK(!strcmp(net_c5_console_word((net_c5_state_t)s, looked, &t), words[s]));
+        for (int look = NET_C5_LOOK_NOT_YET; look <= NET_C5_LOOK_FAILED; look++) {
+            if (s == NET_C5_ABSENT && look != NET_C5_LOOK_DONE) {
+                continue;
+            }
+            CHECK(!strcmp(net_c5_console_word((net_c5_state_t)s, (net_c5_look_t)look, &t), words[s]));
             CHECK(!strcmp(t, net_c5_state_text((net_c5_state_t)s)));
         }
     }
