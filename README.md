@@ -50,7 +50,10 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   in view. A text field gets it only when there is no such control, and Return to Sentinel, where another Enter would
   leave the app, only when it is alone. The same when the focus sat on Return to Sentinel (Esc in a field puts it
   there) and a tap switches the page within 0.6 s. A
-  button that disables itself keeps the focus, and a rebuilt list keeps its place (`gfx.h`). A field with a "Show password" control is marked with `gfx_kbd_mark_secret()`, so the
+  button that disables itself keeps the focus, and a rebuilt list keeps its place (`gfx.h`).
+  A touch hides the focus ring, and the next Enter or Space only shows it again; pressed once more it acts (since
+  v0.33.0). So a script that sends `tap` and then `kbd key 0x28` for a button sends the key twice, or Tab first; the
+  same for its first key on a Tab5 with no keyboard, and after a minute without keys. Text fields take Enter at once. A field with a "Show password" control is marked with `gfx_kbd_mark_secret()`, so the
   console's `kbd` never prints it.
   A terminal that needs every key (Ctrl chords, Tab, Esc, function keys) registers its view with
   `gfx_kbd_set_raw()` and hands one key back as its way out, which then presses the control

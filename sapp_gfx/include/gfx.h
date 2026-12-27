@@ -184,6 +184,13 @@ void gfx_register_cmds(void);
  *     first time;
  *   - on-screen keyboards (lv_keyboard) are hidden while the keyboard is attached.
  *
+ * A key never presses or changes a control that no ring marks (since v0.33.0, issue 151). A touch hides the ring,
+ * and with no A164 there is none until a remote keyboard's first key, also a minute after its last one. The next
+ * Enter or Space, or an arrow on a slider or a roller, then only shows the ring (and scrolls the control into view);
+ * pressed again it acts. That holds for a dialog's default button too, when a tap opened the dialog.
+ * At once, as before: Esc, the keys that move the focus, every key of a control that reads keys (a text field, a
+ * PIN pad, gfx_kbd_set_raw()), an open dropdown's list, and a control as large as the screen.
+ *
  * On a page that had the focus, when the focused control (or the one a dialog was opened from):
  *   - is hidden, or another screen is loaded (a page or tab switch): the focus goes to what the app
  *     last gave gfx_kbd_focus(), if it is there; else to a control that reads keys itself (not a
@@ -300,7 +307,8 @@ bool gfx_kbd_present(void);
  */
 void gfx_kbd_remote_key(uint8_t usage, uint8_t modifier);
 /* Queue an LVGL key (LV_KEY_* or a character, UTF-8 bytes packed in memory order) for the
- * focused control as if typed, bypassing the navigation above. Any task; test automation. */
+ * focused control as if typed, bypassing the navigation above (Enter acts with no ring, too). Any task; test
+ * automation. */
 bool gfx_kbd_inject(uint32_t lv_key);
 /* Offer, once each time the keyboard is attached, to turn the screen to face it (rotation 1).
  * on_turn(quarter_turns) runs after turning, to save the setting. Off unless called. */

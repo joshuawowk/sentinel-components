@@ -41,6 +41,7 @@ static lv_indev_t *s_indev;
 static lv_group_t *s_group;
 static lv_style_t s_focus_style;
 static bool s_ring_hidden;          /* the screen was touched since the last key */
+static bool s_ring_off = true;      /* no keyboard, so no ring: until the A164 attaches or a remote key comes */
 static lv_obj_t *s_scope;               /* what the group covers */
 static lv_obj_t *s_cands[MAX_CANDS];    /* the group's members, compared by address only */
 static int s_ncands;
@@ -1304,7 +1305,8 @@ static void jump_to(char c)
  * The outline says where the keyboard is, so it is drawn after a key and hidden when the
  * screen is touched: a touch does not move the keyboard focus (below), and the outline would
  * go on marking a control the user is not using, even the rail button of another page. The
- * focus itself stays; the next key shows it where it was.
+ * focus itself stays; the next key shows it where it was, and does nothing else if it would act
+ * on that control (acts_on()).
  */
 static void ring_show(bool show)
 {
@@ -1376,6 +1378,47 @@ static void on_touch(lv_event_t *e)
     }
 }
 
+/* A control as large as the screen (a full-screen view): its ring would be drawn outside the screen. */
+static bool fills_screen(lv_obj_t *o)
+{
+    lv_area_t a, scr;
+    lv_obj_get_coords(o, &a);
+    lv_obj_get_coords(lv_screen_active(), &scr);
+    return a.x1 <= scr.x1 && a.y1 <= scr.y1 && a.x2 >= scr.x2 && a.y2 >= scr.y2;
+}
+
+/*
+ * `k` would press `f` or change its value. When no ring marked `f` as the key came (a touch hid it, or there was no
+ * keyboard), such a key only shows the ring (issue 151). Not in a control that reads keys: a text field has its
+ * cursor, and the header of a full-screen view draws its own ring. Nor in an open dropdown, whose list is in front.
+ */
+static bool acts_on(lv_obj_t *f, uint8_t k)
+{
+    if (takes_keys(f) || fills_screen(f)) {
+        return false;
+    }
+    switch (k) {
+    case K_ENTER:
+    case K_KP_ENTER:
+    case K_SPACE:
+#if LV_USE_DROPDOWN
+        return !lv_obj_check_type(f, &lv_dropdown_class) || !lv_dropdown_is_open(f);
+#else
+        return true;
+#endif
+    case K_LEFT:
+    case K_RIGHT:
+        return is_slider(f);
+#if LV_USE_ROLLER
+    case K_UP:
+    case K_DOWN:
+        return lv_obj_check_type(f, &lv_roller_class);
+#endif
+    default:
+        return false;
+    }
+}
+
 /*
  * One key press. Navigation is done here; keys LVGL itself should see (text,
  * cursor, Enter on a control, Tab) are returned to be delivered through the indev.
@@ -1384,6 +1427,8 @@ static void on_touch(lv_event_t *e)
 static uint32_t handle(board_kbd_event_t ev)
 {
     lv_display_trigger_activity(NULL);          /* an app's screen policy wakes it */
+    bool unmarked = s_ring_hidden || s_ring_off;
+    s_ring_off = false;
     ring_show(true);
     lv_obj_t *scope = front_scope();
     lv_obj_t *any = find_marked(scope, anykey_marker);
@@ -1403,6 +1448,11 @@ static uint32_t handle(board_kbd_event_t ev)
         return 0;
     }
     bool raw = r >= 0;
+    if (unmarked && f && acts_on(f, k)) {
+        lv_obj_scroll_to_view_recursive(f, LV_ANIM_ON);     /* the touch may have scrolled it away */
+        s_rep.keycode = 0;                      /* held down, it does not act either */
+        return 0;
+    }
     /* These may open, close or rebuild what is on screen, so the group is rebuilt at the next sync.
      * Not for a dropdown that takes them itself: Enter or Space opens its list or picks from it, Esc
      * closes the open list. Rebuilding sends the dropdown DEFOCUSED, and LVGL closes the list on it,
@@ -1663,7 +1713,11 @@ static void tick(lv_timer_t *t)
     bool present = kbd_present();
     if (present != s_connected) {
         s_connected = present;
+        if (board_kbd_present()) {
+            s_ring_off = false;     /* the A164 shows the ring as it attaches, a remote keyboard with its first key */
+        }
         if (!present) {
+            s_ring_off = true;
             s_resume_focus = s_focus_lost ? NULL : lv_group_get_focused(s_group);
             s_resuming = true;
             lv_group_remove_all_objs(s_group);      /* no focus outlines without a keyboard */
