@@ -510,6 +510,15 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   and two files of `sapp_espflash` (`flash_port.c`, the loader port, and `resetseq.c`) with only
   esp-serial-flasher's ESP32-C5 stub, to stay small; the field probes are meant to share it. `CONFIG_SAPP_USBSERIAL_FTDI=n` leaves the FTDI driver out (1.4 KB).
 
+## Wi-Fi receive memory
+
+Data that an app has not read yet waits in internal RAM, up to one TCP window for each open connection: ESP-Hosted
+copies each packet with a plain `malloc()`, which stays internal below `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` (4096).
+Four video streams with a 32 KB window held 133 KB, with 63 KB of internal RAM left (CCTV Monitor, 2026-12-13, issue
+133). An app that keeps several connections open sets a 16 KB window, as CCTV Monitor does since its v0.3.3:
+`CONFIG_LWIP_TCP_WND_DEFAULT=16384` and `CONFIG_LWIP_TCP_RECVMBOX_SIZE=16`. The 65534 in `test_apps/` suits one fast
+download at a time.
+
 ## SD card and Wi-Fi on one controller
 
 The microSD card (slot 0) and the ESP32-C6 (slot 1) share the ESP32-P4's one SDMMC controller. `tab5_board` handles
