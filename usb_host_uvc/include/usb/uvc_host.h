@@ -229,7 +229,8 @@ esp_err_t uvc_host_install(const uvc_host_driver_config_t *driver_config);
  * @return
  *      - ESP_OK on success
  *      - ESP_ERR_INVALID_STATE if the driver is not installed or not all streams are closed
- *      - ESP_ERR_NOT_FINISHED if teardown does not complete within the internal timeout
+ *      - ESP_ERR_NOT_FINISHED if teardown does not complete within the internal timeout, or a device has not
+ *        answered a control request and is still plugged in (Sentinel patch); try again once it is unplugged
  */
 esp_err_t uvc_host_uninstall(void);
 
@@ -523,6 +524,9 @@ esp_err_t uvc_host_stream_stop(uvc_host_stream_hdl_t stream_hdl);
 
 /**
  * @brief Close a UVC stream and release its resources.
+ *
+ * Sentinel patch: a device that has not answered a control request stays open in the USB host library until it
+ * answers or is unplugged. The stream is gone all the same; opening the device again fails until then.
  *
  * @param[in] stream_hdl UVC handle obtained from uvc_host_stream_open().
  *

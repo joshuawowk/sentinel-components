@@ -337,6 +337,15 @@ target_include_directories(test_touch_io PRIVATE ${CMAKE_CURRENT_LIST_DIR}/touch
                            ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_touch_io COMMAND test_touch_io)
 
+# usb_host_uvc's control requests (uvc_host.c, included) to a camera that answers late or never, over a model of the
+# USB host library. The driver is Espressif's, not clean under -Wextra.
+set(UVC ${CMAKE_CURRENT_LIST_DIR}/../../usb_host_uvc)
+add_executable(test_uvc_ctrl test_uvc_ctrl.c)
+target_include_directories(test_uvc_ctrl PRIVATE ${CMAKE_CURRENT_LIST_DIR}/uvc/stub ${CMAKE_CURRENT_LIST_DIR}/stubs
+                           ${UVC}/include ${UVC}/include/esp_private ${UVC}/private_include)
+target_compile_options(test_uvc_ctrl PRIVATE -Wno-sign-compare -Wno-unused-parameter)
+add_test(NAME test_uvc_ctrl COMMAND test_uvc_ctrl)
+
 # sapp_thread's plain-C layers: HDLC-lite and FCS, the Spinel start check, the dataset TLV codec.
 set(THREAD ${CMAKE_CURRENT_LIST_DIR}/../../sapp_thread)
 add_executable(test_thread test_thread.c ${THREAD}/spinel_link.c ${THREAD}/thread_codec.c)

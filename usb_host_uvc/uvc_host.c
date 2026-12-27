@@ -40,6 +40,13 @@ static const char *TAG = "uvc";
 #define UVC_CTRL_MAX_ATTEMPTS    3
 #define UVC_CTRL_RETRY_DELAY_MS  10
 
+/* Sentinel patch: a control request that the device never answers. The USB host library offers no way to take a
+ * request back from endpoint 0 (usb_host_endpoint_halt() and the others refuse it): it comes back when the device
+ * answers after all or is unplugged. Until then the driver sends no other request, and a device it belongs to is not
+ * closed, because usbh_dev_close() asserts that no request is in flight. Closing waits this long for it; after that
+ * ctrl_xfer_cb() closes the device when the request comes back. */
+#define UVC_CTRL_CLOSE_WAIT_MS   1000
+
 // UVC spinlock
 portMUX_TYPE uvc_lock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -60,6 +67,9 @@ typedef struct {
     EventGroupHandle_t driver_status;           /*!< Holds status of the driver */
     usb_transfer_t *ctrl_transfer;              /*!< CTRL (endpoint 0) transfer */
     SemaphoreHandle_t ctrl_mutex;               /*!< CTRL mutex */
+    bool ctrl_late;                             /*!< The last CTRL request timed out and ctrl_transfer's semaphore was not taken since. Protected by ctrl_mutex (Sentinel patch) */
+    bool ctrl_in_flight;                        /*!< ctrl_transfer is with the USB host library. Requires a critical section (Sentinel patch) */
+    usb_device_handle_t ctrl_close_dev;         /*!< Device to close when ctrl_transfer comes back. Requires a critical section (Sentinel patch) */
     uvc_host_driver_event_callback_t user_cb;   /*!< Callback function to handle events */
     void *user_ctx;
     SLIST_HEAD(list_dev, uvc_host_stream_s) uvc_stream_list;   /*!< List of open streams */
@@ -435,6 +445,54 @@ err:
 }
 
 /**
+ * @brief Has the CTRL request that timed out come back? (Sentinel patch)
+ *
+ * Every submitted request gives the semaphore once, so the one of a late request must be taken before the next
+ * request is sent: that request would end at once otherwise, with the data of the late one.
+ *
+ * @note The caller holds ctrl_mutex.
+ * @param[in] uvc_obj UVC driver
+ * @param[in] wait    How long to wait for it
+ * @return true if no request is outstanding
+ */
+static bool uvc_ctrl_returned(uvc_host_driver_t *uvc_obj, TickType_t wait)
+{
+    if (uvc_obj->ctrl_late && xSemaphoreTake((SemaphoreHandle_t)uvc_obj->ctrl_transfer->context, wait) == pdTRUE) {
+        uvc_obj->ctrl_late = false;
+    }
+    return !uvc_obj->ctrl_late;
+}
+
+/**
+ * @brief Leave closing the device to ctrl_xfer_cb(), if a CTRL request to it is still in flight (Sentinel patch)
+ *
+ * Waits up to UVC_CTRL_CLOSE_WAIT_MS for the request first.
+ *
+ * @param[in] dev_hdl USB device
+ * @return false if the caller can close the device now
+ */
+static bool uvc_ctrl_close_later(usb_device_handle_t dev_hdl)
+{
+    bool later = false;
+
+    xSemaphoreTake(p_uvc_host_driver->ctrl_mutex, portMAX_DELAY); // Held for the time of one request at most
+    if (p_uvc_host_driver->ctrl_transfer->device_handle == dev_hdl) {
+        uvc_ctrl_returned(p_uvc_host_driver, pdMS_TO_TICKS(UVC_CTRL_CLOSE_WAIT_MS));
+        UVC_ENTER_CRITICAL();
+        if (p_uvc_host_driver->ctrl_in_flight) {
+            p_uvc_host_driver->ctrl_close_dev = dev_hdl;
+            later = true;
+        }
+        UVC_EXIT_CRITICAL();
+    }
+    xSemaphoreGive(p_uvc_host_driver->ctrl_mutex);
+    if (later) {
+        ESP_LOGW(TAG, "The device has not answered a CTRL request: it is closed when it does or is unplugged");
+    }
+    return later;
+}
+
+/**
  * @brief Helper function that releases resources claimed by UVC device
  *
  * Close underlying USB device, free device driver memory
@@ -448,7 +506,9 @@ static void uvc_device_remove(uvc_stream_t *uvc_stream)
     uvc_transfers_free(uvc_stream);
     uvc_frame_free(uvc_stream);
     // We don't check the error code of usb_host_device_close, as the close might fail, if someone else is still using the device (not all interfaces are released)
-    usb_host_device_close(p_uvc_host_driver->usb_client_hdl, uvc_stream->constant.dev_hdl); // Gracefully continue on error
+    if (!uvc_ctrl_close_later(uvc_stream->constant.dev_hdl)) {
+        usb_host_device_close(p_uvc_host_driver->usb_client_hdl, uvc_stream->constant.dev_hdl); // Gracefully continue on error
+    }
     free(uvc_stream);
 }
 
@@ -732,6 +792,10 @@ esp_err_t uvc_host_uninstall()
 
     xSemaphoreTake(uvc_obj->open_close_mutex, portMAX_DELAY); // Wait for all open/close calls to finish
     xSemaphoreTake(uvc_obj->ctrl_mutex, portMAX_DELAY); // Wait for all CTRL transfers to finish
+
+    // Sentinel patch: neither the transfer nor its device can be given back while a request is in flight
+    ESP_GOTO_ON_FALSE(uvc_ctrl_returned(uvc_obj, pdMS_TO_TICKS(UVC_CTRL_CLOSE_WAIT_MS)), ESP_ERR_NOT_FINISHED,
+                      unblock, TAG, "A device has not answered a CTRL request");
 
     UVC_ENTER_CRITICAL();
     if (SLIST_EMPTY(&uvc_obj->uvc_stream_list)) { // Check that device list is empty (all devices closed)
@@ -1124,6 +1188,18 @@ static void ctrl_xfer_cb(usb_transfer_t *transfer)
 {
     ESP_LOGD(TAG, "ctrl xfer cb");
     assert(transfer->context);
+
+    // Sentinel patch: see UVC_CTRL_CLOSE_WAIT_MS
+    UVC_ENTER_CRITICAL();
+    p_uvc_host_driver->ctrl_in_flight = false;
+    usb_device_handle_t close_dev = p_uvc_host_driver->ctrl_close_dev;
+    p_uvc_host_driver->ctrl_close_dev = NULL;
+    UVC_EXIT_CRITICAL();
+    if (close_dev) {
+        // The USB host library of ESP-IDF 5 takes the request off its count only after it has queued this callback
+        vTaskDelay(pdMS_TO_TICKS(10));
+        usb_host_device_close(p_uvc_host_driver->usb_client_hdl, close_dev); // Refused while another stream uses it
+    }
     xSemaphoreGive((SemaphoreHandle_t)transfer->context);
 }
 
@@ -1142,6 +1218,12 @@ esp_err_t uvc_host_usb_ctrl(uvc_host_stream_hdl_t stream_hdl, uint8_t bmRequestT
     // Take Mutex and fill the CTRL request
     BaseType_t taken = xSemaphoreTake(p_uvc_host_driver->ctrl_mutex, pdMS_TO_TICKS(5000));
     if (!taken) {
+        return ESP_ERR_TIMEOUT;
+    }
+    // Sentinel patch: the buffer below is not ours while an earlier request is still in flight
+    if (!uvc_ctrl_returned(p_uvc_host_driver, 0)) {
+        ESP_LOGD(TAG, "CTRL request 0x%02x not sent: an earlier one is still unanswered", bRequest);
+        xSemaphoreGive(p_uvc_host_driver->ctrl_mutex);
         return ESP_ERR_TIMEOUT;
     }
     usb_setup_packet_t *req = (usb_setup_packet_t *)(p_uvc_host_driver->ctrl_transfer->data_buffer);
@@ -1176,9 +1258,15 @@ esp_err_t uvc_host_usb_ctrl(uvc_host_stream_hdl_t stream_hdl, uint8_t bmRequestT
             vTaskDelay(pdMS_TO_TICKS(UVC_CTRL_RETRY_DELAY_MS));   // Let USBH recover EP0
         }
 
+        UVC_ENTER_CRITICAL();
+        p_uvc_host_driver->ctrl_in_flight = true;
+        UVC_EXIT_CRITICAL();
         const esp_err_t sub = usb_host_transfer_submit_control(p_uvc_host_driver->usb_client_hdl,
                                                                p_uvc_host_driver->ctrl_transfer);
         if (sub != ESP_OK) {
+            UVC_ENTER_CRITICAL();
+            p_uvc_host_driver->ctrl_in_flight = false;
+            UVC_EXIT_CRITICAL();
             // ESP_ERR_INVALID_STATE means the default pipe is still halted from an earlier
             // failure and USBH has not finished recovering it yet. Anything else is our fault.
             if (sub != ESP_ERR_INVALID_STATE) {
@@ -1192,6 +1280,7 @@ esp_err_t uvc_host_usb_ctrl(uvc_host_stream_hdl_t stream_hdl, uint8_t bmRequestT
         }
 
         taken = xSemaphoreTake((SemaphoreHandle_t)p_uvc_host_driver->ctrl_transfer->context, pdMS_TO_TICKS(5000)); // This is a fixed timeout. Every device should be able to respond to CTRL transfer in 5 seconds
+        p_uvc_host_driver->ctrl_late = !taken; // Sentinel patch
         ESP_GOTO_ON_FALSE(taken, ESP_ERR_TIMEOUT, unblock, TAG, "CTRL timeout");
 
         const usb_transfer_status_t status = p_uvc_host_driver->ctrl_transfer->status;
