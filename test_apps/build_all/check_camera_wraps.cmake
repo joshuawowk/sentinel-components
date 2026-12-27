@@ -9,3 +9,7 @@ foreach(f esp_cam_new_csi_ctlr dw_gdma_channel_register_event_callbacks dw_gdma_
         message(FATAL_ERROR "tab5_camera/cam_fix.c: nothing calls ${f}() through --wrap, so a repair is out of use")
     endif()
 endforeach()
+# tab5_board/sd_bus.c: the way out of a stuck SDMMC controller, for the card and for ESP-Hosted.
+if(NOT syms MATCHES " __wrap_sdmmc_host_do_transaction\n")
+    message(FATAL_ERROR "tab5_board/sd_bus.c: nothing calls sdmmc_host_do_transaction() through --wrap")
+endif()
