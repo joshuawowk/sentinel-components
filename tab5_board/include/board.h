@@ -186,6 +186,12 @@ void board_sd_set_max_files(int n);
  * mount falls back to SPI (slower, but the same files).
  */
 bool board_sd_is_spi(void);
+/* How often the SDMMC controller (card and ESP32-C6) had stopped and was brought back since the start: by its clock, by
+ * a reset, or not at all (sd_bus.c). */
+typedef struct {
+    unsigned clock, reset, failed;
+} board_sdmmc_repairs_t;
+void board_sdmmc_repairs(board_sdmmc_repairs_t *out);
 void board_sd_unmount(void);
 bool board_sd_mounted(void);
 uint64_t board_sd_size_bytes(void);
