@@ -517,6 +517,7 @@ esp_err_t board_touch_init(void)
         io_cfg.scl_speed_hz = 400000;
         touch_io_timeout(&io_cfg);
         ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(board_i2c(), &io_cfg, &io), TAG, "touch io");
+        touch_io_guard_st712x(io);
         ESP_RETURN_ON_ERROR(esp_lcd_touch_new_i2c_st7123(io, &cfg, &s_touch), TAG, "st7123 touch");
     }
     return ESP_OK;
