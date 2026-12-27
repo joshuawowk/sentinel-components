@@ -1,7 +1,8 @@
 /*
- * tab5_board/sd_bus.c over a fake SDMMC controller: a controller that stopped taking commands is brought back for both
- * slots and the transaction runs once more, an ordinary timeout (no card, no C6) is left alone, and before a restart
- * the card's transfer ends and no other starts.
+ * tab5_board/sd_bus.c over a fake SDMMC controller. A controller that stopped taking commands gets its clock back while
+ * the driver still waits, so each command runs once, on both slots. After a reset only a clock command is repeated:
+ * a repeated packet killed the link to the C6. An ordinary timeout (no card, no C6) is left alone, and before a
+ * restart the card's transfer ends and no other starts.
  */
 #include <string.h>
 #include "fake.h"
@@ -11,7 +12,12 @@
 fake_sdmmc_t SDMMC;
 fake_clk_t HP_SYS_CLKRST;
 static enum { RUNS, CLOCK_HELPS, RESET_HELPS, DEAD } s_hw;
-static int s_calls, s_missing, s_data_cmd, s_ran_stale, s_waited, s_gated, s_latched;
+static int s_calls, s_missing, s_data_cmd, s_ran, s_waited, s_gated, s_latched, s_late;
+static int64_t s_now;
+static void (*s_look)(void *arg);
+esp_err_t esp_timer_create(const esp_timer_create_args_t *a, esp_timer_handle_t *t) { CHECK(!s_look); s_look = a->callback; *t = (void *)1; return ESP_OK; }
+esp_err_t esp_timer_start_periodic(esp_timer_handle_t t, uint64_t us) { CHECK(t && us == 100000); return ESP_OK; }
+int64_t esp_timer_get_time(void) { return s_now; }
 static void *s_me = (void *)1;
 static void (*s_shutdown)(void);
 static void (*s_during)(void);
@@ -25,25 +31,32 @@ void esp_rom_delay_us(unsigned us)
     if (!HP_SYS_CLKRST.peri_clk_ctrl01.reg_sdio_ls_clk_en || !s_gated || !s_latched || s_hw == DEAD) {
         return;
     }
-    if (SDMMC.ctrl.controller_reset) {
+    if (s_hw == CLOCK_HELPS || (s_hw == RESET_HELPS && SDMMC.ctrl.controller_reset)) {
+        s_ran += SDMMC.cmd.start_command;       /* as on the Tab5: a reset does not take the command back */
+        SDMMC.cmd.start_command = 0;
         memset(&SDMMC.ctrl, 0, sizeof(SDMMC.ctrl));
-        SDMMC.cmd.start_command = 0;
-        s_hw = RUNS;
-    } else if (s_hw == CLOCK_HELPS) {
-        s_ran_stale += SDMMC.cmd.start_command && !SDMMC.cmd.update_clk_reg;
-        SDMMC.cmd.start_command = 0;
         s_hw = RUNS;
     }
 }
 
+/* The driver: sends a command, waits up to 1 s until it is taken. The timer fires meanwhile. */
 static esp_err_t drive(void)
 {
     s_calls++;
     if (s_hw != RUNS) {
         SDMMC.cmd.start_command = 1;
         SDMMC.cmd.update_clk_reg = !s_data_cmd;
-        return ESP_ERR_TIMEOUT;
+        for (int i = 0; i < 10 && SDMMC.cmd.start_command; i++) {
+            s_now += 100000;
+            if (!s_late || i == 5) {            /* late: all its calls come at once */
+                for (int k = 0; k <= (s_late ? 5 : 0); k++) {
+                    s_look(NULL);
+                }
+            }
+        }
+        return SDMMC.cmd.start_command ? ESP_ERR_TIMEOUT : ESP_OK;
     }
+    s_ran++;
     if (s_during) {
         s_during();
     }
@@ -96,7 +109,7 @@ static void reset(int hw)
     HP_SYS_CLKRST.peri_clk_ctrl01.reg_sdio_ls_clk_en = 1;
     HP_SYS_CLKRST.peri_clk_ctrl02.reg_sdio_ls_clk_edge_cfg_update = 0;
     s_hw = hw;
-    s_calls = s_missing = s_data_cmd = s_ran_stale = s_waited = s_gated = s_latched = 0;
+    s_calls = s_missing = s_data_cmd = s_ran = s_waited = s_gated = s_latched = s_late = 0;
 }
 
 static void leave_meanwhile(void)
@@ -123,22 +136,39 @@ int main(void)
     CHECK(!s_gated && !SDMMC.ctrl.controller_reset);
 
     for (int slot = 0; slot < 2; slot++) {
-        reset(CLOCK_HELPS);
-        CHECK(sdmmc_host_do_transaction(slot, &cmd) == ESP_OK && s_calls == 2);
-        board_sdmmc_repairs(&r);
-        CHECK(r.clock == 1 && r.reset == 0 && r.failed == 0);
-        CHECK(HP_SYS_CLKRST.peri_clk_ctrl01.reg_sdio_ls_clk_en && !HP_SYS_CLKRST.peri_clk_ctrl02.reg_sdio_ls_clk_edge_cfg_update);
+        for (int data = 0; data < 2; data++) {
+            reset(CLOCK_HELPS);         /* the driver does not even notice, and the command runs once */
+            s_data_cmd = data;
+            int64_t t = s_now;
+            CHECK(sdmmc_host_do_transaction(slot, &cmd) == ESP_OK && s_calls == 1 && s_ran == 1);
+            CHECK(s_now - t <= 300000);
+            board_sdmmc_repairs(&r);
+            CHECK(r.clock == 1 && r.reset == 0 && r.failed == 0);
+            CHECK(HP_SYS_CLKRST.peri_clk_ctrl01.reg_sdio_ls_clk_en && !HP_SYS_CLKRST.peri_clk_ctrl02.reg_sdio_ls_clk_edge_cfg_update);
 
-        reset(RESET_HELPS);
-        CHECK(sdmmc_host_do_transaction(slot, &cmd) == ESP_OK && s_calls == 2);
-        board_sdmmc_repairs(&r);
-        CHECK(r.clock == 0 && r.reset == 1 && r.failed == 0);
+            reset(RESET_HELPS);         /* a clock command once more; a packet not, and its sender hears of it */
+            s_data_cmd = data;
+            CHECK(sdmmc_host_do_transaction(slot, &cmd) == (data ? ESP_ERR_TIMEOUT : ESP_OK));
+            CHECK(s_calls == (data ? 1 : 2) && s_ran == (data ? 1 : 2));
+            board_sdmmc_repairs(&r);
+            CHECK(r.clock == 0 && r.reset == 1 && r.failed == 0);
+            CHECK(sdmmc_host_do_transaction(slot, &cmd) == ESP_OK);
+        }
     }
 
-    reset(CLOCK_HELPS);                 /* a transfer the driver gave up must not start after all */
-    s_data_cmd = 1;
-    CHECK(sdmmc_host_do_transaction(1, &cmd) == ESP_OK && s_calls == 2);
-    CHECK(s_ran_stale == 0);
+    reset(CLOCK_HELPS);                 /* timer calls that come late and together are not taken for 100 ms */
+    s_late = 1;
+    s_look(NULL);
+    CHECK(sdmmc_host_do_transaction(0, &cmd) == ESP_OK);
+    CHECK(s_repairs.clock == 0 && s_repairs.reset == 1);
+
+    reset(RUNS);                        /* between calls the timer leaves the controller alone */
+    SDMMC.cmd.start_command = 1;
+    for (int i = 0; i < 5; i++) {
+        s_now += 100000;
+        s_look(NULL);
+    }
+    CHECK(!s_gated);
 
     reset(DEAD);                        /* the old error, once, and the next one is tried again */
     CHECK(sdmmc_host_do_transaction(0, &cmd) == ESP_ERR_TIMEOUT && s_calls == 1);
@@ -148,7 +178,7 @@ int main(void)
 
 #if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
     reset(CLOCK_HELPS);
-    CHECK(__wrap_sdmmc_host_set_card_clk(0, 400) == ESP_OK && s_calls == 2);
+    CHECK(__wrap_sdmmc_host_set_card_clk(0, 400) == ESP_OK && s_calls == 1);
     reset(RESET_HELPS);
     CHECK(__wrap_sdmmc_host_init_slot(1, NULL) == ESP_OK && s_calls == 2);
 #endif

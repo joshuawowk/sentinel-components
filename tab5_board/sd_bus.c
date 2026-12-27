@@ -7,15 +7,18 @@
  * clock command, times out on it and returns before the driver would write the divider again. So it stays that way:
  * the card fell back to SPI mode, which only a power cut ends, and Wi-Fi did not start.
  *
- * Why the command hangs is not proven; the clock the divider makes is the suspect. So the driver's transactions go
- * through here (--wrap), and only when one timed out with the controller's start bit still set:
- *   - a clock command: stop and start that clock with the divider latched again. The registers keep their values.
- *   - if that does not help, or for another command: reset the controller as the driver does after a failed
- *     transfer (state machines, FIFO, DMA; not the registers, so slot 1 keeps its settings), which drops the command.
- * Then the transaction runs once more. The command was never taken, so it did not reach the card or the C6. A card or C6
- * that is missing or does not answer leaves the start bit clear, and nothing changes for it.
+ * Why the command hangs is not proven; the clock the divider makes is the suspect. The driver waits 1 s for a command to
+ * be taken. So its transactions go through here (--wrap), and meanwhile a timer looks at the controller ten times a second:
+ *   - a command not taken for 100 ms: stop and start that clock with the divider latched again. Then the controller takes
+ *     the command and the driver goes on as if nothing had happened: nothing is reset, repeated or lost, on either slot.
+ *     A card that is busy can hold a command up as well. It does not mind a clock that pauses for 30 us.
+ *   - if that did not help and the driver gave up: reset the controller as the driver does after a failed transfer (state
+ *     machines, FIFO, DMA; not the registers). A clock command is then sent once more. A command to the card or the C6 is
+ *     not: the reset does not take it back. On a Tab5 the hung packet to the C6 still ended (command done, data over)
+ *     after the reset, its repeat went out as well, and the link stayed dead. So it fails, and its caller decides.
+ * A card or C6 that is missing or does not answer leaves the start bit clear, and nothing changes for it.
  *
- * The lock keeps the other slot out meanwhile. The driver runs one transaction at a time anyway. ESP-IDF 5 also sends
+ * The lock keeps the other slot out of a repair. The driver runs one transaction at a time anyway. ESP-IDF 5 also sends
  * clock commands outside its own lock (sdmmc_host_set_card_clk(), sdmmc_host_init_slot()), so there they take it too.
  *
  * 2. The card's last transfer before a restart.
@@ -33,6 +36,7 @@
 #include "esp_private/periph_ctrl.h"
 #include "esp_rom_sys.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -41,6 +45,7 @@
 #include "board.h"
 
 #define FINISH_MS 1000
+#define LOOK_US   100000
 
 static const char *TAG = "sd_bus";
 
@@ -95,49 +100,99 @@ static bool controller_free(void)
     return false;
 }
 
-/* True: the controller was stuck and works again, and the command it hung on did not run. */
-static bool unstick(int slot)
+static void report(const char *what, unsigned cmd)
+{
+    ESP_LOGW(TAG, "SDMMC controller stuck: %s (cmd %08x status %08x clkdiv %08x clkena %08x clk01 %08x clk02 %08x)", what, cmd,
+             (unsigned)SDMMC.status.val, (unsigned)SDMMC.clkdiv.val, (unsigned)SDMMC.clkena.val,
+             (unsigned)HP_SYS_CLKRST.peri_clk_ctrl01.val, (unsigned)HP_SYS_CLKRST.peri_clk_ctrl02.val);
+}
+
+static volatile bool s_in_driver;       /* a call into the driver is under way, so the controller exists */
+static volatile uint32_t s_call;
+
+/* Timer: has the same command of the same call been waiting since the last look? */
+static void look(void *arg)
+{
+    (void)arg;
+    static uint32_t cmd, call;
+    static int64_t since;               /* 0: nothing waits. Late timer calls come close together, so go by the time. */
+    if (!s_in_driver || !SDMMC.cmd.start_command) {
+        since = 0;
+        return;
+    }
+    uint32_t now = SDMMC.cmd.val;
+    if (!since || now != cmd || s_call != call) {
+        cmd = now;
+        call = s_call;
+        since = esp_timer_get_time();
+        return;
+    }
+    if (esp_timer_get_time() - since < LOOK_US * 9 / 10) {
+        return;
+    }
+    unsigned clk01 = (unsigned)HP_SYS_CLKRST.peri_clk_ctrl01.val, clk02 = (unsigned)HP_SYS_CLKRST.peri_clk_ctrl02.val;
+    restart_clock();
+    since = 0;
+    for (int i = 0; i < 20; i++) {
+        if (!SDMMC.cmd.start_command) {
+            s_repairs.clock++;
+            ESP_LOGW(TAG, "SDMMC controller works again: clock restarted (cmd %08x clkdiv %08x clkena %08x clk01 %08x clk02 %08x)",
+                     (unsigned)now, (unsigned)SDMMC.clkdiv.val, (unsigned)SDMMC.clkena.val, clk01, clk02);
+            return;
+        }
+        esp_rom_delay_us(10);
+    }
+}
+
+static void enter(void)
+{
+    bus_lock();
+    static bool on;
+    if (!on) {
+        static esp_timer_handle_t t;
+        const esp_timer_create_args_t a = {.callback = look, .name = "sd_bus", .skip_unhandled_events = true};
+        on = (t || esp_timer_create(&a, &t) == ESP_OK) && esp_timer_start_periodic(t, LOOK_US) == ESP_OK;
+    }
+    s_call++;
+    s_in_driver = true;
+}
+
+static void leave(void)
+{
+    s_in_driver = false;
+    bus_unlock();
+}
+
+/* The driver gave up. True: the controller was stuck and works again, and the call may be made once more. */
+static bool unstick(void)
 {
     if (!SDMMC.cmd.start_command) {
         return false;
     }
-    bool clock_cmd = SDMMC.cmd.update_clk_reg;
-    ESP_LOGE(TAG, "SDMMC controller stuck (slot %d, cmd %08x status %08x clkdiv %08x clkena %08x clk01 %08x clk02 %08x)", slot,
-             (unsigned)SDMMC.cmd.val, (unsigned)SDMMC.status.val, (unsigned)SDMMC.clkdiv.val, (unsigned)SDMMC.clkena.val,
-             (unsigned)HP_SYS_CLKRST.peri_clk_ctrl01.val, (unsigned)HP_SYS_CLKRST.peri_clk_ctrl02.val);
-    if (clock_cmd) {
-        restart_clock();
-        if (controller_free()) {
-            s_repairs.clock++;
-            ESP_LOGW(TAG, "SDMMC controller works again: clock restarted");
-            return true;
-        }
-    }
-    /* The reset is asked for before the clock runs, so a transfer that was given up cannot start now. */
+    bool again = SDMMC.cmd.update_clk_reg;
+    unsigned cmd = (unsigned)SDMMC.cmd.val;
+    s_in_driver = false;                /* the timer keeps out */
     SDMMC.ctrl.controller_reset = 1;
     SDMMC.ctrl.dma_reset = 1;
     SDMMC.ctrl.fifo_reset = 1;
     restart_clock();
-    if (controller_free()) {
-        s_repairs.reset++;
-        ESP_LOGW(TAG, "SDMMC controller works again: reset");
-        return true;
-    }
-    s_repairs.failed++;
-    ESP_LOGE(TAG, "SDMMC controller still stuck");
-    return false;
+    bool works = controller_free();
+    *(works ? &s_repairs.reset : &s_repairs.failed) += 1;
+    report(works ? "works again after a reset" : "a reset does not help", cmd);
+    s_in_driver = true;
+    return works && again;
 }
 
 esp_err_t __real_sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd);
 esp_err_t __wrap_sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd);
 esp_err_t __wrap_sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd)
 {
-    bus_lock();
+    enter();
     esp_err_t err = __real_sdmmc_host_do_transaction(slot, cmd);
-    if (err == ESP_ERR_TIMEOUT && unstick(slot)) {
+    if (err == ESP_ERR_TIMEOUT && unstick()) {
         err = __real_sdmmc_host_do_transaction(slot, cmd);
     }
-    bus_unlock();
+    leave();
     return err;
 }
 
@@ -146,12 +201,12 @@ esp_err_t __real_sdmmc_host_set_card_clk(int slot, uint32_t freq_khz);
 esp_err_t __wrap_sdmmc_host_set_card_clk(int slot, uint32_t freq_khz);
 esp_err_t __wrap_sdmmc_host_set_card_clk(int slot, uint32_t freq_khz)
 {
-    bus_lock();
+    enter();
     esp_err_t err = __real_sdmmc_host_set_card_clk(slot, freq_khz);
-    if (err == ESP_ERR_TIMEOUT && unstick(slot)) {
+    if (err == ESP_ERR_TIMEOUT && unstick()) {
         err = __real_sdmmc_host_set_card_clk(slot, freq_khz);
     }
-    bus_unlock();
+    leave();
     return err;
 }
 
@@ -159,12 +214,12 @@ esp_err_t __real_sdmmc_host_init_slot(int slot, const sdmmc_slot_config_t *cfg);
 esp_err_t __wrap_sdmmc_host_init_slot(int slot, const sdmmc_slot_config_t *cfg);
 esp_err_t __wrap_sdmmc_host_init_slot(int slot, const sdmmc_slot_config_t *cfg)
 {
-    bus_lock();
+    enter();
     esp_err_t err = __real_sdmmc_host_init_slot(slot, cfg);
-    if (err == ESP_ERR_TIMEOUT && unstick(slot)) {
+    if (err == ESP_ERR_TIMEOUT && unstick()) {
         err = __real_sdmmc_host_init_slot(slot, cfg);
     }
-    bus_unlock();
+    leave();
     return err;
 }
 #endif

@@ -30,6 +30,11 @@ typedef struct {
 extern fake_clk_t HP_SYS_CLKRST;
 #define PERIPH_RCC_ATOMIC() for (int once_ = 1; once_; once_ = 0)
 void esp_rom_delay_us(unsigned us);
+typedef struct { void (*callback)(void *arg); const char *name; bool skip_unhandled_events; } esp_timer_create_args_t;
+typedef struct { int unused; } *esp_timer_handle_t;
+esp_err_t esp_timer_create(const esp_timer_create_args_t *a, esp_timer_handle_t *t);
+esp_err_t esp_timer_start_periodic(esp_timer_handle_t t, uint64_t us);
+int64_t esp_timer_get_time(void);
 int esp_register_shutdown_handler(void (*fn)(void));
 esp_err_t sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd);
 esp_err_t sdspi_host_do_transaction(int slot, sdmmc_command_t *cmd);
