@@ -7,7 +7,8 @@
  *   mounts N        unmount and mount N times, with the clock divider set before each mount as a fresh start has it
  *   mounts N wifi   the same with Wi-Fi scanning, and the divider as it is
  *   stall           stop the controller's clock by hand, then mount: with sd_bus.c it must be repaired
- *   stall wifi      the same while Wi-Fi runs, then scan
+ *   stall wifi      the same between two scans, then scan: a command to the C6 hangs, as one to the card does in the real fault.
+ *                   (Stopped while ESP-Hosted only waits for the C6, it is noticed with the next thing sent.)
  *   write           rewrite 1 MB of /sdcard/sdstress.tmp in place until the app ends
  *   tospi yes       put the card into SPI mode. It stays there until its power is cut.
  *   cut             reset the chip at once, as after a crash: with "write" running, in the middle of a transfer
@@ -42,6 +43,7 @@ void repairs_api(void *out) __asm__("board_sdmmc_repairs") __attribute__((weak))
 
 static volatile uint32_t s_scans, s_scan_errors, s_blocks, s_write_errors;
 static bool s_net, s_scanning;
+static volatile bool s_hold, s_held;
 
 static repairs_t repairs(void)
 {
@@ -69,14 +71,22 @@ static void scan_task(void *arg)
 {
     (void)arg;
     for (;;) {
+        s_held = s_hold;
+        if (s_hold) {
+            vTaskDelay(1);
+            continue;
+        }
         if (net_state() == NET_OFF) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
         wifi_scan_config_t c = {.scan_time.active = {.min = 20, .max = 40}};
-        if (esp_wifi_scan_start(&c, true) == ESP_OK) {
+        esp_err_t err = esp_wifi_scan_start(&c, true);
+        if (err == ESP_OK) {
             esp_wifi_clear_ap_list();
             s_scans++;
+        } else if (err == ESP_ERR_WIFI_STATE) {
+            vTaskDelay(pdMS_TO_TICKS(200));     /* it is joining: no scan meanwhile */
         } else {
             s_scan_errors++;
             vTaskDelay(pdMS_TO_TICKS(500));
@@ -94,7 +104,7 @@ static bool wifi_runs(void)
         s_scanning = xTaskCreate(scan_task, "scan", 4096, NULL, 4, NULL) == pdPASS;
     }
     uint32_t n = s_scans;
-    for (int i = 0; i < 200 && s_scans == n; i++) {
+    for (int i = 0; i < 200 && (s_scans == n || net_state() == NET_CONNECTING); i++) {
         vTaskDelay(pdMS_TO_TICKS(100));
     }
     return s_scans != n;
@@ -164,7 +174,13 @@ static void cmd_stall(int argc, char **argv)
         console_err("stall: Wi-Fi does not run");
         return;
     }
-    if (!wifi) {
+    net_state_t was = net_state();
+    if (wifi) {
+        s_hold = true;                  /* the scan under way ends first */
+        for (int i = 0; i < 5000 && !s_held; i++) {
+            vTaskDelay(1);
+        }
+    } else {
         board_sd_unmount();
     }
     PERIPH_RCC_ATOMIC() {
@@ -173,13 +189,14 @@ static void cmd_stall(int argc, char **argv)
     int64_t t = esp_timer_get_time();
     bool ok;
     if (wifi) {
-        ok = wifi_runs();
+        s_hold = false;
+        ok = wifi_runs() && net_state() == was;
     } else {
         ok = board_sd_mount() == ESP_OK && !board_sd_is_spi();
     }
     show();
     if (ok) {
-        console_ok("stall: works again after %u ms", (unsigned)((esp_timer_get_time() - t) / 1000));
+        console_ok("stall: works again after %u ms, Wi-Fi state %d", (unsigned)((esp_timer_get_time() - t) / 1000), net_state());
     } else {
         console_err("stall: does not work, card %s", card());
     }
