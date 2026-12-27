@@ -306,6 +306,7 @@ add_executable(test_kbd_sync test_kbd_sync.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${G
 target_include_directories(test_kbd_sync PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/stub ${GFX} ${GFX}/include ${CORE}/include
                            ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_link_libraries(test_kbd_sync PRIVATE lvgl_host m)
+target_link_options(test_kbd_sync PRIVATE -Wl,--wrap=lv_obj_add_flag -Wl,--wrap=lv_obj_set_flag)   # as sapp_gfx/CMakeLists.txt
 add_test(NAME test_kbd_sync COMMAND test_kbd_sync)
 
 # sapp_gfx's way out of a full-screen view (fullscreen.c) over the real kbd.c (included, as above), theme.c,
@@ -361,4 +362,5 @@ target_include_directories(test_netui PRIVATE ${CMAKE_CURRENT_LIST_DIR}/netui/st
                            ${CMAKE_CURRENT_LIST_DIR}/../../sapp_netui/include
                            ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_link_libraries(test_netui PRIVATE lvgl_host m)
+target_link_options(test_netui PRIVATE -Wl,--wrap=lv_obj_add_flag -Wl,--wrap=lv_obj_set_flag)   # as sapp_gfx/CMakeLists.txt
 add_test(NAME test_netui COMMAND test_netui)

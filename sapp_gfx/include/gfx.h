@@ -182,7 +182,8 @@ void gfx_register_cmds(void);
  *     on the screen that is and hidden or not, then to the field. With no keyboard Enter goes
  *     to the field. A dialog opens with its first text field focused, and so does a page the
  *     first time;
- *   - on-screen keyboards (lv_keyboard) are hidden while the keyboard is attached.
+ *   - on-screen keyboards (lv_keyboard) are hidden while the keyboard is attached, and shown again when it goes
+ *     away, except one the app hid itself in between (LV_OBJ_FLAG_HIDDEN, since v0.33.0).
  *
  * A key never presses or changes a control that no ring marks (since v0.33.0, issue 151). A touch hides the ring,
  * and with no A164 there is none until a remote keyboard's first key, also a minute after its last one. The next

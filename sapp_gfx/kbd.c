@@ -95,7 +95,14 @@ static void escape_marker(lv_event_t *e) { (void)e; }
 static void return_marker(lv_event_t *e) { (void)e; }
 static void anykey_marker(lv_event_t *e) { (void)e; }
 static void styled_marker(lv_event_t *e) { (void)e; }
-static void hidden_marker(lv_event_t *e) { (void)e; }
+static lv_obj_t *s_regroup_kb;          /* an on-screen keyboard its app hid during regroup() */
+/* An on-screen keyboard that tick() hid, to be shown again. */
+static void hidden_marker(lv_event_t *e)
+{
+    if (lv_event_get_target(e) == s_regroup_kb) {
+        s_regroup_kb = NULL;
+    }
+}
 static void secret_marker(lv_event_t *e) { (void)e; }
 
 /* LVGL moves the focus on by itself when the focused control is deleted (a page
@@ -327,6 +334,64 @@ static bool is_keyboard(lv_obj_t *o)
     (void)o;
     return false;
 #endif
+}
+
+/* ------------------------------------------------------------ on-screen keyboards the app hides */
+
+/*
+ * An app that hides its keyboard while tick() has it hidden already: lv_obj_add_flag() then returns at once and
+ * leaves no trace, so the keyboard came back when the A164 went away, often with no field to type in. The linker
+ * (CMakeLists.txt, --wrap) puts the functions below in front of LVGL's, for the app's calls: hidden_marker goes, and
+ * the keyboard stays hidden. Both, because lv_obj_set_flag() calls the other one inside LVGL's own file, past the
+ * linker. Weak: a program that links kbd.c without the option builds, and keeps the old behaviour.
+ *
+ * Many apps hide it on their field's DEFOCUSED. LVGL sends that too when kbd.c empties the group to fill it again
+ * (regroup()), with the user still in the field: such a hide counts only if the focus ends elsewhere (sync_group())
+ * or the app took the field off the keyboard before.
+ */
+extern void __real_lv_obj_add_flag(lv_obj_t *o, lv_obj_flag_t f) __attribute__((weak));
+extern void __real_lv_obj_set_flag(lv_obj_t *o, lv_obj_flag_t f, bool v) __attribute__((weak));
+void __wrap_lv_obj_add_flag(lv_obj_t *o, lv_obj_flag_t f);
+void __wrap_lv_obj_set_flag(lv_obj_t *o, lv_obj_flag_t f, bool v);
+
+static bool s_regroup;
+
+static void regroup(void)
+{
+    s_regroup_kb = NULL;
+    s_regroup = true;
+    lv_group_remove_all_objs(s_group);
+    s_regroup = false;
+}
+
+static void app_hides(lv_obj_t *o)
+{
+    if (!is_keyboard(o) || !has_marker(o, hidden_marker)) {
+        return;
+    }
+#if LV_USE_KEYBOARD
+    if (s_regroup && lv_keyboard_get_textarea(o)) {
+        s_regroup_kb = o;
+        return;
+    }
+#endif
+    lv_obj_remove_event_cb(o, hidden_marker);
+}
+
+void __wrap_lv_obj_add_flag(lv_obj_t *o, lv_obj_flag_t f)
+{
+    if (f & LV_OBJ_FLAG_HIDDEN) {
+        app_hides(o);
+    }
+    __real_lv_obj_add_flag(o, f);
+}
+
+void __wrap_lv_obj_set_flag(lv_obj_t *o, lv_obj_flag_t f, bool v)
+{
+    if (v && (f & LV_OBJ_FLAG_HIDDEN)) {
+        app_hides(o);
+    }
+    __real_lv_obj_set_flag(o, f, v);
 }
 
 static bool is_slider(lv_obj_t *o)
@@ -840,7 +905,8 @@ static void sync_group(void)
         s_page_focus = NULL;
         s_page_lost = false;
     }
-    lv_group_remove_all_objs(s_group);
+    lv_obj_t *was_on = lv_group_get_focused(s_group);
+    regroup();
     for (int i = 0; i < n; i++) {
         lv_group_add_obj(s_group, now[i]);
         if (!has_marker(now[i], styled_marker)) {
@@ -917,6 +983,10 @@ static void sync_group(void)
         }
     }
     lv_obj_t *on = lv_group_get_focused(s_group);
+    if (s_regroup_kb && on != was_on) {
+        lv_obj_remove_event_cb(s_regroup_kb, hidden_marker);
+    }
+    s_regroup_kb = NULL;
     bool alone = kept ? on == s_alone && on != s_app_focus && n == 1 : again || n == 1;
     s_alone = page && on && alone && has_marker(on, return_marker) ? on : NULL;
     s_pushed = false;
@@ -1720,7 +1790,8 @@ static void tick(lv_timer_t *t)
             s_ring_off = true;
             s_resume_focus = s_focus_lost ? NULL : lv_group_get_focused(s_group);
             s_resuming = true;
-            lv_group_remove_all_objs(s_group);      /* no focus outlines without a keyboard */
+            regroup();                  /* no focus outlines without a keyboard */
+            s_regroup_kb = NULL;
             s_ncands = 0;
             s_scope = NULL;
             s_rep.keycode = 0;
