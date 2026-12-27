@@ -202,6 +202,9 @@ esp_err_t sd_card_do_spi(int slot, sdmmc_command_t *cmd) { return card_do(sdspi_
 
 static void finish(void)
 {
+    if (s_leaver == xTaskGetCurrentTaskHandle()) {
+        return;         /* called twice: the card is held already, and waiting for it again would only cost FINISH_MS */
+    }
     s_leaver = xTaskGetCurrentTaskHandle();
     if (xSemaphoreTake(get(&s_card, &s_card_buf), pdMS_TO_TICKS(FINISH_MS)) != pdTRUE) {
         ESP_LOGW(TAG, "restarting in the middle of a card transfer: it did not end in %d ms", FINISH_MS);
@@ -210,7 +213,7 @@ static void finish(void)
 
 void sd_card_finish_on_restart(void)
 {
-    esp_err_t err = esp_register_shutdown_handler(finish);      /* again: ESP_ERR_INVALID_STATE, still there */
+    esp_err_t err = board_on_restart(finish);       /* again: it still runs once */
     if (err == ESP_ERR_NO_MEM) {
         ESP_LOGW(TAG, "no room for a shutdown handler: a restart may cut off a card write");
     }

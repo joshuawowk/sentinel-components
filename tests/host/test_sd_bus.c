@@ -78,7 +78,7 @@ int xSemaphoreTake(SemaphoreHandle_t m, TickType_t t)
 int xSemaphoreGive(SemaphoreHandle_t m) { CHECK(m->held); m->held = 0; return pdTRUE; }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return s_me; }
 void vTaskDelay(TickType_t t) { s_waited += (int)t; }
-int esp_register_shutdown_handler(void (*fn)(void))
+int board_on_restart(void (*fn)(void))
 {
     if (s_shutdown == fn) {
         return ESP_ERR_INVALID_STATE;
@@ -164,5 +164,9 @@ int main(void)
     CHECK(sdmmc_host_do_transaction(1, &cmd) == ESP_OK);            /* the C6 is not held up */
     s_me = (void *)2;
     CHECK(sd_card_do_sd(0, &cmd) == ESP_OK);                        /* the leaving task may still use the card */
+    s_waited = 0;
+    s_shutdown();                                                   /* called twice: no second wait */
+    s_shutdown();
+    CHECK(s_waited == 0);
     return DONE();
 }
