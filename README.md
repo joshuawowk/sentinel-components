@@ -523,6 +523,18 @@ three faults around it; an app has nothing to set.
   card's data is in that file.
 - **Test:** `tests/host/test_sd_bus.c`, `test_sd_wake.c`; on a Tab5 `test_apps/sd_stress`.
 
+## Failed LVGL assertions
+
+LVGL checks its arguments and its allocations (a NULL object, no memory). Its own answer to a failed check is
+`while (1);`: with LVGL's log off nothing is printed, the UI task keeps the screen lock, and the app freezes with no
+trace. In an app with `sapp_gfx` it panics instead, with `assert failed: LVGL <file>:<line> (assertion)`, a backtrace
+and a crash record (`crashlog`, core dump), and the app restarts.
+
+- **Nothing to set:** `sapp_gfx/CMakeLists.txt` gives LVGL the handler (`lvgl_assert.cmake`, `lvgl_assert.h`). An app
+  that sets `CONFIG_LV_ASSERT_HANDLER_INCLUDE` to a header of its own keeps that one, and the build warns about it.
+- **Size:** about 13 KB of the app's image (13,168 and 12,960 bytes in two apps).
+- **Test:** `tests/host/test_lvgl_assert.c`; on a Tab5 the console command `lvassert` of `test_apps/theme_gallery`.
+
 ## Theme
 
 `gfx_init()` applies the Sentinel theme, so an app looks like the launcher: dark, amber accent, flat
