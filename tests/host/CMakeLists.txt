@@ -331,6 +331,11 @@ add_executable(test_shutdown test_shutdown.c)
 target_include_directories(test_shutdown PRIVATE ${CMAKE_CURRENT_LIST_DIR}/sdbus/stub)
 add_test(NAME test_shutdown COMMAND test_shutdown)
 
+# The touch controller's side of it (touch_io.c): a controller that does not answer.
+add_executable(test_touch_io test_touch_io.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/touch_io.c)
+target_include_directories(test_touch_io PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board)
+add_test(NAME test_touch_io COMMAND test_touch_io)
+
 # sapp_thread's plain-C layers: HDLC-lite and FCS, the Spinel start check, the dataset TLV codec.
 set(THREAD ${CMAKE_CURRENT_LIST_DIR}/../../sapp_thread)
 add_executable(test_thread test_thread.c ${THREAD}/spinel_link.c ${THREAD}/thread_codec.c)
