@@ -14,8 +14,9 @@
  *     A card that is busy can hold a command up as well. It does not mind a clock that pauses for 30 us.
  *   - if that did not help and the driver gave up: reset the controller as the driver does after a failed transfer (state
  *     machines, FIFO, DMA; not the registers). A clock command is then sent once more. A command to the card or the C6 is
- *     not: the reset does not take it back. On a Tab5 the hung packet to the C6 still ended (command done, data over)
- *     after the reset, its repeat went out as well, and the link stayed dead. So it fails, and its caller decides.
+ *     not. Tried on a Tab5 with a packet to the C6: the reset left the controller's settings as they were, but the
+ *     repeated packet never completed and the link stayed dead. Why is not known; the C6 may have had part of the
+ *     first one. So it fails, and its caller decides.
  * A card or C6 that is missing or does not answer leaves the start bit clear, and nothing changes for it.
  *
  * The lock keeps the other slot out of a repair. The driver runs one transaction at a time anyway. ESP-IDF 5 also sends
