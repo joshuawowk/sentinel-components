@@ -31,8 +31,7 @@ static lv_obj_t *s_rows[MAX_APS];   /* the list's rows, in the order of s_aps */
 static int s_nrows;
 static net_ap_t s_aps[MAX_APS];     /* the list on screen (UI task) */
 static volatile bool s_busy;        /* a worker runs */
-static char s_pick_ssid[33];        /* the network s_pick belongs to ("" none): the pick is read */
-static net_pick_t s_pick;           /* from the settings only when the network changes */
+static int s_pick_said = -1;        /* the radio choice the card's status line names, -1: none */
 
 /* The join dialog. */
 static lv_obj_t *s_dlg, *s_pw, *s_kb, *s_derr, *s_dradio[3];
@@ -139,14 +138,12 @@ static void refresh(void)
     }
     if (s_radio_box) {
         net_c5_state_t c5 = net_c5_state();
-        if (!have) {
-            s_pick_ssid[0] = 0;
-            s_pick = NET_PICK_AUTO;
-        } else if (strcmp(s_pick_ssid, ssid)) {
-            strlcpy(s_pick_ssid, ssid, sizeof(s_pick_ssid));
-            s_pick = net_wifi_pick(ssid);
+        net_pick_t pick = have ? net_wifi_pick(ssid) : NET_PICK_AUTO;   /* each time: the console's `wifi radio` sets it too */
+        if (s_pick_said >= 0 && s_pick_said != (int)pick) {
+            s_pick_said = -1;
+            gfx_status_set(s_link_status, GFX_ST_MUTED, "");    /* "Wi-Fi radio: C5." is no longer so */
         }
-        show_pick(s_radio, s_pick, c5);
+        show_pick(s_radio, pick, c5);
         if (!have) {
             for (int i = 0; i < 3; i++) {
                 lv_obj_add_state(s_radio[i], LV_STATE_DISABLED);
@@ -171,13 +168,13 @@ static void on_card_pick(lv_event_t *e)
 {
     net_pick_t p = (net_pick_t)(intptr_t)lv_event_get_user_data(e);
     esp_err_t err = net_wifi_set_pick(NULL, p);
+    s_pick_said = err == ESP_OK ? (int)p : -1;
     if (err != ESP_OK) {
         gfx_status_set(s_link_status, GFX_ST_BAD, err == ESP_ERR_NVS_INVALID_STATE ? "Settings are not available." :
                                              err == ESP_ERR_NOT_FOUND ? "No network is saved." :
                                              err == ESP_ERR_INVALID_STATE ? "The C5 cannot carry Wi-Fi now." :
                                              "The radio choice was not saved.");
     } else {
-        s_pick = p;
         char t[64];
         snprintf(t, sizeof(t), "Wi-Fi radio: %s.", PICK_TEXT[p]);
         gfx_status_set(s_link_status, GFX_ST_MUTED, t);
@@ -192,6 +189,7 @@ static void on_forget(lv_event_t *e)
         return;
     }
     net_forget();
+    s_pick_said = -1;
     gfx_status_set(s_link_status, GFX_ST_MUTED, "Saved network forgotten.");
     refresh();
 }
@@ -565,7 +563,7 @@ void netui_wifi_open(const netui_wifi_cfg_t *cfg)
         return;
     }
     memset(&s_cfg, 0, sizeof(s_cfg));
-    s_pick_ssid[0] = 0;
+    s_pick_said = -1;
     if (cfg) {
         s_cfg = *cfg;
     }

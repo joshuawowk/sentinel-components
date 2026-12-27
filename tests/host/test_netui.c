@@ -90,7 +90,8 @@ esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms)
 }
 void net_forget(void) {}
 net_state_t net_state(void) { return (net_state_t)1; }
-const char *net_ssid(void) { return ""; }
+static const char *s_ssid = "";
+const char *net_ssid(void) { return s_ssid; }
 void net_ip(char out[16]) { out[0] = 0; }
 void net_wifi_ip(char out[16]) { out[0] = 0; }
 bool net_wifi_link(net_wifi_link_t *out) { (void)out; return false; }
@@ -98,8 +99,17 @@ const char *net_wifi_band(uint8_t channel) { return channel > 14 ? "5 GHz" : "2.
 const char *net_wifi_phy_name(uint8_t wifi_gen) { (void)wifi_gen; return "802.11ax"; }
 net_c5_state_t net_c5_state(void) { return NET_C5_READY; }
 const char *net_c5_state_text(net_c5_state_t s) { (void)s; return "The C5 is ready."; }
-net_pick_t net_wifi_pick(const char *ssid) { (void)ssid; return NET_PICK_AUTO; }
-esp_err_t net_wifi_set_pick(const char *ssid, net_pick_t pick) { (void)ssid; (void)pick; return ESP_OK; }
+static net_pick_t s_saved_pick;             /* what the settings hold for s_ssid */
+static esp_err_t s_pick_err;
+net_pick_t net_wifi_pick(const char *ssid) { (void)ssid; return s_saved_pick; }
+esp_err_t net_wifi_set_pick(const char *ssid, net_pick_t pick)
+{
+    (void)ssid;
+    if (s_pick_err == ESP_OK) {
+        s_saved_pick = pick;
+    }
+    return s_pick_err;
+}
 
 /* ---- the worker task ---- */
 static TaskFunction_t s_task;
@@ -539,6 +549,48 @@ static void test_page_layout(void)
     lv_obj_set_size(lv_screen_active(), 1280, 720);
 }
 
+/* The card's status line after a choice of radio ("Wi-Fi radio: C5.") goes when the choice is changed elsewhere (the
+ * console's `wifi radio`), and the chips follow; any other line stays. */
+static bool line_is(const char *t) { return !strcmp(lv_label_get_text(s_link_status), t); }
+static bool chosen(net_pick_t p)
+{
+    int n = 0;
+    for (int i = 0; i < 3; i++) {
+        n += lv_obj_has_state(s_radio[i], LV_STATE_CHECKED);
+    }
+    return n == 1 && lv_obj_has_state(s_radio[p], LV_STATE_CHECKED);
+}
+static void test_radio_line(void)
+{
+    s_ssid = "alpha";
+    open_screen();
+    CHECK(line_is("") && chosen(NET_PICK_AUTO));
+    tap(s_radio[NET_PICK_EXTRA]);
+    on_timer(NULL);
+    CHECK(line_is("Wi-Fi radio: C5.") && chosen(NET_PICK_EXTRA));
+    s_saved_pick = NET_PICK_AUTO;               /* `wifi radio auto` */
+    on_timer(NULL);
+    CHECK(line_is(""));
+    CHECK(chosen(NET_PICK_AUTO));
+    tap(s_radio[NET_PICK_C6]);
+    s_ssid = "";                                /* `wifi forget` */
+    on_timer(NULL);
+    CHECK(line_is(""));
+    s_ssid = "alpha";
+    on_timer(NULL);
+    s_pick_err = ESP_FAIL;
+    tap(s_radio[NET_PICK_AUTO]);
+    s_saved_pick = NET_PICK_EXTRA;
+    on_timer(NULL);
+    CHECK(line_is("The radio choice was not saved.") && chosen(NET_PICK_EXTRA));
+    s_pick_err = ESP_OK;
+    tap(s_forget);
+    s_saved_pick = NET_PICK_AUTO;
+    on_timer(NULL);
+    CHECK(line_is("Saved network forgotten."));
+    s_ssid = "";
+}
+
 int main(void)
 {
     lv_init();
@@ -555,7 +607,8 @@ int main(void)
 
     void (*cases[])(void) = {test_scan_keeps_network, test_scan_leaves_other_focus, test_password_masked_and_shown,
                              test_password_arrows_and_join, test_password_touch, test_password_layout,
-                             test_join_closed_focus, test_join_closed_touch, test_page_layout};
+                             test_join_closed_focus, test_join_closed_touch, test_page_layout,
+                             test_radio_line};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         netui_wifi_close();
         lv_timer_handler();                     /* the view's deferred deletion */
