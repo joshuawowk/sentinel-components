@@ -13,3 +13,7 @@ endforeach()
 if(NOT syms MATCHES " __wrap_sdmmc_host_do_transaction\n")
     message(FATAL_ERROR "tab5_board/sd_bus.c: nothing calls sdmmc_host_do_transaction() through --wrap")
 endif()
+# sapp_core/sapp.c: the app's own reset on the way back to the launcher.
+if(NOT syms MATCHES " __wrap_esp_restart_noos\n")
+    message(FATAL_ERROR "sapp_core/sapp.c: nothing calls esp_restart_noos() through --wrap, so apps leave the old way")
+endif()
