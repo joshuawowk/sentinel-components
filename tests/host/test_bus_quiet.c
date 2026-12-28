@@ -42,8 +42,12 @@ static uint32_t quiet(int a, int b, int c)      /* idle after so many us; -1: no
 static uint32_t s_why;
 static bus_start_t start(bus_heal_t *s, bool alive, bool after, uint32_t why)
 {
-    s_why = why;
-    return bus_heal_step(s, alive, after, &s_why);
+    s_why = why;                /* what ESP-IDF says, unless the step knows better */
+    bus_start_t r = bus_heal_step(s, alive, after, &s_why);
+    if (r == BUS_RESET) {
+        bus_heal_why(s, why);
+    }
+    return r;
 }
 
 int main(void)
@@ -80,6 +84,8 @@ int main(void)
         s = (bus_heal_t){r, r ^ 0x55, r >> 3, r << 7};
         CHECK(start(&s, false, true, SW) == BUS_RESET);
     }
+    CHECK(start(&s, false, true, WDT) == BUS_STUCK && s_why == SW);
+    CHECK(start(&s, false, true, WDT) == BUS_RESET);
     s.tries ^= 2;
     CHECK(start(&s, false, true, SW) == BUS_RESET);
     /* Never two resets in a row without a start in between that goes on. */

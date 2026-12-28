@@ -4,6 +4,9 @@ idf_component_register(SRCS "board.c" "display.c" "keyboard.c" "sd.c" "sd_bus.c"
                        REQUIRES esp_driver_i2c
                        PRIV_REQUIRES esp_timer esp_lcd esp_driver_ppa esp_driver_gpio esp_driver_ledc esp_hw_support esp_mm
                                      fatfs sdmmc esp_driver_sdmmc esp_driver_sdspi esp_driver_spi esp_system esp_rom riscv)
+if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
+    idf_component_optional_requires(PRIVATE esp_hal_wdt)
+endif()
 # The SDMMC controller's transactions go through sd_bus.c, those of ESP-Hosted (the ESP32-C6) too.
 set(sd_wraps sdmmc_host_do_transaction)
 if(IDF_VERSION_MAJOR LESS 6)

@@ -57,7 +57,7 @@ static inline __attribute__((always_inline)) uint32_t bus_quiet_run(const bus_ma
 typedef struct {
     uint32_t magic;
     uint32_t tries;             /* resets for a dead bus, one after the other */
-    uint32_t why;               /* esp_reset_reason() of the start that found it dead */
+    uint32_t why;               /* esp_reset_reason() of the first start that found it dead */
     uint32_t check;
 } bus_heal_t;
 
@@ -78,7 +78,8 @@ static inline uint32_t bus_heal_check(const bus_heal_t *s)
 
 /*
  * One start. `after` says that the chip comes from a reset such as ours; any other start begins to count again, so a
- * count left behind by a start that never came is no reason to give up. *why is the reason to report for this start.
+ * count left behind by a start that never came is no reason to give up. BUS_HEALED and BUS_STUCK give *why, the reason of
+ * the start before; BUS_RESET is to be followed by bus_heal_why().
  */
 static inline bus_start_t bus_heal_step(bus_heal_t *s, bool alive, bool after, uint32_t *why)
 {
@@ -92,7 +93,14 @@ static inline bus_start_t bus_heal_step(bus_heal_t *s, bool alive, bool after, u
     bool again = !alive && tries < BUS_HEAL_TRIES;
     s->magic = BUS_HEAL_MAGIC;
     s->tries = again ? tries + 1 : 0;
-    s->why = *why;
+    s->why = 0;
     s->check = bus_heal_check(s);
     return again ? BUS_RESET : !alive ? BUS_STUCK : tries ? BUS_HEALED : BUS_GOOD;
+}
+
+/* ESP-IDF knows this start's reason only after the constructors. */
+static inline void bus_heal_why(bus_heal_t *s, uint32_t why)
+{
+    s->why = why;
+    s->check = bus_heal_check(s);
 }

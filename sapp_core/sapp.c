@@ -170,10 +170,8 @@ static void __attribute__((noreturn)) restart_quietly(void)
  * no flash, PSRAM or lock: the cache may be off, and the other core may be stopped anywhere. board_bus_quiet() stalls
  * it, so that it starts no transfer; the stall is lifted just before the core reset, because it is a register of the
  * low-power domain, which outlives that reset, and an app that leaves from core 1 would hand the ROM a core 0 that
- * never starts. Should the core reset not come, the
- * interrupt watchdog (on in ESP-IDF's defaults) ends the app: its first stage panics on the other core (CPU
- * reset, reason 12, hint 5), the launcher starts and shows a crash; if that core is stuck or stalled, its second
- * stage resets the digital core.
+ * never starts. Should the core reset not come, the RTC watchdog, which board_bus_quiet() arms in place of
+ * the others, resets the digital core after a second and the whole chip after another one: the launcher starts.
  * A panic comes through here too, on its way to the old reset: ESP-IDF has then left its reset hint
  * (bit 31 of LP_STORE6), and the marker must stay for the bootloader to count the crash. In IRAM for the
  * same reason.

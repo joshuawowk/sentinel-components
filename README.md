@@ -542,9 +542,10 @@ three faults around it; an app has nothing to set.
   software reset in the middle of a transfer can leave it dead for every app that follows: commands work, data never
   ends, and only cutting the power of the digital core clears it. So `esp_restart()`, `board_restart()`, the way back to the
   launcher and a panic first stop those DMA engines, wait for them (microseconds, 3 ms at most) and reset them. An app
-  that resets the chip in another way calls `board_bus_quiet()` or `board_core_reset()`. And every start copies 64
+  that resets the chip in another way calls `board_bus_quiet()` or `board_core_reset()`. ESP-IDF's answer to a brown-out resets
+  without it, as a watchdog does. And every start copies 64
   bytes over the bus before `app_main()`; should that not end (after a watchdog reset, or an app with older components), the Tab5
-  sleeps for a millisecond, once, and the same app starts again about a second later with the log line
+  sleeps for a hundredth of a second, once, and the same app starts again about a second later with the log line
   `the chip's DMA bus was dead at the start`. `esp_reset_reason()` keeps the reason from before (`bus_quiet.c`).
 - **Test:** `tests/host/test_bus_quiet.c`, `test_sd_bus.c`, `test_sd_wake.c`; on a Tab5 `test_apps/sd_stress`.
 
