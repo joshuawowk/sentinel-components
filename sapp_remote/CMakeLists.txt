@@ -1,11 +1,11 @@
 # Web control while an app runs (include/sapp_remote.h): the launcher's sign-in, page and API on
 # the app's own HTTPS server. json_flat.c, body_read.c and ../sapp_core/shared/sn_webauth.c, sn_remote.c are
 # plain C; tests/host builds them on a PC.
-idf_component_register(SRCS "remote.c" "json_flat.c" "remote_feed.c" "remote_badge.c" "body_read.c" "../sapp_core/shared/sn_webauth.c" "../sapp_core/shared/sn_remote.c"
+idf_component_register(SRCS "remote.c" "json_flat.c" "remote_feed.c" "remote_badge.c" "remote_panel.c" "body_read.c" "../sapp_core/shared/sn_webauth.c" "../sapp_core/shared/sn_remote.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "." "../sapp_core/shared"
-                       REQUIRES esp_http_server
-                       PRIV_REQUIRES sapp_core sapp_gfx esp_https_server esp_partition esp_timer esp_netif
+                       REQUIRES esp_http_server sapp_gfx
+                       PRIV_REQUIRES sapp_core esp_https_server esp_partition esp_timer esp_netif
                                      esp_app_format esp_hw_support heap lwip)
 
 # The page (page/, the same files as the launcher's), gzipped at build time and embedded: the

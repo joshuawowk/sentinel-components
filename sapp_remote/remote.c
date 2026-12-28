@@ -612,9 +612,15 @@ static esp_err_t api_location(httpd_req_t *req)
     }
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_feed);
-    s_fix = f;
-    s_fix_us = now ? now : 1;
+    on = s_loc_on;                          /* turned off while the body came in: then it is not kept */
+    if (on) {
+        s_fix = f;
+        s_fix_us = now ? now : 1;
+    }
     portEXIT_CRITICAL(&s_feed);
+    if (!on) {
+        return send_err(req, "404 Not Found", "This app does not use the phone's location.");
+    }
     sapp_remote_headers(req);
     httpd_resp_set_status(req, "204 No Content");
     return httpd_resp_send(req, NULL, 0);
@@ -747,9 +753,11 @@ static esp_err_t on_request(httpd_req_t *req)
 
 /* --------------------------------------------------------- the indicator */
 
-/* A tap on the badge (LVGL task). */
-static void end_sessions(void)
+void sapp_remote_end_sessions(void)
 {
+    if (!sapp_remote_running()) {
+        return;
+    }
     uint32_t now = clock_now();
     uint32_t t = now ? now : (uint32_t)time(NULL);
     lock();
@@ -768,7 +776,7 @@ static void badge_make(void *arg)
         return;                             /* try again in a second */
     }
     gfx_lock();
-    rb_make(sapp_remote_active, end_sessions);
+    rb_make(sapp_remote_active);
     gfx_unlock();
     esp_timer_stop(*self);
 }
@@ -897,15 +905,20 @@ bool sapp_remote_running(void)
     return on;
 }
 
-bool sapp_remote_active(void)
+int sapp_remote_sessions(void)
 {
     if (!s_mtx) {
-        return false;
+        return 0;
     }
     lock();
-    bool any = s_srv && sessions_locked() > 0;
+    int n = s_srv ? sessions_locked() : 0;
     unlock();
-    return any;
+    return n;
+}
+
+bool sapp_remote_active(void)
+{
+    return sapp_remote_sessions() > 0;
 }
 
 void sapp_remote_set_handler(sapp_remote_handler_t fn)
@@ -923,6 +936,7 @@ void sapp_remote_location(bool on)
     portENTER_CRITICAL(&s_feed);
     s_loc_on = on;
     if (!on) {
+        memset(&s_fix, 0, sizeof(s_fix));
         s_fix_us = 0;
     }
     portEXIT_CRITICAL(&s_feed);

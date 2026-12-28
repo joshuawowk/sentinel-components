@@ -220,18 +220,19 @@ token) keeps working when the Tab5 switches between the launcher and the app.
   the CSRF token on a browser's writes. Everything else answers 404 until the launcher is back.
 - **The page** is the launcher's (`sapp_remote/page/`, the same files): while an app answers it
   shows what runs, Return to Sentinel, the app's own pages, and Start.
-- **On the Tab5**: "Remote" at the top, in the middle, while a session is active (a signed-in request
-  in the last 30 s); a tap there ends every session for the rest of the run. It is on the system layer, so
-  the Tab5 Keyboard and the app's dialogs do not notice it, and a video window leaves it its rows.
+- **On the Tab5**: "Remote" at the top left, in the 16 px above the header's buttons, while a session is active (a
+  signed-in request in the last 30 s). It takes no taps. It is on the system layer, so the Tab5 Keyboard and the app's
+  dialogs do not notice it, and a video window leaves it its 16 rows.
+- **Ending sessions**: `sapp_remote_panel()` on the app's settings page (state and an End sessions button), for the rest of the run.
 - **Audit**: sign-ins and actions go to `/sdcard/sentinel/remote-control.log`, as the launcher
   writes them, when the app has the SD card mounted.
 - **For an app** (step by step: [docs/adopting-sapp-remote.md](docs/adopting-sapp-remote.md)): add `sapp_remote` to its components, set `CONFIG_ESP_HTTPS_SERVER_ENABLE=y` and
   `CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048` (a browser's headers with the session cookie), and call
-  `sapp_remote_start()` after `sapp_init()` and `gfx_init()`. Port 443 and control port 32771:
-  sapp_mirror must keep its own port (8443 by default). The clock comes over from the launcher
+  `sapp_remote_start()` after `sapp_init()` and `net_start()`, before `gfx_init()`. It takes port 443 and control port
+  32771: any other server of the app needs others (sapp_mirror has 8443 and 32770). The clock comes over from the launcher
   across the restart; sign-in needs it set.
 - Host tests: `test_webauth`, `test_remote` (the record), `test_json_flat` (the request parser),
-  `test_remote_feed` (positions and alerts), `test_remote_badge` (the indicator).
+  `test_remote_feed` (positions and alerts), `test_remote_badge` (the sign and the settings panel).
 
 ## C5 radio service
 

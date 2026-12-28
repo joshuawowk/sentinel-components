@@ -213,8 +213,31 @@ void IRAM_ATTR __wrap_esp_restart_noos(void)
     }
 }
 
+/*
+ * Return to Sentinel on the screen and from the phone (sapp_remote) can come at the same moment, on two tasks. The
+ * first one runs the exit functions and restarts; the second waits here until the restart ends it. Not for ever: it may
+ * hold what an exit function waits for (the UI task holds gfx_lock), and then it leaves by itself, without them.
+ */
+#define LEAVE_WAIT_MS 10000
+static TaskHandle_t s_leaver;
+
+static bool first_to_leave(void)
+{
+    TaskHandle_t me = xTaskGetCurrentTaskHandle(), who = NULL;
+    if (__atomic_compare_exchange_n(&s_leaver, &who, me, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        return true;
+    }
+    for (int ms = 0; who != me && ms < LEAVE_WAIT_MS; ms += 100) {   /* the same task: an exit function that leaves */
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return false;
+}
+
 static void run_exit_fns(void)
 {
+    if (!first_to_leave()) {
+        return;
+    }
     sapp_exit_begin();
     for (int i = s_nexit - 1; i >= 0; i--) {
         s_exit_fns[i]();

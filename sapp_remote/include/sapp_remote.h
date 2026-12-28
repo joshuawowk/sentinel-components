@@ -26,11 +26,12 @@
  * The launcher hands over its certificate, password record and session key while web control is
  * on (sn_remote.h); with web control off, sapp_remote_start() returns ESP_ERR_NOT_FOUND and
  * nothing listens. Sign-in lockout and sign-outs made here last until the app exits. While a
- * session is active (a signed-in request in the last 30 s) the top of the screen says "Remote", in
- * the middle, over full-screen video too; a tap there ends every session for the rest of this run
- * (End sessions in the launcher's Settings ends them for good).
+ * session is active (a signed-in request in the last 30 s) the screen says "Remote" at the top left, in the
+ * 16 px above the header's buttons, over full-screen video too. It takes no taps; the app's settings page ends the
+ * sessions with sapp_remote_panel(). Not shown while an app draws the panel itself (gfx_pause(true)): such an app
+ * shows sapp_remote_active() its own way.
  *
- * Port 443 (control port 32771). Needs CONFIG_ESP_HTTPS_SERVER_ENABLE and
+ * Port 443 (control port 32771): no other server of the app may have either, or the second one does not start. Needs CONFIG_ESP_HTTPS_SERVER_ENABLE and
  * CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048 (a browser's headers with the session cookie). The clock comes
  * over from the launcher across the restart; sign-in waits for it. Any task, except as
  * sapp_remote_stop() says.
@@ -40,14 +41,15 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "esp_http_server.h"
+#include "lvgl.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* Start serving if the launcher's web control is on. ESP_ERR_NOT_FOUND when it is off (or the
- * app was not started by Sentinel), ESP_OK when it serves (or already did). Call after
- * sapp_init(); it answers once the app's network is up. */
+ * app was not started by Sentinel), ESP_OK when it serves (or already did). Call after sapp_init() and
+ * net_start(), before gfx_init(): it works without a screen, and the sign comes once there is one. */
 esp_err_t sapp_remote_start(void);
 /* Waits for the server to finish its requests, so not from an /app/ handler (it runs on the
  * server's task) or while holding gfx_lock (a handler may be waiting for it). A start while
@@ -56,6 +58,14 @@ void sapp_remote_stop(void);
 bool sapp_remote_running(void);
 /* A signed-in request came in the last 30 s. */
 bool sapp_remote_active(void);
+/* How many sessions did. */
+int sapp_remote_sessions(void);
+/* Every browser and phone has to sign in again: for the rest of this run (End sessions in the launcher's Settings
+ * ends them for good). Any task. */
+void sapp_remote_end_sessions(void);
+/* For the app's settings page, under a "Web control" title: whether it is on and in use, and an End sessions button.
+ * As wide as its parent. On the LVGL task or with gfx_lock held. */
+lv_obj_t *sapp_remote_panel(lv_obj_t *parent);
 
 /*
  * The app's own pages: requests whose path starts with /app/ reach `fn` once signed in (and, for

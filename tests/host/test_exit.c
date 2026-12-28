@@ -92,7 +92,22 @@ esp_err_t esp_partition_read(const esp_partition_t *p, size_t off, void *dst, si
     memcpy(dst, s_flash + off, n);
     return ESP_OK;
 }
-void vTaskDelay(TickType_t t) { (void)t; step("delay"); }
+/* Which task runs: 1, or 2 in the tests of two that leave at once. */
+static uintptr_t s_me = 1;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (TaskHandle_t)s_me; }
+static jmp_buf s_other;
+static int s_waits, s_wait_max;
+void vTaskDelay(TickType_t t)
+{
+    (void)t;
+    if (s_me == 2 && s_waits < s_wait_max) {
+        if (++s_waits == 3 && s_wait_max == 3) {
+            longjmp(s_other, 1);            /* back to the first task */
+        }
+        return;
+    }
+    step("delay");
+}
 
 #define MARKER 0x53454E54u
 #define HINT_PANIC 0x80040004u
@@ -145,12 +160,24 @@ void console_start(void) {}
 
 static void app_exit(void) { step("app-saves"); }
 static void late_exit(void) { step("late"); }
+/* While the first task runs its exit functions, the second one leaves too. */
+static void other_leaves(void)
+{
+    s_me = 2;
+    if (!setjmp(s_other)) {
+        sapp_return_to_launcher();
+    }
+    s_me = 1;
+}
+static void leaves_again(void) { step("again"); sapp_return_to_launcher(); }
 
 static void fresh(void)
 {
     s_steps[0] = 0;
     s_nexit = 0;
     s_leaving = false;
+    s_leaver = NULL;
+    s_waits = 0;
     memset(&HP_SYS_CLKRST, 0, sizeof(HP_SYS_CLKRST));     /* an app without PSRAM: its gates are closed */
     memset(fake_lp_store, 0, sizeof(fake_lp_store));
     fake_lp_store[15] = MARKER;
@@ -222,5 +249,20 @@ int main(void)
     STEPS(CAM "erase-mailbox");
     LEAVE(CHECK(handoff_write_leaving("", NULL) == ESP_ERR_INVALID_ARG));
     STEPS("");
+
+    /* Two tasks leave at once: the exit functions run once, and the second task only waits. */
+    s_wait_max = 3;
+    LEAVE(sapp_on_exit(other_leaves); sapp_return_to_launcher());
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart " QUIET "cpu-reset");
+    CHECK(s_waits == 3 && s_me == 1);
+    /* The first one hangs (on the lock the second holds, say): after 10 s the second leaves without them. */
+    s_wait_max = LEAVE_WAIT_MS / 100;
+    LEAVE(s_leaver = (TaskHandle_t)1; s_me = 2; sapp_return_to_launcher());
+    STEPS("erase-otadata " UI "delay restart " QUIET "cpu-reset");
+    CHECK(s_waits == s_wait_max);
+    s_me = 1;
+    /* An exit function that leaves by itself does not wait for itself. */
+    LEAVE(sapp_on_exit(leaves_again); sapp_return_to_launcher());
+    STEPS(CAM "again erase-otadata " UI "delay restart " QUIET "cpu-reset");
     return DONE();
 }

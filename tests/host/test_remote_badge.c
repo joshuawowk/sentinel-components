@@ -73,10 +73,13 @@ bool gfx_video_top_rows(int32_t rows)
 }
 
 #include "remote_badge.h"
-static bool s_session;
-static int s_taps;
-static bool active(void) { return s_session; }
-static void tapped(void) { s_taps++; }
+#include "sapp_remote.h"
+static int s_sessions, s_ended;
+static bool s_running;
+bool sapp_remote_running(void) { return s_running; }
+int sapp_remote_sessions(void) { return s_sessions; }
+bool sapp_remote_active(void) { return s_sessions > 0; }
+void sapp_remote_end_sessions(void) { s_ended++; s_sessions = 0; }
 
 static void run(uint32_t ms)
 {
@@ -92,6 +95,135 @@ static uint32_t px(int32_t x, int32_t y)
     return (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
 }
 
+/* What the video leaves on the sign's rows when nobody draws them: garbage in the frame buffer. */
+static void old_picture(void)
+{
+    memset(s_fb, 0x77, W * 4 * 16);
+}
+
+static bool over(lv_obj_t *a, lv_obj_t *b)
+{
+    lv_area_t x, y;
+    lv_obj_get_coords(a, &x);
+    lv_obj_get_coords(b, &y);
+    return lv_area_is_on(&x, &y);
+}
+
+static void sign(lv_display_t *d)
+{
+    lv_obj_t *scr = lv_screen_active();
+    uint32_t top0 = lv_obj_get_child_count(lv_layer_top()), sys0 = lv_obj_get_child_count(lv_layer_sys());
+    /* The standard header with more buttons than any app has, so that they reach under the title. */
+    lv_obj_t *actions, *btn[6];
+    lv_obj_t *bar = gfx_topbar(scr, "CCTV", &actions);
+    for (int i = 0; i < 6; i++) {
+        btn[i] = gfx_button(actions, "Alerts and more", GFX_BTN_NORMAL, NULL, NULL);
+    }
+
+    rb_make(sapp_remote_active);
+    CHECK(lv_obj_get_child_count(lv_layer_top()) == top0);          /* nothing where dialogs live */
+    CHECK(lv_obj_get_child_count(lv_layer_sys()) == sys0 + 1);
+    lv_obj_t *strip = lv_obj_get_child(lv_layer_sys(), (int32_t)sys0), *badge = lv_obj_get_child(strip, 0);
+
+    /* No session: hidden, and the video window keeps the whole screen. */
+    run(600);
+    CHECK(lv_obj_has_flag(strip, LV_OBJ_FLAG_HIDDEN) && s_rows == 0);
+
+    /* A session: shown in the top margin; the keyboard still belongs to the screen. */
+    s_sessions = 1;
+    run(600);
+    lv_area_t a;
+    lv_obj_get_coords(badge, &a);
+    CHECK(!lv_obj_has_flag(strip, LV_OBJ_FLAG_HIDDEN));
+    CHECK(a.y1 == 0 && a.y2 < GFX_MARGIN && a.x1 == GFX_PAD);
+    CHECK(front_scope() == scr);
+    CHECK(s_rows == GFX_MARGIN);
+
+    /* Over no header button, in landscape and portrait, and no tap ends on it. */
+    for (int turn = 0; turn < 2; turn++) {
+        lv_display_set_rotation(d, turn ? LV_DISPLAY_ROTATION_90 : LV_DISPLAY_ROTATION_0);
+        run(600);
+        CHECK(lv_obj_get_width(bar) == (turn ? H : W));
+        for (int i = 0; i < 6; i++) {
+            CHECK(!over(badge, btn[i]));
+        }
+        lv_obj_get_coords(badge, &a);
+        for (int32_t x = a.x1; x <= a.x2; x++) {
+            lv_point_t p = {x, 8};
+            CHECK(lv_indev_search_obj(lv_layer_sys(), &p) == NULL);
+        }
+    }
+    lv_display_set_rotation(d, LV_DISPLAY_ROTATION_0);
+    run(600);
+
+    /* A video window starts, a header slides over it and away, the window steps aside: the strip follows by itself. */
+    const int32_t x = 900, y = 8;
+    CHECK(px(x, y) == GFX_C_BG);          /* the header's own */
+    s_live = true;
+    old_picture();
+    run(600);
+    CHECK(px(x, y) == 0x000000 && px(x, GFX_MARGIN) != 0x000000);
+    s_header = true;
+    old_picture();
+    run(600);
+    CHECK(px(x, y) == GFX_C_BG);          /* the header's own */
+    s_header = false;
+    old_picture();
+    run(600);
+    CHECK(px(x, y) == 0x000000);
+    s_live = false;
+    run(600);
+    CHECK(px(x, y) == GFX_C_BG);          /* the header's own */
+
+    /* A banner of the system layer (sapp_radio's) in the middle leaves it where it is; one over it moves it down. */
+    lv_obj_t *banner = lv_obj_create(lv_layer_sys());
+    lv_obj_remove_style_all(banner);
+    lv_obj_set_size(banner, 500, 28);
+    lv_obj_align(banner, LV_ALIGN_TOP_MID, 0, 6);
+    run(600);
+    lv_obj_get_coords(badge, &a);
+    CHECK(a.y1 == 0);
+    lv_obj_set_width(banner, W);
+    run(600);
+    lv_obj_get_coords(badge, &a);
+    CHECK(a.y1 == 34 && s_rows == 34 + GFX_MARGIN);
+    lv_obj_delete(banner);
+    run(600);
+    lv_obj_get_coords(badge, &a);
+    CHECK(a.y1 == 0);
+
+    if (getenv("REMOTE_PNG")) {             /* a raw picture to look at: 1280 x 720, BGRX */
+        FILE *f = fopen(getenv("REMOTE_PNG"), "wb");
+        fwrite(s_fb, 1, sizeof(s_fb), f);
+        fclose(f);
+    }
+    /* The session ends: gone, rows given back. */
+    s_sessions = 0;
+    run(600);
+    CHECK(lv_obj_has_flag(strip, LV_OBJ_FLAG_HIDDEN) && s_rows == 0);
+}
+
+static void panel(void)
+{
+    lv_obj_t *card = gfx_card(lv_screen_active());
+    lv_obj_set_size(card, 700, 200);
+    lv_obj_t *box = sapp_remote_panel(card);
+    lv_obj_t *text = lv_obj_get_child(box, 0), *end = lv_obj_get_child(box, 1);
+    CHECK(strstr(lv_label_get_text(text), "Off.") && lv_obj_has_state(end, LV_STATE_DISABLED));
+    s_running = true;                       /* on, also with nobody there: a phone may only be quiet */
+    run(600);
+    CHECK(strstr(lv_label_get_text(text), "No browser") && !lv_obj_has_state(end, LV_STATE_DISABLED));
+    s_sessions = 2;
+    run(600);
+    CHECK(strstr(lv_label_get_text(text), "by 2 sessions."));
+    lv_obj_send_event(end, LV_EVENT_CLICKED, NULL);
+    CHECK(s_ended == 1 && strstr(lv_label_get_text(text), "was ended"));
+    run(6000);
+    CHECK(strstr(lv_label_get_text(text), "No browser"));
+    lv_obj_delete(card);                    /* its timer goes with it */
+    run(600);
+}
+
 int main(void)
 {
     lv_init();
@@ -99,66 +231,9 @@ int main(void)
     lv_display_set_color_format(d, LV_COLOR_FORMAT_XRGB8888);
     lv_display_set_flush_cb(d, flush_cb);
     lv_display_set_buffers(d, s_fb, NULL, sizeof(s_fb), LV_DISPLAY_RENDER_MODE_DIRECT);
-    lv_obj_t *scr = lv_screen_active();
-    lv_obj_set_style_bg_color(scr, lv_color_hex(0x3366CC), 0);
-    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
-    uint32_t top0 = lv_obj_get_child_count(lv_layer_top()), sys0 = lv_obj_get_child_count(lv_layer_sys());
-
-    rb_make(active, tapped);
-    CHECK(lv_obj_get_child_count(lv_layer_top()) == top0);          /* nothing where dialogs live */
-    CHECK(lv_obj_get_child_count(lv_layer_sys()) == sys0 + 1);
-    lv_obj_t *strip = lv_obj_get_child(lv_layer_sys(), (int32_t)sys0), *badge = lv_obj_get_child(strip, 0);
-
-    /* No session: hidden, and the video window keeps the whole screen. */
-    run(1200);
-    CHECK(lv_obj_has_flag(strip, LV_OBJ_FLAG_HIDDEN) && s_rows == 0);
-
-    /* A session: shown at the top, in the middle; the keyboard still belongs to the screen. */
-    s_session = true;
-    run(1200);
-    lv_area_t a;
-    lv_obj_get_coords(badge, &a);
-    CHECK(!lv_obj_has_flag(strip, LV_OBJ_FLAG_HIDDEN));
-    CHECK(a.y1 == 8 && LV_ABS((a.x1 + a.x2) / 2 - W / 2) <= 1);
-    CHECK(front_scope() == scr);
-    CHECK(s_rows == a.y2 + 1 + 8);
-
-    /* Touches: the badge takes its own, the rest of its rows go through. */
-    lv_point_t mid = {(a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2}, side = {40, mid.y};
-    CHECK(lv_indev_search_obj(lv_layer_sys(), &mid) == badge);
-    CHECK(lv_indev_search_obj(lv_layer_sys(), &side) == NULL);
-    lv_obj_send_event(badge, LV_EVENT_CLICKED, NULL);
-    CHECK(s_taps == 1);
-
-    /* Without video the strip is clear; over a video window it is black; under a full-screen header clear again. */
-    lv_obj_invalidate(scr);
-    run(100);
-    CHECK(px(40, mid.y) == 0x3366CC);
-    s_live = true;
-    lv_obj_invalidate(scr);
-    run(100);
-    CHECK(px(40, mid.y) == 0x000000 && px(40, s_rows + 2) == 0x3366CC);
-    s_header = true;
-    lv_obj_invalidate(scr);
-    run(100);
-    CHECK(px(40, mid.y) == 0x3366CC);
-    s_live = s_header = false;
-
-    /* Below a banner of the system layer (sapp_radio's), and back up when it goes. */
-    lv_obj_t *banner = lv_obj_create(lv_layer_sys());
-    lv_obj_remove_style_all(banner);
-    lv_obj_set_size(banner, W, 30);
-    run(1200);
-    lv_obj_get_coords(badge, &a);
-    CHECK(a.y1 == 38 && s_rows == a.y2 + 1 + 8);
-    lv_obj_delete(banner);
-    run(1200);
-    lv_obj_get_coords(badge, &a);
-    CHECK(a.y1 == 8);
-
-    /* The session ends: gone, rows given back. */
-    s_session = false;
-    run(1200);
-    CHECK(lv_obj_has_flag(strip, LV_OBJ_FLAG_HIDDEN) && s_rows == 0);
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_color_hex(0x3366CC), 0);
+    lv_obj_set_style_bg_opa(lv_screen_active(), LV_OPA_COVER, 0);
+    sign(d);
+    panel();
     return DONE();
 }
