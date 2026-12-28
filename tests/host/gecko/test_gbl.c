@@ -127,7 +127,7 @@ int main(void)
     img_end(&img);
     CHECK(parse(&g, img.b, img.n, 5) == GECKO_GBL_OK && gecko_gbl_refusal(&g.info) == GECKO_REFUSE_NO_APPLICATION);
 
-    /* an unknown tag is reported, not refused; no metadata is fine */
+    /* an unknown tag is refused; no metadata is fine */
     img_start(&img, 0);
     tag(&img, 0x12345678, "??", 2);
     tag(&img, 0xABCDABCD, NULL, 0);
@@ -135,7 +135,19 @@ int main(void)
     img_end(&img);
     CHECK(parse(&g, img.b, img.n, 5) == GECKO_GBL_OK && g.info.unknown_tags == 2);
     CHECK(g.info.first_unknown_tag == 0x12345678 && g.info.meta == GECKO_META_ABSENT);
-    CHECK(gecko_gbl_refusal(&g.info) == GECKO_REFUSE_NONE);
+    CHECK(gecko_gbl_refusal(&g.info) == GECKO_REFUSE_UNKNOWN_TAG);
+    static const struct { uint32_t at; bool ok; } addr[] = {
+        {0, false}, {0x3FFF, false}, {0x4000, true}, {0x08000000, false}, {0x08005FFF, false},
+        {0x08006000, true}, {0x0FE00000, false},
+    };
+    for (size_t k = 0; k < sizeof addr / sizeof addr[0]; k++) {
+        img_start(&img, 0);
+        img_prog(&img, 0x08006000, 16);
+        img_prog(&img, addr[k].at, 16);
+        img_end(&img);
+        CHECK(parse(&g, img.b, img.n, 5) == GECKO_GBL_OK);
+        CHECK(gecko_gbl_refusal(&g.info) == (addr[k].ok ? GECKO_REFUSE_NONE : GECKO_REFUSE_ADDRESS));
+    }
 
     /* damaged metadata leaves the file usable and the fields empty */
     static const char *const damaged[] = {"", "{", "[]", "{\"fw_type\": \"a\"", "{\"fw_type\": \"a\"} x",

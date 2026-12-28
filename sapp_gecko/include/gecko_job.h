@@ -1,5 +1,6 @@
 /*
- * A whole update: check the file, find the bootloader at 115200 (entering it by DTR/RTS if asked),
+ * A whole update: check the file, find the bootloader at 115200 (entering it by DTR/RTS if the app
+ * agrees),
  * let the app confirm, upload, read the result, start the application. Blocking: run it on its own
  * task. The component reports facts and leaves the decision to the app's confirm callback.
  */
@@ -47,6 +48,7 @@ typedef enum {
     GECKO_APP_NOT_STARTED,      /* the bootloader's menu came back */
     GECKO_RUN_NOT_SENT,
     GECKO_NO_MEMORY,            /* nothing was written */
+    GECKO_OTHER_BOOTLOADER,     /* a menu without the Gecko banner; nothing was written */
 } gecko_result_t;
 
 /* What the app knows about what is on the stick now; NULL or false for what it does not know. */
@@ -66,7 +68,6 @@ typedef struct {
 #define GECKO_FACT_CHIP_FAMILY     (1u << 6)    /* flash address in another region: likely the wrong chip */
 #define GECKO_FACT_ADDRESS_CHANGE  (1u << 7)    /* same region, another start address */
 #define GECKO_FACT_ADDRESS_UNKNOWN (1u << 8)
-#define GECKO_FACT_UNKNOWN_TAGS    (1u << 9)
 
 typedef struct {
     gecko_gbl_info_t file;
@@ -80,12 +81,17 @@ typedef struct {
     gecko_io_t io;
     gecko_file_t file;
     gecko_installed_t installed;
-    bool no_line_entry;             /* never pulse DTR/RTS: the user used the button */
+    /* Asked when no menu answers, before DTR/RTS are pulsed: on many boards that is a reset (ESP32
+     * ones too). NULL or false: never pulse (the user uses the stick's button). */
+    bool (*confirm_reset)(void *ctx);
+    /* Optional. Asked when the job stops before writing with the stick in its bootloader (declined or
+     * cancelled): true sends "run", so that the stick does not stay there. */
+    bool (*offer_run)(void *ctx);
     gecko_xm_opts_t xm;             /* all 0 for the defaults; its progress is called */
     /* Required: nothing is written unless it returns true. It may block for the user. */
     bool (*confirm)(void *ctx, const gecko_facts_t *facts);
     void (*state)(void *ctx, gecko_state_t st);     /* optional */
-    void *ctx;                                      /* for confirm and state */
+    void *ctx;                                      /* for the callbacks above and state */
 } gecko_job_cfg_t;
 
 typedef struct {
@@ -95,7 +101,8 @@ typedef struct {
     gecko_gbl_err_t file_err;
     gecko_refuse_t refuse;
     gecko_xm_err_t xm_err;
-    bool stick_changed;             /* part or all of the image was written over the old one */
+    bool stick_changed;             /* a block was sent: the old image may be partly or wholly overwritten */
+    const char *note;               /* "" or what became of the stick: show it after the result's sentence */
     bool has_boot_error;
     uint32_t boot_error;
     char boot_text[96];
@@ -105,9 +112,11 @@ typedef struct {
 /* Returns report->code. */
 gecko_result_t gecko_job_run(const gecko_job_cfg_t *cfg, gecko_report_t *report);
 
-/* Just the first two steps, to show the version before a file is chosen. GECKO_OK, GECKO_NO_BOOTLOADER,
- * GECKO_PORT_LOST or GECKO_CANCELLED. version may stay "". */
-gecko_result_t gecko_bootloader_find(const gecko_io_t *io, bool use_lines, char version[16]);
+/* Just the first two steps, to show the version before a file is chosen. confirm_reset as in the job.
+ * GECKO_OK, GECKO_NO_BOOTLOADER, GECKO_OTHER_BOOTLOADER, GECKO_NOT_CONFIRMED, GECKO_PORT_LOST or
+ * GECKO_CANCELLED. */
+gecko_result_t gecko_bootloader_find(const gecko_io_t *io, bool (*confirm_reset)(void *ctx), void *ctx,
+                                     char version[16]);
 /* "2. run" from the menu. GECKO_OK, GECKO_APP_NOT_STARTED or GECKO_RUN_NOT_SENT. */
 gecko_result_t gecko_bootloader_run(const gecko_io_t *io);
 

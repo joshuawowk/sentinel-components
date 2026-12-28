@@ -3,6 +3,8 @@
 a bad image, a forced disconnect, noise. It is our reading of the protocol, not a real stick.
 
     sim_gecko.py [options]      prints the pty's path, then serves until it is killed
+    sim_gecko.py --device PORT  the same on a serial port, for a Tab5 at the other end of a crossed
+                                pair of adapters (DTR and RTS do not cross: no --app-running)
 
 A pty has no DTR or RTS. With --app-running the simulator ignores the port until the caller sends
 LINES + "<dtr><rts>" markers (test_e2e.c's set_lines does) in the bootloader entry order.
@@ -15,6 +17,7 @@ import random
 import select
 import struct
 import sys
+import termios
 import time
 import tty
 import zlib
@@ -193,6 +196,7 @@ def good(data):
 
 def options(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--device", help="serve on this serial port at 115200 instead of a new pty")
     p.add_argument("--version", default="1.12.00")
     p.add_argument("--app-running", action="store_true", help="start in the application")
     p.add_argument("--no-entry", action="store_true", help="ignore the DTR/RTS entry")
@@ -213,7 +217,22 @@ def open_pty():
     return master, slave
 
 
+def open_device(path):
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+    tty.setraw(fd)
+    attrs = termios.tcgetattr(fd)
+    attrs[2] |= termios.CLOCAL | termios.CREAD
+    attrs[4] = attrs[5] = termios.B115200
+    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    return fd
+
+
 if __name__ == "__main__":
-    m, s = open_pty()
-    print(os.ttyname(s), flush=True)
-    Sim(m, options(sys.argv[1:])).serve()
+    opts = options(sys.argv[1:])
+    if opts.device:
+        m = open_device(opts.device)
+        print(opts.device, flush=True)
+    else:
+        m, s = open_pty()
+        print(os.ttyname(s), flush=True)
+    Sim(m, opts).serve()

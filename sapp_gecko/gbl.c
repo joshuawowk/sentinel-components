@@ -230,6 +230,11 @@ static void tag_done(gecko_gbl_t *g)
             break;
         }
         o->has_application = true;
+        /* Applications start at 0x00004000 or 0x08006000 (the two published layouts); below is
+         * the bootloader, and any other region is not one we know. */
+        if (le32(d) < 0x00004000u || (le32(d) >= 0x01000000u && le32(d) < 0x08006000u) || le32(d) >= 0x09000000u) {
+            o->outside_application = true;
+        }
         if (!o->has_address || le32(d) < o->flash_address) {
             o->flash_address = le32(d);
             o->has_address = true;
@@ -379,7 +384,9 @@ gecko_refuse_t gecko_gbl_refusal(const gecko_gbl_info_t *o)
            : o->has_secure_engine ? GECKO_REFUSE_SECURE_ENGINE
            : o->encrypted         ? GECKO_REFUSE_ENCRYPTED
            : o->delta             ? GECKO_REFUSE_DELTA
+           : o->unknown_tags      ? GECKO_REFUSE_UNKNOWN_TAG
            : !o->has_application  ? GECKO_REFUSE_NO_APPLICATION
+           : o->outside_application ? GECKO_REFUSE_ADDRESS
                                   : GECKO_REFUSE_NONE;
 }
 
@@ -403,6 +410,8 @@ const char *gecko_refuse_text(gecko_refuse_t why)
         "The file is encrypted, so what it would change cannot be checked. It is not written.",
         "The file is a patch for one particular installed version. Patches are not supported.",
         "The file holds no application.",
+        "The file holds a part this version does not know, so what it would change cannot be checked. It is not written.",
+        "The file writes outside the application's area, where the bootloader is. It is not written.",
     };
     return (unsigned)why < sizeof t / sizeof t[0] ? t[why] : "Unknown reason.";
 }

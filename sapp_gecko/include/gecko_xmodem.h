@@ -1,6 +1,7 @@
 /*
  * XMODEM-CRC sender: 128-byte blocks, CRC16, the last one padded with 0xFF. It waits for the
- * receiver's 'C', sends, then EOT. A single CAN from the receiver ends the transfer.
+ * receiver's 'C', sends, then EOT. The receiver ends the transfer with two CANs in a row or the
+ * text "aborted"; a single stray CAN is ignored. Giving up sends CAN.
  */
 #pragma once
 #include "gecko_io.h"
@@ -14,7 +15,7 @@ extern "C" {
 typedef enum {
     GECKO_XM_OK = 0,
     GECKO_XM_NO_START,          /* no 'C' */
-    GECKO_XM_REMOTE_CANCEL,     /* CAN */
+    GECKO_XM_REMOTE_CANCEL,     /* two CANs, or "aborted" */
     GECKO_XM_TIMEOUT,           /* no ACK after every retry */
     GECKO_XM_NAK,               /* refused after every retry */
     GECKO_XM_TIME_LIMIT,        /* the whole transfer took too long */
@@ -25,7 +26,7 @@ typedef enum {
 
 typedef struct {                /* 0 = the default in brackets */
     uint32_t start_timeout_ms;  /* for the first 'C' [10000] */
-    uint32_t reply_timeout_ms;  /* for each ACK [3000] */
+    uint32_t reply_timeout_ms;  /* for each ACK [10000] */
     uint32_t total_timeout_ms;  /* the whole transfer [600000] */
     uint8_t retries;            /* extra sends of a block or EOT [10] */
     void (*progress)(void *ctx, uint32_t sent, uint32_t total); /* after each acknowledged block */
@@ -35,6 +36,7 @@ typedef struct {                /* 0 = the default in brackets */
 typedef struct {
     uint32_t acked_bytes;       /* file bytes acknowledged */
     uint32_t retries;           /* repeated sends */
+    bool data_sent;             /* a block was handed to write: the receiver may have written */
 } gecko_xm_stats_t;
 
 uint16_t gecko_crc16(const uint8_t *data, size_t len);

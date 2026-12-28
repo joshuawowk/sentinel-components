@@ -5,7 +5,7 @@
 #include "../t.h"
 
 enum { F_NONE, F_NAK_ONCE, F_NAK_ALWAYS, F_CAN, F_CAN_AT_EOT, F_LOSE_ACK, F_SILENT, F_NO_C, F_IO, F_NAK_EOT, F_NOISE,
-       F_DOUBLE_ACK, F_SOURCE };
+       F_DOUBLE_ACK, F_SOURCE, F_ONE_CAN };
 
 typedef struct {
     int fault;
@@ -46,7 +46,7 @@ static int wr(void *ctx, const uint8_t *d, size_t n)
     }
     if (n == 1 && d[0] == 0x04) {
         r->eots++;
-        if (r->fault == F_CAN_AT_EOT) reply(r, 0x18);
+        if (r->fault == F_CAN_AT_EOT) { reply(r, 0x18); reply(r, 0x18); }
         else if (r->fault == F_NAK_EOT && r->eots == 1) reply(r, 0x15);
         else reply(r, 0x06);
         return 0;
@@ -69,7 +69,8 @@ static int wr(void *ctx, const uint8_t *d, size_t n)
     bool here = block == r->at;
     if (here && r->fault == F_NAK_ONCE && !r->hit) { r->hit = 1; reply(r, 0x15); return 0; }
     if (here && r->fault == F_NAK_ALWAYS) { reply(r, 0x15); return 0; }
-    if (here && r->fault == F_CAN) { reply(r, 0x18); return 0; }
+    if (here && r->fault == F_CAN) { reply(r, 0x18); reply(r, 0x18); return 0; }
+    if (here && r->fault == F_ONE_CAN && !r->hit) { r->hit = 1; reply(r, 0x18); return 0; }
     if (here && r->fault == F_SILENT) { return 0; }
     if (here && r->fault == F_IO) { r->hit = 1; return 0; }
     memcpy(r->got + r->got_len, d + 3, 128);
@@ -144,7 +145,8 @@ int main(void)
     CHECK(run(F_NAK_EOT, 0, 1000, 0, 0) == GECKO_XM_OK && r.eots == 2);
     CHECK(run(F_NAK_ALWAYS, 3, 1000, 0, 0) == GECKO_XM_NAK && st.retries == 4 && st.acked_bytes == 256 && r.cans);
     CHECK(run(F_SILENT, 2, 1000, 0, 0) == GECKO_XM_TIMEOUT && st.retries == 4 && r.cans);
-    CHECK(run(F_CAN, 5, 1000, 0, 0) == GECKO_XM_REMOTE_CANCEL && st.acked_bytes == 512 && !r.cans);
+    CHECK(run(F_CAN, 5, 1000, 0, 0) == GECKO_XM_REMOTE_CANCEL && st.acked_bytes == 512 && r.cans);
+    CHECK(run(F_ONE_CAN, 5, 1000, 0, 0) == GECKO_XM_OK && same(1000) && st.retries == 1);
     CHECK(run(F_CAN_AT_EOT, 0, 1000, 0, 0) == GECKO_XM_REMOTE_CANCEL && st.acked_bytes == 1000);
     CHECK(run(F_NO_C, 0, 1000, 0, 0) == GECKO_XM_NO_START && !r.sent_frames && r.cans);
     CHECK(run(F_IO, 4, 1000, 0, 0) == GECKO_XM_IO && st.acked_bytes == 384);

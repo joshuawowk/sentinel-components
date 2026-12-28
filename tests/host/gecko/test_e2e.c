@@ -67,6 +67,7 @@ static bool confirm(void *c, const gecko_facts_t *f)
     seen = *f;
     return strcmp(mode, "decline") != 0;
 }
+static bool agree(void *c) { (void)c; return true; }
 static void state(void *c, gecko_state_t s) { (void)c; (void)s; states++; }
 
 int main(int argc, char **argv)
@@ -88,6 +89,7 @@ int main(int argc, char **argv)
         .installed = {.fw_type = "zigbee_ncp", .fw_version = "8.0.0", .has_address = true, .flash_address = 0x08006000},
         .xm = {.start_timeout_ms = 5000, .reply_timeout_ms = 500, .progress = progress},
         .confirm = confirm,
+        .confirm_reset = agree,
         .state = state,
     };
     static gecko_report_t r;

@@ -54,10 +54,14 @@ The long-public protocol (SOH, EOT, ACK, NAK, CAN, `C`; CRC-16 polynomial 0x1021
   for `BL >` after each.
 - **The error code's format** is not known. The first `0x` number after "upload aborted" is taken,
   and the text is kept as it came.
-- **One CAN** from the receiver ends the transfer.
+- **A receiver that gives up** sends two CANs or prints "aborted"; a single 0x18 is taken as noise.
+- **A repeated block is acknowledged again** and not written twice (usual XMODEM; not known of this
+  bootloader).
+- **An ACK comes within the reply time** (10 s), however long the flash takes.
 - **CAN from the sender** (cancel, or giving up) is assumed to end the upload. If it does not, the
   stick has to be unplugged.
 - **After `2`**, a menu that comes back within 2 s means the application did not start; silence means
   only that the bootloader is no longer talking, not that the application works.
 - **Chip family by flash address** rests on two files; it is reported, never used to refuse.
-- **Unknown tags** are reported, not refused: the bootloader decides.
+- **Unknown tags** are refused in this version.
+- **Application start** `0x00004000` or `0x08006000` rests on the same two layouts.

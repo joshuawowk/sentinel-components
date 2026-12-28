@@ -39,6 +39,9 @@ int main(void)
         CHECK(m.aborted && !m.complete && m.has_error && m.error == 0x4A && !strcmp(m.error_text, "error 0x4A"));
         CHECK(!strcmp(m.version, "2.04.04"));
     }
+    gecko_menu_init(&m);
+    gecko_menu_feed(&m, (const uint8_t *)"Gecko Bootloader v1.A.3\r\nBL > ", 30);
+    CHECK(m.banner && m.prompt && !strcmp(m.version, "1.A.3"));
     gecko_menu_init(&m);                /* no prompt after it, another wording */
     gecko_menu_feed(&m, (const uint8_t *)"Serial upload aborted (code 0x12)", 33);
     gecko_menu_finish(&m);

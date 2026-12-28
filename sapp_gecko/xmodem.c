@@ -9,12 +9,14 @@
 #define CAN 0x18
 
 #define SLICE_MS 100                /* how soon a cancel is noticed */
+#define SETTLE_MS 1000              /* for the ACKs of repeated sends */
 
 enum { R_TIMEOUT = -1, R_IO = -2, R_CANCEL = -3, R_LIMIT = -4 };
 
 typedef struct {
     const gecko_io_t *io;
     uint32_t start, total_ms;
+    uint8_t cans, word;             /* CANs in a row; letters of "aborted" seen */
 } xm_t;
 
 uint16_t gecko_crc16(const uint8_t *data, size_t len)
@@ -32,6 +34,15 @@ uint16_t gecko_crc16(const uint8_t *data, size_t len)
 static uint32_t now(const xm_t *x)
 {
     return x->io->now_ms(x->io->ctx);
+}
+
+/* Has the receiver given up? One 0x18 may be line noise. */
+static bool aborted(xm_t *x, uint8_t c)
+{
+    static const char word[] = "aborted";
+    x->cans = c == CAN ? (uint8_t)(x->cans + 1) : 0;
+    x->word = c == (uint8_t)word[x->word] ? (uint8_t)(x->word + 1) : c == 'a';
+    return x->cans >= 2 || x->word == sizeof word - 1;
 }
 
 /* The next received byte before `since + ms`, or why there is none. */
@@ -62,7 +73,7 @@ static int next_byte(const xm_t *x, uint32_t since, uint32_t ms)
 static gecko_xm_err_t give_up(const xm_t *x, gecko_xm_err_t why)
 {
     static const uint8_t can[3] = {CAN, CAN, CAN};
-    if (why != GECKO_XM_IO && why != GECKO_XM_REMOTE_CANCEL) {
+    if (why != GECKO_XM_IO) {
         x->io->write(x->io->ctx, can, sizeof can);
     }
     return why;
@@ -74,12 +85,13 @@ static gecko_xm_err_t of_read(int r)
 }
 
 /* Sends a frame until it is acknowledged. */
-static gecko_xm_err_t send_frame(const xm_t *x, const uint8_t *frame, size_t len, uint32_t reply_ms, unsigned retries,
+static gecko_xm_err_t send_frame(xm_t *x, const uint8_t *frame, size_t len, uint32_t reply_ms, unsigned retries,
                                  gecko_xm_stats_t *stats)
 {
     gecko_xm_err_t last = GECKO_XM_TIMEOUT;
+    unsigned unanswered = 0;
     for (unsigned attempt = 0; attempt <= retries; attempt++) {
-        /* A late second ACK of an earlier send must not count for this one. */
+        /* What is left over from an earlier send does not count for this one. */
         for (int i = 0; i < 64; i++) {
             uint8_t c;
             int n = x->io->read(x->io->ctx, &c, 1, 0);
@@ -89,26 +101,40 @@ static gecko_xm_err_t send_frame(const xm_t *x, const uint8_t *frame, size_t len
             if (!n) {
                 break;
             }
-            if (c == CAN) {
+            if (aborted(x, c)) {
                 return GECKO_XM_REMOTE_CANCEL;
             }
         }
         if (attempt) {
             stats->retries++;
         }
+        if (len > 1) {
+            stats->data_sent = true;    /* before write: even a failed one may have got through */
+        }
         if (x->io->write(x->io->ctx, frame, len)) {
             return GECKO_XM_IO;
         }
+        unanswered++;
         uint32_t since = now(x);
         for (;;) {
             int r = next_byte(x, since, reply_ms);
-            if (r == ACK) {
-                return GECKO_XM_OK;
-            }
-            if (r == CAN) {
+            if (r >= 0 && aborted(x, (uint8_t)r)) {
                 return GECKO_XM_REMOTE_CANCEL;
             }
+            if (r == ACK) {
+                /* A late ACK was for an earlier copy: the others' must not count for the next block. */
+                for (since = now(x); --unanswered && (r = next_byte(x, since, SETTLE_MS)) >= 0; since = now(x)) {
+                    if (aborted(x, (uint8_t)r)) {
+                        return GECKO_XM_REMOTE_CANCEL;
+                    }
+                    if (r != ACK && r != NAK) {
+                        unanswered++;
+                    }
+                }
+                return GECKO_XM_OK;
+            }
             if (r == NAK) {
+                unanswered--;
                 last = GECKO_XM_NAK;
                 break;
             }
@@ -138,17 +164,17 @@ gecko_xm_err_t gecko_xmodem_send(const gecko_io_t *io, const gecko_file_t *data,
     }
     memset(stats, 0, sizeof *stats);
     const uint32_t start_ms = opts->start_timeout_ms ? opts->start_timeout_ms : 10000;
-    const uint32_t reply_ms = opts->reply_timeout_ms ? opts->reply_timeout_ms : 3000;
+    const uint32_t reply_ms = opts->reply_timeout_ms ? opts->reply_timeout_ms : 10000;
     const unsigned retries = opts->retries ? opts->retries : 10;
-    xm_t x = {io, io->now_ms(io->ctx), opts->total_timeout_ms ? opts->total_timeout_ms : 600000};
+    xm_t x = {io, io->now_ms(io->ctx), opts->total_timeout_ms ? opts->total_timeout_ms : 600000, 0, 0};
 
     for (;;) {
         int r = next_byte(&x, x.start, start_ms);
         if (r == 'C') {
             break;
         }
-        if (r == CAN) {
-            return GECKO_XM_REMOTE_CANCEL;
+        if (r >= 0 && aborted(&x, (uint8_t)r)) {
+            return give_up(&x, GECKO_XM_REMOTE_CANCEL);
         }
         if (r < 0) {
             return give_up(&x, r == R_TIMEOUT ? GECKO_XM_NO_START : of_read(r));

@@ -55,7 +55,7 @@ static void feed_byte(gecko_menu_t *m, char c)
     m->tail[sizeof m->tail - 1] = c;
 
     if (m->in_version) {
-        if (((c >= '0' && c <= '9') || c == '.') && m->ver_len < sizeof m->ver - 1) {
+        if (((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.') && m->ver_len < sizeof m->ver - 1) {
             m->ver[m->ver_len++] = c;
         } else {
             m->in_version = false;

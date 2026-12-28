@@ -20,11 +20,13 @@ gecko_job_cfg_t cfg = {
     .installed = {0},               /* what is on the stick, if the app knows */
     .xm = {.progress = show_progress},
     .confirm = ask_user,            /* required: nothing is written without it */
+    .confirm_reset = ask_reset,     /* before DTR/RTS are pulsed; NULL: never */
+    .offer_run = ask_run,           /* after a "no" with the stick in its bootloader */
     .state = show_state,
 };
 gecko_report_t report;
 gecko_job_run(&cfg, &report);       /* blocks: run it on its own task */
-show(gecko_result_text(report.code));
+show(gecko_result_text(report.code), report.note);
 ```
 
 | Header | What |
@@ -40,28 +42,34 @@ show(gecko_result_text(report.code));
 - `read`: `usbser_read_some()`, and return -1 when `usbser_state()` is `USBSER_LOST`; otherwise an
   unplugged stick looks like a quiet one.
 - `read` must return 0 only after the given time (or at once for 0), and `now_ms` must advance.
+- `write`: return 0 when the bytes were sent **and also** when the send timed out with the port still
+  there (the missing answer leads to a retry and then to the time-out result). Return non-zero only
+  when the port is gone (`usbser_state()` is `USBSER_LOST`): it is reported as a disconnected stick.
 - `set_lines`: `usbser_set_ctrl()` (true is asserted). `set_baud`: `usbser_set_baud()`.
 
 ## What the app decides
 
-The component refuses bootloader, Secure Engine, encrypted and delta images and files without
-application data. Everything else is a fact in `gecko_facts_t` for `confirm` to show:
+The component refuses bootloader, Secure Engine, encrypted and delta images, files with a tag it does
+not know, files without application data and files that write below an application's start
+(`0x00004000`, `0x08006000`) or outside those two flash regions. Everything else is a fact in `gecko_facts_t` for `confirm` to show:
 `GECKO_FACT_TYPE_CHANGE`, `DOWNGRADE`, `SAME_VERSION`, `CHIP_FAMILY` (the flash address is in
-another region than the installed one), `ADDRESS_CHANGE`, the `..._UNKNOWN` ones, `NO_METADATA` and
-`UNKNOWN_TAGS`. A fact compared with something the app did not say is reported as unknown, never as
+another region than the installed one), `ADDRESS_CHANGE`, the `..._UNKNOWN` ones and `NO_METADATA`. A fact compared with something the app did not say is reported as unknown, never as
 fine.
 
 A `.gbl` does not say which board it is for. The app should show the file's name and have the user
 confirm the adapter.
 
-`report.stick_changed` says that the old image was (partly) overwritten.
+`report.stick_changed` says that a block was sent, so the old image may be partly or wholly
+overwritten.
 
 ## Entering the bootloader
 
-The job asks for the menu at 115200. If there is none and `set_lines` is given (and `no_line_entry`
-is false), it pulses (DTR off, RTS on) 0.1 s, (on, off) 0.5 s, then both off, twice at most. A stick
-that enters only by a button or by a command of its application must already be in the bootloader.
-Software entry (EZSP, Spinel, CPC) is not part of this component yet.
+The job asks for the menu at 115200 and accepts only one with the "Gecko Bootloader v" banner. If
+there is none, `set_lines` is given and `confirm_reset` agrees, it pulses (DTR off, RTS on) 0.1 s,
+(on, off) 0.5 s, then both off, twice at most. On many boards, ESP32 ones too, that is a reset, so the
+app asks first. When the user then declines the write, `offer_run` can start the application again.
+A stick that enters only by a button or by a command of its application must already be in the
+bootloader. Software entry (EZSP, Spinel, CPC) is not part of this component yet.
 
 ## Tests
 

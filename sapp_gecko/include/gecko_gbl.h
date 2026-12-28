@@ -32,6 +32,8 @@ typedef enum {
     GECKO_REFUSE_ENCRYPTED,     /* what is inside cannot be checked */
     GECKO_REFUSE_DELTA,         /* a patch of one particular installed image */
     GECKO_REFUSE_NO_APPLICATION,
+    GECKO_REFUSE_UNKNOWN_TAG,
+    GECKO_REFUSE_ADDRESS,       /* data below an application's start, or outside the known flash */
 } gecko_refuse_t;
 
 typedef enum { GECKO_META_ABSENT = 0, GECKO_META_OK, GECKO_META_BAD } gecko_meta_t;
@@ -42,6 +44,7 @@ typedef struct {
     uint32_t gbl_version;       /* 0x03000000 in the files seen */
     bool has_application, has_bootloader, has_secure_engine, encrypted, delta, is_signed;
     uint32_t unknown_tags, first_unknown_tag;
+    bool outside_application;
     bool has_address;
     uint32_t flash_address;     /* lowest address the application's data goes to */
     bool has_app_info;
