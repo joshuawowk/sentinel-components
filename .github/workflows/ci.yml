@@ -126,18 +126,19 @@ jobs:
           . "$IDF_PATH/export.sh"
           idf.py -B build build
 
-  build-all-idf61:
-    name: Build every component (ESP-IDF v6.1, esp32p4)
+  # Apps are released with 6.1.1. The versions and what uses each: README.md, "Supported ESP-IDF versions".
+  build-all-idf611:
+    name: Build every component (ESP-IDF v6.1.1, esp32p4)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build test_apps/build_all
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32p4
           path: test_apps/build_all
-          command: idf.py -B build-idf61 build
+          command: idf.py -B build-idf611 build
 
   # Both releases: sapp_thread's USB interface is built against a private ESP-IDF header that 6.1.1 changed.
   thread-host:
@@ -167,9 +168,9 @@ jobs:
           stat -c '%s bytes: sentinel-thread-host.bin' build/sentinel-thread-host.bin
 
   theme-gallery:
-    name: Theme gallery test app (ESP-IDF v6.1, esp32p4)
+    name: Theme gallery test app (ESP-IDF v6.1.1, esp32p4)
     runs-on: ubuntu-latest
-    container: espressif/idf:v6.1
+    container: espressif/idf:v6.1.1
     steps:
       - uses: actions/checkout@v4
       - name: Build test_apps/theme_gallery (the list rows on a Tab5, for device checks), print the size
