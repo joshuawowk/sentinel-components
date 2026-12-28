@@ -110,6 +110,22 @@ jobs:
             pip install --quiet "idf-component-manager==2.5.2" &&
             idf.py build
 
+  wraps:
+    name: An app without the board's card still links (ESP-IDF ${{ matrix.idf }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        idf: [v5.4.1, v6.1.1]
+    container: espressif/idf:${{ matrix.idf }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_apps/wraps
+        shell: bash
+        working-directory: test_apps/wraps
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -B build build
+
   build-all-idf61:
     name: Build every component (ESP-IDF v6.1, esp32p4)
     runs-on: ubuntu-latest
