@@ -56,8 +56,14 @@ radio link, `OPENTHREAD_RADIO_154_NONE`, also switches off 802.15.4 in OpenThrea
 - A C5 on its own USB port may re-enumerate when it restarts: a send on a lost port waits up to 3 s for
   an adapter with the same VID:PID and reopens it.
 
-This depends on ESP-IDF 6.1's private header `esp_radio_spinel_uart_interface.hpp`; an ESP-IDF update
-that changes the class needs this file checked. On ESP-IDF below 6 or without OpenThread, only the
+This depends on ESP-IDF's private header `esp_radio_spinel_uart_interface.hpp`; an ESP-IDF update
+that changes the class needs this file checked. ESP-IDF 6.1.1 did: HDLC and the UART moved into
+`esp_radio_spinel_uart_transport.cpp` (not used here, so not linked), and the class's members, private
+methods and `Enable` signature changed. `usb_spinel.cpp` builds against both, and CI's `thread-host` job
+builds both.
+
+6.1.1 also moved the OpenThread submodule (`b678a4f` to `43cc05a`), so an app built with 6.1.1 does not
+match an RCP image built with 6.1 (see "The start check": refused with `CONFIG_SAPP_THREAD_STRICT_BUILD`). On ESP-IDF below 6 or without OpenThread, only the
 plain-C codecs build (so `test_apps/build_all` keeps building it on 5.4.1).
 
 ### The start check
