@@ -420,7 +420,9 @@ Wi-Fi radios").
   `radio_init()`, `radio_set_mode()` or `radio_on_event()` claims the C5 and sapp_net leaves it
   alone from then on (`sapp_radio.h`, "Sharing the C5 with sapp_net"). The cost, measured on two
   apps (SSH, Screen Streamer): about 130 KB of flash and 9 KB of static internal RAM, plus the
-  task stacks of the C5 link and the USB host (about 24 KB, internal RAM). Once opted in,
+  task stacks of the C5 link and the USB host (about 20 KB of internal RAM and 4 KB of PSRAM; before v0.36.0 all
+  internal). The link task's stack stays internal: apps' event callbacks run on it, and a task with its stack in
+  PSRAM must not touch the flash. Once opted in,
   `net_scan()` asks the C5 too: up to 20 s longer and about 3 KB more stack on the calling task.
 - **By hand (before v0.30.0, still works):** `sapp_radio_wifi_netif.h` has the lines an app adds
   to register the bridge itself.
