@@ -28,6 +28,7 @@
 #include "hal/gdma_types.h"
 #include "hal/misc.h"
 #include "hal/wdt_hal.h"
+#include "riscv/csr.h"
 #include "riscv/rv_utils.h"
 #include "soc/ahb_dma_reg.h"
 #include "soc/hp_sys_clkrst_struct.h"
@@ -130,21 +131,42 @@ static DRAM_ATTR const bus_master_t s_masters[] = {
     {emac_on, emac_stop, emac_idle, emac_reset},
 };
 
+#ifdef CONFIG_ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS
+#define PANIC_SECONDS (CONFIG_ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS + 10)      /* as ESP-IDF 6.1 */
+#else
+#define PANIC_SECONDS 10
+#endif
 #define RWDT_SECOND SOC_CLK_RC_SLOW_FREQ_APPROX     /* its clock is a little slower than that */
 
-/* The RTC watchdog: a core reset after a second, and after another one a reset of the whole chip. ESP-IDF's functions for it
- * are in IRAM or ROM. */
-static IRAM_ATTR void rwdt_arm(bool in_sleep)
+typedef enum {
+    RWDT_RESTART,
+    RWDT_SLEEP,
+    RWDT_PANIC,
+} rwdt_use_t;
+
+/*
+ * The RTC watchdog. For a restart: a core reset after a second, and after another one a reset of the whole chip. As in
+ * ESP-IDF's own restart it runs by its flash-boot bit alone, which every ESP-IDF bootloader clears first of all, also one built
+ * without a watchdog of its own (CONFIG_BOOTLOADER_WDT_ENABLE). ESP-IDF's functions for it are in IRAM or ROM.
+ */
+static IRAM_ATTR void rwdt_arm(rwdt_use_t use)
 {
     wdt_hal_context_t w;
     wdt_hal_init(&w, WDT_RWDT, 0, false);
     wdt_hal_write_protect_disable(&w);
-    if (in_sleep) {
+    wdt_hal_set_flashboot_en(&w, use == RWDT_RESTART);
+    if (use == RWDT_PANIC) {
+        wdt_hal_config_stage(&w, WDT_STAGE0, PANIC_SECONDS * RWDT_SECOND, WDT_STAGE_ACTION_RESET_RTC);
+    } else {
+        wdt_hal_config_stage(&w, WDT_STAGE0, RWDT_SECOND, WDT_STAGE_ACTION_RESET_SYSTEM);
+        wdt_hal_config_stage(&w, WDT_STAGE1, RWDT_SECOND, WDT_STAGE_ACTION_RESET_RTC);
+    }
+    if (use == RWDT_SLEEP) {
         REG_CLR_BIT(LP_WDT_CONFIG0_REG, LP_WDT_WDT_PAUSE_IN_SLP);
     }
-    wdt_hal_config_stage(&w, WDT_STAGE0, RWDT_SECOND, WDT_STAGE_ACTION_RESET_SYSTEM);
-    wdt_hal_config_stage(&w, WDT_STAGE1, RWDT_SECOND, WDT_STAGE_ACTION_RESET_RTC);
-    wdt_hal_enable(&w);
+    if (use != RWDT_RESTART) {
+        wdt_hal_enable(&w);
+    }
     wdt_hal_write_protect_enable(&w);
 }
 
@@ -164,23 +186,27 @@ static IRAM_ATTR void mwdt_off(wdt_inst_t inst, timg_dev_t *dev)
  * low-power domain with the stall in it, and the launch marker, so that start is the launcher's.
  *
  * It goes on through the reset that follows and guards the ROM and the first steps of the bootloader, which take
- * a few hundredths of a second: every ESP-IDF bootloader, Sentinel's of any level too, turns it off in
- * bootloader_init() and arms its own. Should the ROM hang, the first stage starts it again: that is a watchdog's reset, which
- * Sentinel's bootloader counts as a crash of an app that restarted itself, and nothing at all on the way to the launcher.
+ * a few hundredths of a second, until the bootloader's bootloader_init() turns it off. Should the ROM hang, the first stage
+ * starts it again: that is a watchdog's reset, which Sentinel's bootloader counts as a crash of an app that restarted
+ * itself, and nothing at all on the way to the launcher.
  */
 uint32_t IRAM_ATTR board_bus_quiet(void)
 {
     static DRAM_ATTR uint32_t s_owner;          /* the core that came first, + 1 */
-    uint32_t me = esp_cpu_get_core_id() + 1, first = 0;
+    /* Only now is this task sure to stay on its core. The register itself: esp_cpu_get_core_id() is declared pure, so
+     * the compiler might read it earlier. */
     rv_utils_intr_global_disable();
-    if (!__atomic_compare_exchange_n(&s_owner, &first, me, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-        if (first == me) {
-            return 0;           /* done: a panic comes here twice, and one in this function comes back */
-        }
-        while (1) {             /* both cores restart: the other one does it, and stalls this one here */
-        }
+    uint32_t me = RV_READ_CSR(mhartid) + 1, first = 0;
+    if (__atomic_load_n(&s_owner, __ATOMIC_SEQ_CST) == me) {
+        return 0;               /* done: a panic comes here twice, and one in this function comes back */
     }
-    rwdt_arm(false);
+    rwdt_arm(RWDT_RESTART);     /* before the ownership: from there on the other core may stall this one at any point */
+    if (!__atomic_compare_exchange_n(&s_owner, &first, me, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        /* Both cores restart. The other one does it, and stalls this one here within microseconds. If it does not, a panic
+         * on this core stalled it before it came that far: then this core goes on in its place. */
+        esp_rom_delay_us(10000);
+        __atomic_store_n(&s_owner, me, __ATOMIC_SEQ_CST);
+    }
     mwdt_off(WDT_MWDT0, &TIMERG0);
     mwdt_off(WDT_MWDT1, &TIMERG1);
     /* Not esp_cpu_stall(): ESP-IDF 5 waits in it for a status bit that never comes when the core was idle (WFI). */
@@ -190,14 +216,23 @@ uint32_t IRAM_ATTR board_bus_quiet(void)
         HAL_FORCE_MODIFY_U32_REG_FIELD(PMU.cpu_sw_stall, hpcore0_stall_code, 0x86);
     }
     esp_rom_delay_us(2);
+    rwdt_arm(RWDT_RESTART);     /* again: the other core may have been stalled while it set it */
     return bus_quiet_run(s_masters, sizeof(s_masters) / sizeof(s_masters[0]));
+}
+
+/* In a panic ESP-IDF's handler still prints and writes the core dump, for which a second is too short. ESP-IDF 6.1 set its ten
+ * seconds before this and only feeds the watchdog afterwards; 5.4.1 takes one that runs as its own. */
+void IRAM_ATTR board_bus_quiet_panic(void)
+{
+    board_bus_quiet();
+    rwdt_arm(RWDT_PANIC);
 }
 
 void IRAM_ATTR board_core_reset(void)
 {
     board_bus_quiet();
     /* The stall outlives the reset, and the ROM needs core 0. */
-    esp_cpu_unstall(!esp_cpu_get_core_id());
+    esp_cpu_unstall(!RV_READ_CSR(mhartid));
     esp_rom_software_reset_system();
     while (1) {
     }
@@ -286,7 +321,7 @@ static void sleep_task(void *arg)
     (void)arg;
     bus_heal_why(&s_heal, __real_esp_reset_reason());
     esp_rom_delay_us(2000);
-    rwdt_arm(true);             /* ESP-IDF 5 sleeps without one: a sleep that does not end would leave the Tab5 dark */
+    rwdt_arm(RWDT_SLEEP);             /* ESP-IDF 5 sleeps without one: a sleep that does not end would leave the Tab5 dark */
     esp_sleep_enable_timer_wakeup(SLEEP_US);
     esp_deep_sleep_start();
 }

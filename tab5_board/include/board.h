@@ -204,10 +204,12 @@ esp_err_t board_on_restart(void (*fn)(void));
  * The last thing before a reset that this code does not make through esp_restart() or board_restart(), which do it
  * themselves: stops the DMA of the SD host, the AHB DMA, both USB controllers and the Ethernet MAC, waits until each is
  * off the bus (up to 3 ms) and resets them. Without it a reset can leave their bus dead for every app that
- * follows (bus_quiet.c). Interrupts are off and the other core is stalled afterwards. Registers only, in IRAM. Returns the
- * masters that did not come to rest, 0 for none.
+ * follows (bus_quiet.c). Interrupts are off and the other core is stalled afterwards, and the RTC watchdog runs: reset at
+ * once, because the chip resets by itself about a second later. Registers only, in IRAM. Returns the masters that did not come
+ * to rest, 0 for none.
  */
 uint32_t board_bus_quiet(void);
+void board_bus_quiet_panic(void);           /* the same first of all in a panic handler: ten seconds instead of one */
 /* board_bus_quiet(), then a reset of the digital core. */
 void board_core_reset(void) __attribute__((noreturn));
 void board_sd_unmount(void);

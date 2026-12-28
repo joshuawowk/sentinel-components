@@ -127,7 +127,7 @@ void sapp_log_watch(sapp_log_watch_t cb)
 
 void __real_esp_panic_handler(panic_info_t *info);
 void sapp_leaving_cancel(void);         /* sapp.c */
-uint32_t board_bus_quiet(void) __attribute__((weak));   /* tab5_board */
+void board_bus_quiet_panic(void) __attribute__((weak)); /* tab5_board */
 
 static void append_hex(char *b, size_t *o, size_t cap, const char *label, uint32_t v)
 {
@@ -197,9 +197,9 @@ void __wrap_esp_panic_handler(panic_info_t *info)
         sn_cl_append(&s_live, b, (uint32_t)o);
     }
     /* No DMA may run on into the restart, nor be cut off in the middle of a transfer (tab5_board/bus_quiet.c). Then the USB
-     * controllers go off, and USB-C is the console again. ESP-IDF's handler sets the watchdogs anew. */
-    if (board_bus_quiet) {
-        board_bus_quiet();
+     * controllers go off, and USB-C is the console again. */
+    if (board_bus_quiet_panic) {
+        board_bus_quiet_panic();
     }
     sapp_usb_hw_reset();
     __real_esp_panic_handler(info);
