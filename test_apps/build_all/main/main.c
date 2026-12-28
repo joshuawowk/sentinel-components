@@ -20,6 +20,7 @@
 #include "sapp_usbserial.h"
 #include "sapp_usbkbd.h"
 #include "sapp_scan.h"
+#include "gecko_job.h"
 #include "tab5_audio.h"
 #include "tab5_camera.h"
 #include "tab5_imu.h"
@@ -53,6 +54,7 @@ static const void *const used[] = {
     (const void *)usbser_start,     /* sapp_usbserial */
     (const void *)usbkbd_start,     /* sapp_usbkbd */
     (const void *)scan_grey,        /* sapp_scan */
+    (const void *)gecko_job_run,    /* sapp_gecko */
     (const void *)audio_init,       /* tab5_audio */
     (const void *)camera_open,      /* tab5_camera */
     (const void *)imu_init,         /* tab5_imu */

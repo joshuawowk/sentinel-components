@@ -50,6 +50,55 @@ static bus_start_t start(bus_heal_t *s, bool alive, bool after, uint32_t why)
     return r;
 }
 
+/*
+ * The bootloader's crash guard (sentinel-bootloader, sentinel_guard.h, feature levels 1 to 3), as the model that the hook
+ * before a deep sleep has to agree with. True: the launch is stopped. Each start here comes within its 30 s.
+ */
+static uint32_t s_stamp, s_word, s_now;
+static bool boot(bool crash)
+{
+    uint32_t count = bus_guard_valid(s_stamp, s_word) && crash ? (s_word >> 16 & 0xFF) + 1 : crash;
+    bool stop = count >= 3;
+    count = stop ? 0 : count;
+    s_stamp = s_now += 700000;
+    s_word = 0x5Cu << 24 | count << 16 | ((s_stamp ^ s_stamp >> 16 ^ count * 0x9E37u) & 0xFFFF);
+    return stop;
+}
+static bool sleep_wake(void)
+{
+    if (bus_guard_valid(s_stamp, s_word)) {
+        s_word = 0;             /* before_sleep() */
+    }
+    return boot(true);
+}
+
+static void guard(void)
+{
+    /* The bootloader's own words, worked out by hand: count 0 and 2 at stamp 0x00012345. */
+    CHECK(bus_guard_valid(0x00012345, 0x5C002344) && bus_guard_valid(0x00012345, 0x5C021F2A));
+    CHECK(!bus_guard_valid(0x00012345, 0x5C012344) && !bus_guard_valid(0x00012346, 0x5C002344) && !bus_guard_valid(0, 0) &&
+          !bus_guard_valid(0x00012345, 0x5B002344) && !bus_guard_valid(~0u, ~0u));
+    boot(false);
+    bool stopped = false;
+    for (int i = 0; i < 1000; i++) {
+        stopped |= sleep_wake();
+    }
+    CHECK(!stopped);
+    /* A crash at every start is still stopped at the third, and after a wake-up, which counts as one, at the second. */
+    boot(false);
+    CHECK(!boot(true) && !boot(true) && boot(true));
+    boot(false);
+    CHECK(!sleep_wake() && !boot(true) && boot(true));
+    /* An app that crashes after a wake-up and then sleeps again is not: it starts and sleeps in between. */
+    for (int i = 0; i < 100; i++) {
+        stopped |= sleep_wake() || boot(true);
+    }
+    CHECK(!stopped);
+    /* The sleep that clears a dead bus leaves the count: a crash that leaves the bus dead each time is stopped. */
+    boot(false);
+    CHECK(!boot(true) && !boot(true) && boot(true));
+}
+
 int main(void)
 {
     CHECK(quiet(0, 0, 0) == 0 && s_us == 0 && !strcmp(s_steps, "s0s1s2r0r1r2"));
@@ -94,5 +143,6 @@ int main(void)
         row = start(&s, false, true, WDT) == BUS_RESET ? row + 1 : 0;
         CHECK(row <= 1);
     }
+    guard();
     return DONE();
 }
