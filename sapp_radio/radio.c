@@ -688,7 +688,7 @@ static void show_link(void)
 
 static int parse_mode(const char *name)
 {
-    for (int m = SRP_MODE_IDLE; m <= SRP_MODE_ZIGBEE; m++) {
+    for (int m = SRP_MODE_IDLE; m <= SRP_MODE_WIFI_PROMISC; m++) {
         if (strcmp(name, srp_mode_str((uint8_t)m)) == 0) {
             return m;
         }

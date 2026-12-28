@@ -157,6 +157,10 @@ add_test(NAME test_srp_154 COMMAND test_srp_154)
 add_executable(test_srp_wifi test_srp_wifi.c ${SRP}/srp.c ${SRP}/srp_wifi.c)
 target_include_directories(test_srp_wifi PRIVATE ${SRP})
 add_test(NAME test_srp_wifi COMMAND test_srp_wifi)
+# Wi-Fi promiscuous mode: the shared codecs and the Tab5's typed calls (radio_wifi_promisc.c, over a fake radio_call()).
+add_executable(test_srp_wifi_promisc test_srp_wifi_promisc.c ${SRP}/srp.c ${SRP}/srp_wifi_promisc.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_wifi_promisc.c)
+target_include_directories(test_srp_wifi_promisc PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_srp_wifi_promisc COMMAND test_srp_wifi_promisc)
 
 # sapp_radio's transmit log, writing its CSV under the build directory.
 add_executable(test_txlog test_txlog.c ${SRP}/../txlog.c ${SRP}/srp_msg.c)
