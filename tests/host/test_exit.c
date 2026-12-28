@@ -1,7 +1,7 @@
 /*
  * The ways out of an app (sapp_core/sapp.c, included, and handoff.c): the camera stops before the first flash
  * write, the UI is held after the last exit function, then comes the restart, which under Sentinel ends in a core
- * reset of the app's own with the launch marker cleared. Built twice: with fakes of
+ * reset of the app's own with the launch marker cleared. The DMA bus is quiet before either reset. Built twice: with fakes of
  * tab5_camera's and sapp_gfx's part (WITH_PARTS), and without them. What the fakes see is one string of steps.
  */
 #include <setjmp.h>
@@ -52,9 +52,12 @@ struct fake_lp_aon *fake_lp_aon(void)
 #define UI "ui-hold "
 void camera_exit_stop(void) { step("cam-stop"); }
 void gfx_exit_hold(void) { step("ui-hold"); }
+#define QUIET "bus-quiet "
+uint32_t board_bus_quiet(void) { step("bus-quiet"); return 0; }
 #else
 #define CAM ""
 #define UI ""
+#define QUIET ""
 #endif
 
 static const esp_partition_t OTADATA = {ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_OTA, 0x2000, "otadata"};
@@ -111,6 +114,8 @@ void esp_restart(void)
 }
 void __real_esp_restart_noos(void) { step("cpu-reset"); longjmp(s_out, 1); }
 void rv_utils_intr_global_disable(void) { step("irq-off"); }
+int esp_cpu_get_core_id(void) { return 1; }
+void esp_cpu_unstall(int core) { fake_lp_aon(); CHECK(core == 0); step("core0-runs"); }     /* or the ROM never starts */
 void esp_rom_software_reset_system(void)
 {
     /* What the next boot finds: these registers outlive a core reset. */
@@ -160,42 +165,42 @@ static void fresh(void)
 int main(void)
 {
     LEAVE(sapp_return_to_launcher());
-    STEPS(CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart " QUIET "cpu-reset");
     CHECK(fake_lp_store[15] == MARKER);     /* not under Sentinel: LP_STORE15 is not ours */
     LEAVE(sapp_restart());
-    STEPS(CAM "late app-saves " UI "delay restart cpu-reset");
+    STEPS(CAM "late app-saves " UI "delay restart " QUIET "cpu-reset");
 
     /* Under Sentinel the way to the launcher ends in the app's own core reset, disarmed. */
     s_sentinel = true;
     LEAVE(sapp_return_to_launcher());
-    STEPS(CAM "late app-saves erase-otadata " UI "delay restart irq-off sd + usb-off gates-open disarmed core-reset");
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart irq-off " QUIET "sd + core0-runs usb-off gates-open disarmed core-reset");
     /* A USB host left running: its controller is reset after interrupts are off and before the core reset. */
     s_usb_host = true;
     LEAVE(sapp_return_to_launcher());
-    STEPS(CAM "late app-saves erase-otadata " UI "delay restart irq-off usb-hs + sd + usb-off gates-open disarmed core-reset");
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart irq-off " QUIET "usb-hs + sd + core0-runs usb-off gates-open disarmed core-reset");
     s_usb_host = false;
     LEAVE(sapp_handoff("sentinel-kvm", "x"));
     STEPS(CAM "erase-mailbox write-mailbox " CAM "late app-saves erase-otadata " UI
-              "delay restart irq-off sd + usb-off gates-open disarmed core-reset");
+              "delay restart irq-off " QUIET "sd + core0-runs usb-off gates-open disarmed core-reset");
     /* A restart of the app itself stays armed: the bootloader starts it again. */
     LEAVE(sapp_restart());
-    STEPS(CAM "late app-saves " UI "delay restart cpu-reset");
+    STEPS(CAM "late app-saves " UI "delay restart " QUIET "cpu-reset");
     CHECK(fake_lp_store[15] == MARKER);
     /* A panic on the way out (a shutdown handler) goes the old way, armed, so the bootloader counts it. */
     s_panic = true;
     LEAVE(sapp_return_to_launcher());
-    STEPS(CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart " QUIET "cpu-reset");
     CHECK(fake_lp_store[15] == MARKER);
     s_panic = false;
     s_nested = true;
     LEAVE(sapp_return_to_launcher());
-    STEPS(CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart " QUIET "cpu-reset");
     CHECK(fake_lp_store[15] == MARKER);
     s_nested = s_sentinel = false;
 
     /* The mailbox is written before the exit functions run. The second stop finds nothing to do. */
     LEAVE(sapp_handoff("sentinel-kvm", "x"));
-    STEPS(CAM "erase-mailbox write-mailbox " CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
+    STEPS(CAM "erase-mailbox write-mailbox " CAM "late app-saves erase-otadata " UI "delay restart " QUIET "cpu-reset");
 
     /* The request alone: the app goes on (Timelapse, when the Tab5 stays on), and so does the camera. */
     LEAVE(CHECK(handoff_write("sentinel-timelapse", "wake") == ESP_OK));
@@ -211,7 +216,7 @@ int main(void)
     s_flash_ok = false;
     /* The mailbox cannot be written: too late to go on without the camera, so it leaves all the same. */
     LEAVE(sapp_handoff("sentinel-kvm", NULL); step("RETURNED"));
-    STEPS(CAM "erase-mailbox " CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
+    STEPS(CAM "erase-mailbox " CAM "late app-saves erase-otadata " UI "delay restart " QUIET "cpu-reset");
     /* What the console's `handoff` goes by. */
     LEAVE(CHECK(handoff_write_leaving("sentinel-kvm", NULL) == ESP_FAIL));
     STEPS(CAM "erase-mailbox");

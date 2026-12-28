@@ -538,7 +538,16 @@ three faults around it; an app has nothing to set.
 - **A card left in the middle of a write over SPI**, by a crash or an older app, answers nothing until its power is cut.
   When the SPI fallback fails too, `sd_wake.c` ends that write and mounts again. What this can do to the
   card's data is in that file.
-- **Test:** `tests/host/test_sd_bus.c`, `test_sd_wake.c`; on a Tab5 `test_apps/sd_stress`.
+- **A dead DMA bus.** The SD host (card, Wi-Fi), the AHB DMA (I2S, UART), USB and Ethernet share one bus of the ESP32-P4. A
+  software reset in the middle of a transfer can leave it dead for every app that follows: commands work, data never
+  ends, and only cutting the power of the digital core clears it. So `esp_restart()`, `board_restart()`, the way back to the
+  launcher and a panic first stop those DMA engines, wait for them (microseconds, 3 ms at most) and reset them. An app
+  that resets the chip in another way calls `board_bus_quiet()` or `board_core_reset()`. ESP-IDF's answer to a brown-out resets
+  without it, as a watchdog does. And every start copies 64
+  bytes over the bus before `app_main()`; should that not end (after a watchdog reset, or an app with older components), the Tab5
+  sleeps for a hundredth of a second, once, and the same app starts again about a second later with the log line
+  `the chip's DMA bus was dead at the start`. `esp_reset_reason()` keeps the reason from before (`bus_quiet.c`).
+- **Test:** `tests/host/test_bus_quiet.c`, `test_sd_bus.c`, `test_sd_wake.c`; on a Tab5 `test_apps/sd_stress`.
 
 ## Failed LVGL assertions
 

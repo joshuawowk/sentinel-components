@@ -327,6 +327,10 @@ endforeach()
 add_executable(test_sd_wake test_sd_wake.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_wake.c)
 add_test(NAME test_sd_wake COMMAND test_sd_wake)
 # The one shutdown handler these components share (shutdown.c), over a copy of ESP-IDF's table of five.
+add_executable(test_bus_quiet test_bus_quiet.c)
+target_include_directories(test_bus_quiet PRIVATE ${CMAKE_CURRENT_LIST_DIR}/exit/stub)
+add_test(NAME test_bus_quiet COMMAND test_bus_quiet)
+
 add_executable(test_shutdown test_shutdown.c)
 target_include_directories(test_shutdown PRIVATE ${CMAKE_CURRENT_LIST_DIR}/sdbus/stub)
 add_test(NAME test_shutdown COMMAND test_shutdown)

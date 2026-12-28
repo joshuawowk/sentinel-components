@@ -9,6 +9,7 @@
 #include "soc/hp_sys_clkrst_struct.h"
 #include "soc/lp_clkrst_struct.h"
 #include "board.h"
+#include "bus_quiet.h"
 #include "driver/gpio.h"
 #include "board_priv.h"
 
@@ -168,9 +169,12 @@ void board_power_off(void)
 
 void board_restart(void)
 {
-    /* A USB host on the high-speed controller (the USB-A port: main/usbstick.c) runs DMA
-     * that a software reset does not stop; it could write into the next image as it boots.
-     * Stop the controller first (register writes only, like the KVM's panic path). */
+    board_kbd_release();
+    board_backlight(0);
+    vTaskDelay(pdMS_TO_TICKS(30));
+    board_bus_quiet();
+    /* A USB host on the high-speed controller (the USB-A port) outlives a software reset: its resets are in the
+     * low-power domain. Its DMA has stopped; its PHY and clocks go off too, for the next image. */
     if (HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en) {
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20 = 1;
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20_phy = 1;
@@ -179,12 +183,7 @@ void board_restart(void)
         HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en = 0;
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.usb_otg20_phyref_clk_en = 0;
     }
-    board_kbd_release();
-    board_backlight(0);
-    vTaskDelay(pdMS_TO_TICKS(30));
-    esp_rom_software_reset_system();
-    while (1) {
-    }
+    board_core_reset();
 }
 
 /* Pulse the LCD and touch resets together; both ICs need it after a warm restart. */
@@ -342,6 +341,7 @@ esp_err_t board_init(void)
         return ESP_OK;
     }
     if (!s_bus) {
+        board_bus_log();
         i2c_bus_recover(31, 32);
         if (!s_lock) {
             s_lock = xSemaphoreCreateMutex();
