@@ -128,8 +128,9 @@ A host compares both and asks again when they differ (Sentinel KVM's `tools/sapp
 components send neither or only `bytes=N`, so a host must take a reply without them.
 
 A reply over USB-C waits up to 200 ms a line for a host that seems gone, because ESP-IDF's "connected" flag drops for a
-few milliseconds when the computer is late (issue 133). Without the computer taking anything, one command waits 1 s at
-most. Log lines do not wait for the flag. `info` counts all of it since the start:
+few milliseconds when the computer is late (issue 133). It also waits for a program that does not read for a moment.
+Without the computer taking anything, one command waits 1 s at most, and then drops lines. Log lines do not wait for the
+flag. `info` counts all of it since the start:
 `usb_console held 3 held_max_ms 4 dropped_gone 0 dropped_full 0 dropped_log 12`. `held` are the replies that waited and
 went out; `dropped_gone` and `dropped_full` are replies lost because the port stayed unconnected or nobody read it.
 `dropped_log` also counts up while no computer is attached.
@@ -536,6 +537,10 @@ Four video streams with a 32 KB window held 133 KB, with 63 KB of internal RAM l
 133). An app that keeps several connections open sets a 16 KB window, as CCTV Monitor does since its v0.3.3:
 `CONFIG_LWIP_TCP_WND_DEFAULT=16384` and `CONFIG_LWIP_TCP_RECVMBOX_SIZE=16`. The 65534 in `test_apps/` suits one fast
 download at a time.
+
+The next large user is the UI: 80 KiB while something scrolls or a live picture is on (`gfx_live_view()`).
+`CONFIG_SAPP_GFX_BAND_LINES=8` halves that, and 0 keeps it out of internal RAM. The cost is frame rate, which
+has not been measured; compare `perf` on the console.
 
 ## SD card and Wi-Fi on one controller
 

@@ -12,4 +12,15 @@ menu "sapp_gfx"
             Turn it off only for an app that sets a complete theme of its own. The gfx_theme.h
             helpers (gfx_button, gfx_card, gfx_dialog, ...) work either way.
 
+    config SAPP_GFX_BAND_LINES
+        int "Lines of each internal-RAM draw buffer while scrolling or showing a live picture"
+        range 0 40
+        default 16
+        help
+            While something scrolls, or gfx_live_view() is on, the UI draws into two buffers in
+            internal RAM, 2560 bytes a line each: 16 lines take 80 KiB, 8 lines 40 KiB. With 0 it
+            always draws into the ones in PSRAM. An app that is short of internal RAM meanwhile
+            (several network streams, say) can lower it; the console's `perf` shows what that does
+            to the frame rate.
+
 endmenu

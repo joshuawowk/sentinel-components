@@ -23,12 +23,12 @@ static const char *TAG = "gfx";
  * Normally they are in PSRAM. While something scrolls - every frame redraws most
  * of the screen - the UI switches to internal-RAM bands: the accelerator reads
  * those 2.5x faster (47 vs 19 Mpixel/s) and LVGL renders into them faster too.
- * They are not kept: 82 KiB of internal RAM is more than the largest block an
+ * They are not kept: 80 KiB of internal RAM is more than the largest block an
  * install or a download needs (64 KiB) can spare, and those run behind dialogs,
  * never during a scroll.
  */
 #define BAND_LINES_PSRAM    40
-#define BAND_LINES_INTERNAL 16
+#define BAND_LINES_INTERNAL CONFIG_SAPP_GFX_BAND_LINES      /* 0: never */
 
 static SemaphoreHandle_t s_lock;
 static lv_display_t *s_disp;
@@ -615,7 +615,7 @@ static void bands_update(void)
         s_scroll_seen_us = now;
     }
     if (scrolling || s_live) {
-        if (!s_bands_internal[0] && !s_scroll_tried && s_two_buffers) {
+        if (BAND_LINES_INTERNAL > 0 && !s_bands_internal[0] && !s_scroll_tried && s_two_buffers) {
             s_scroll_tried = true;          /* once per scroll or live view: memory will not appear mid-gesture */
             size_t n = (size_t)GFX_W * BAND_LINES_INTERNAL * 2;
             void *a = heap_caps_aligned_alloc(64, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);

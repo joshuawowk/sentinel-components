@@ -90,8 +90,8 @@ size_t console_usj_raw_write(const void *data, size_t len, uint32_t wait_ms);
 
 /*
  * What became of the lines for USB-Serial-JTAG since the start (console "info", usb_console). A
- * reply waits for a host that looks gone for a moment, up to 200 ms a line and 1 s a command
- * without the host taking anything; a log line does not wait for that.
+ * reply waits for a host that looks gone for a moment (up to 200 ms a line) or does not read, up to
+ * 1 s a command without the host taking anything; a log line does not wait for that.
  */
 typedef struct {
     uint32_t held;          /* replies that found the port "not connected", waited and were sent */
