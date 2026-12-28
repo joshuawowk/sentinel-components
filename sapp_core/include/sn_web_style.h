@@ -44,17 +44,19 @@
     "input[type=checkbox],input[type=radio],input[type=range],progress{accent-color:var(--accent)}\n" \
     "input[type=checkbox],input[type=radio]{width:20px;height:20px;min-height:0;padding:0}\n" \
     "input[type=range]{height:44px;margin:0;padding:0;border:0;background:none}\n" \
+    "input[type=file]{max-width:100%}\n" \
+    "input[type=file]::file-selector-button{margin-right:12px;padding:6px 12px;border:0;border-radius:8px;background:var(--card-hi);color:var(--text);font:inherit;cursor:pointer}\n" \
     ".card{padding:20px 24px;border:1px solid var(--line);border-radius:16px;background:var(--card)}\n" \
     "table{width:100%;border-collapse:collapse}\n" \
     "th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left}\n" \
     "th{color:var(--muted);font-weight:600}\n" \
     ".num{text-align:right;font-variant-numeric:tabular-nums}\n" \
-    ".tag{display:inline-block;padding:1px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:12px;white-space:nowrap}\n" \
+    ".tag{display:inline-block;padding:1px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:16px;white-space:nowrap}\n" \
     ".tag.on{border-color:var(--accent);color:var(--accent)}\n" \
     ".note,.banner{padding:12px 16px;border:1px solid var(--accent);border-radius:12px;background:var(--card)}\n" \
     ".note.warn,.banner.warn{border-color:var(--warn);color:var(--text)}\n" \
     ".note.bad,.banner.bad{border-color:var(--bad);color:var(--text)}\n" \
-    "pre,code{border:1px solid var(--line);border-radius:8px;background:var(--rail);font:13px/1.4 ui-monospace,Menlo,Consolas,monospace}\n" \
+    "pre,code{border:1px solid var(--line);border-radius:8px;background:var(--rail);font:16px/1.4 ui-monospace,Menlo,Consolas,monospace}\n" \
     "pre{padding:12px;overflow:auto}\n" \
     "code{padding:1px 6px}\n" \
     "pre code{padding:0;border:0}\n" \

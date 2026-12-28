@@ -63,13 +63,15 @@ text on `--bg` or `--card` (`.bad`); never text on `--card-hi` (4.22:1) or `--li
 | `:disabled` | `--card-hi` with `--muted` text (buttons), so a disabled button still shows its shape on a `.card` |
 | `:focus-visible` | 3px `--text` outline, offset 2 |
 | `input`, `select`, `textarea` | `--card`, 2px `--edge` border, radius 12, min-height 44; focus border `--accent`; placeholder `--muted` |
+| `input[type=file]` | the field look, never wider than its box; its Choose button is `--card-hi` |
 | checkbox, radio, range, `progress` | `accent-color: var(--accent)` |
 | `input[type=range]` | the same 44px-high box as a field (no border, no margin, no background), so its track is centred on the control line of a form grid |
 | `.card` | `--card`, 1px `--line`, radius 16, padding 20px 24px |
 | `table`, `th`, `td`, `.num` | full width, `th` muted and left-aligned, rows divided by `--line`; `.num` on a cell aligns numbers right |
-| `.tag`, `.tag.on` | pill with a `--line` border and `--muted` text; `.on` is `--accent` |
+| `.tag`, `.tag.on` | pill with a `--line` border and `--muted` 16px text; `.on` is `--accent` |
 | `.note`, `.banner` | `--card` with a 1px `--accent` border; add `.warn` or `.bad` for a `--warn` or `--bad` border (the text stays `--text`) |
-| `pre`, `code` | `--rail`, 1px `--line` border, monospace |
+| `pre`, `code` | `--rail`, 1px `--line` border, monospace 16px |
+| text size | nothing under 16px, as on the Tab5 (Sentinel-Tab5 `docs/design/ui.md`) |
 | `progress`, `.meter` | `--line` track, `--accent` fill. `.meter` is a block with one child whose width is the value: `<div class=meter><i style="width:40%"></i></div>` (needs `style-src 'unsafe-inline'`; `<progress>` does not) |
 | `[hidden]` | `display:none` wins over the rules above |
 
