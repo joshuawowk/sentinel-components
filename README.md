@@ -181,6 +181,8 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
 - **Input:** a click is a tap as long as the press, a drag is a drag, the wheel scrolls (a short
   drag), keys go to the app as if typed on the A164 (`gfx_kbd_remote_key()`: the keyboard then
   counts as attached for a minute, so the focus outlines show and on-screen keyboards hide).
+  Keys go to the Tab5 only while the picture has the focus, which it gets when the page opens;
+  Ctrl+Alt on their own, or a click outside, release them and move the focus to the checkbox.
   Keys typed while a request is out go together in the next one (the Tab5 serves one request at
   a time). Input needs the header `X-Requested-With: sentinel-mirror`, so another site's page cannot send
   it with the browser's stored password. Five wrong passwords in a minute from one address
