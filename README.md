@@ -231,7 +231,8 @@ offensive-security apps keep their own C5 firmware. An app that builds `sapp_rad
 image (the `radio` field of `sentinel_app.h`, filled in by `sapp_core`; `CONFIG_SAPP_RADIO_IMAGE`
 overrides it, `none` for none; since v0.30.1 an app with `CONFIG_SAPP_NET_C5` and no image set
 gets none), and the launcher's companion radio firmware manager puts the radio service on the C5
-before it starts the app. Each release carries the service as
+before it starts the app. An app that needs a certain release of the image names the oldest that will do in
+`CONFIG_SAPP_RADIO_IMAGE_MIN` (the `radio_min` field, since v0.34.0; launcher v0.1.31 reads it). Each release carries the service as
 `c5-radio-uart.bin` (link on UART0: the wiring to the Tab5, or a C5 board's USB-UART bridge on
 USB-A) and `c5-radio-usb.bin` (link on the C5's own USB port), merged images written at offset 0,
 and, since v0.25.0, the same two with the Bluetooth Mesh provisioner built in

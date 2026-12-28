@@ -35,5 +35,11 @@ elseif("sapp_radio" IN_LIST sapp_build_components AND NOT CONFIG_SAPP_NET_C5)
 else()
     set(sapp_radio_image "")
 endif()
-target_compile_definitions(${COMPONENT_LIB} PRIVATE SAPP_ASSET_NAME="${sapp_asset}" SAPP_RADIO_IMAGE="${sapp_radio_image}")
+# The oldest release of that image that will do (the radio_min field, 15 characters and its end).
+string(LENGTH "${CONFIG_SAPP_RADIO_IMAGE_MIN}" sapp_radio_min_len)
+if(sapp_radio_min_len GREATER 15)
+    message(FATAL_ERROR "CONFIG_SAPP_RADIO_IMAGE_MIN \"${CONFIG_SAPP_RADIO_IMAGE_MIN}\" is longer than 15 characters")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE SAPP_ASSET_NAME="${sapp_asset}" SAPP_RADIO_IMAGE="${sapp_radio_image}"
+                           SAPP_RADIO_IMAGE_MIN="${CONFIG_SAPP_RADIO_IMAGE_MIN}")
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u sentinel_app_info")
