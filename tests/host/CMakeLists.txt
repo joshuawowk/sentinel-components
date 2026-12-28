@@ -212,6 +212,10 @@ add_test(NAME test_srp_fpv COMMAND test_srp_fpv)
 add_executable(test_srp_ble test_srp_ble.c ${SRP}/srp_ble.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_ble.c)
 target_include_directories(test_srp_ble PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_srp_ble COMMAND test_srp_ble)
+# The C5's side of a GATT discovery (mode_ble.c, included) over a fake NimBLE: the order of the events (issue 173).
+add_executable(test_ble_disc test_ble_disc.c ${SRP}/srp_ble.c)
+target_include_directories(test_ble_disc PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ble/stub ${SRP} ${C5SVC} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_ble_disc COMMAND test_ble_disc)
 
 # Zigbee mode: the shared codecs and the Tab5's typed calls (radio_zigbee.c, over a fake radio_call()).
 add_executable(test_srp_zigbee test_srp_zigbee.c ${SRP}/srp_zigbee.c ${SRP}/srp_msg.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_zigbee.c)

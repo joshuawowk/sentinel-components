@@ -128,8 +128,9 @@ A host compares both and asks again when they differ (Sentinel KVM's `tools/sapp
 components send neither or only `bytes=N`, so a host must take a reply without them.
 
 A reply over USB-C waits up to 200 ms a line for a host that seems gone, because ESP-IDF's "connected" flag drops for a
-few milliseconds when the computer is late (issue 133). Without the computer taking anything, one command waits 1 s at
-most. Log lines do not wait for the flag. `info` counts all of it since the start:
+few milliseconds when the computer is late (issue 133). It also waits for a program that does not read for a moment.
+Without the computer taking anything, one command waits 1 s at most, and then drops lines. Log lines do not wait for the
+flag. `info` counts all of it since the start:
 `usb_console held 3 held_max_ms 4 dropped_gone 0 dropped_full 0 dropped_log 12`. `held` are the replies that waited and
 went out; `dropped_gone` and `dropped_full` are replies lost because the port stayed unconnected or nobody read it.
 `dropped_log` also counts up while no computer is attached.
@@ -421,7 +422,9 @@ Wi-Fi radios").
   `radio_init()`, `radio_set_mode()` or `radio_on_event()` claims the C5 and sapp_net leaves it
   alone from then on (`sapp_radio.h`, "Sharing the C5 with sapp_net"). The cost, measured on two
   apps (SSH, Screen Streamer): about 130 KB of flash and 9 KB of static internal RAM, plus the
-  task stacks of the C5 link and the USB host (about 24 KB, internal RAM). Once opted in,
+  task stacks of the C5 link and the USB host (about 20 KB of internal RAM and 4 KB of PSRAM; before v0.36.0 all
+  internal). The link task's stack stays internal: apps' event callbacks run on it, and a task with its stack in
+  PSRAM must not touch the flash. Once opted in,
   `net_scan()` asks the C5 too: up to 20 s longer and about 3 KB more stack on the calling task.
 - **By hand (before v0.30.0, still works):** `sapp_radio_wifi_netif.h` has the lines an app adds
   to register the bridge itself.
@@ -538,6 +541,12 @@ Four video streams with a 32 KB window held 133 KB, with 63 KB of internal RAM l
 133). An app that keeps several connections open sets a 16 KB window, as CCTV Monitor does since its v0.3.3:
 `CONFIG_LWIP_TCP_WND_DEFAULT=16384` and `CONFIG_LWIP_TCP_RECVMBOX_SIZE=16`. The 65534 in `test_apps/` suits one fast
 download at a time.
+
+The next large user is the UI: 80 KiB while something scrolls or a live picture is on (`gfx_live_view()`).
+`CONFIG_SAPP_GFX_BAND_LINES=0` keeps it out of internal RAM. The cost is frame rate: on a Tab5 a long list of
+rows scrolled at about 7 frames a second with the default 16 lines and at 5 to 6 with 0, and a camera view took
+about 50 ms a frame instead of 20; compare `perf` on the console. 1 to 15 lines do not build: the accelerator does
+not take bands that thin, and with 8 the same list scrolled at 3 frames a second.
 
 ## SD card and Wi-Fi on one controller
 

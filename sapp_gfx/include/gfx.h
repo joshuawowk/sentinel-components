@@ -88,8 +88,8 @@ void gfx_pause(bool pause);
 /*
  * A live picture is on screen: an image LVGL redraws every frame (a camera view, say). While on,
  * LVGL draws into internal-RAM bands, as it does while something scrolls, which renders and
- * copies to the panel much faster than the PSRAM bands. Costs 80 KiB of internal RAM while on;
- * if that is not free the PSRAM bands stay. Any task may call it.
+ * copies to the panel much faster than the PSRAM bands. Costs 80 KiB of internal RAM while on
+ * (CONFIG_SAPP_GFX_BAND_LINES); if that is not free the PSRAM bands stay. Any task may call it.
  */
 void gfx_live_view(bool on);
 bool gfx_paused(void);

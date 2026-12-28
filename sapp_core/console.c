@@ -378,24 +378,25 @@ static void *volatile s_raw_arg;
  * How long a reply waits for a host that is there. usb_serial_jtag_is_connected() is not that: it
  * is a flag ESP-IDF drops when a few frame starts (one a millisecond) are late, and raises at the
  * next one. A reply that went by the flag alone lost lines in the middle of a transfer (issue
- * 133). So a line waits up to USJ_LINE_MS for the flag, and as long for room in the transmit
- * buffer.
+ * 133). So a line waits up to USJ_LINE_MS for the flag.
  *
- * No command arrives without a host, but the cable can go while a long reply is under way. The
- * waits of one command therefore add up, until the host takes something, to USJ_IDLE_MS at most;
- * after that its lines are written only if that needs no wait, and dropped otherwise. Nothing is
+ * No command arrives without a host, but the cable can go while a long reply is under way, or the
+ * program at the other end can stop reading. The waits of one command therefore add up, until the
+ * host takes something, to USJ_IDLE_MS at most; after that its lines are written only if that
+ * needs no wait, and dropped otherwise. While the flag is up, one line may use all of that to get
+ * room in the transmit buffer: a limit for each line would lose lines in a pause the command as a
+ * whole waits out. Nothing is
  * written while the flag stays down: it would sit in the buffer and answer the next host's first
  * command.
  */
 #define USJ_LINE_MS 200
 #define USJ_IDLE_MS 1000
 
-/* Ticks the running command may still wait, for one line. */
+/* Ticks the running command may still wait. */
 static TickType_t usj_wait_left(void)
 {
-    const TickType_t line = pdMS_TO_TICKS(USJ_LINE_MS), all = pdMS_TO_TICKS(USJ_IDLE_MS);
-    TickType_t left = s_usj_idle < all ? all - s_usj_idle : 0;
-    return left < line ? left : line;
+    const TickType_t all = pdMS_TO_TICKS(USJ_IDLE_MS);
+    return s_usj_idle < all ? all - s_usj_idle : 0;
 }
 
 /* The connected flag, waiting for it to come back. */
@@ -404,10 +405,11 @@ static bool usj_wait_connected(void)
     if (usb_serial_jtag_is_connected()) {
         return true;
     }
-    const TickType_t t0 = xTaskGetTickCount(), left = usj_wait_left();
+    const TickType_t t0 = xTaskGetTickCount(), left = usj_wait_left(), line = pdMS_TO_TICKS(USJ_LINE_MS);
+    const TickType_t most = left < line ? left : line;
     TickType_t waited = 0;
     bool up = false;
-    while (!up && waited < left && !s_raw_fn) {
+    while (!up && waited < most && !s_raw_fn) {
         vTaskDelay(1);
         waited = xTaskGetTickCount() - t0;
         up = usb_serial_jtag_is_connected();

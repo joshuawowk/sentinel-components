@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -40,6 +41,8 @@ static const char *TAG = "c5net";
 #define FAILS_DOWN   5          /* sends in a row that found no link or no Wi-Fi mode */
 #define POLLS_DOWN   2          /* state checks in a row that got no answer */
 #define DEFAULT_PRIO 90
+#define TASK_STACK   4096
+#define TASK_PRIO    12
 
 enum { EV_TX = 1, EV_STATE = 2, EV_JOIN = 4 };
 
@@ -268,7 +271,11 @@ static int send_slot(const slot_t *s)
         if (t) {
             vTaskDelay(BUSY_WAIT);
         }
+        if (!drive_begin()) {
+            return SRP_ERR_MODE;        /* the app claimed the C5 */
+        }
         rc = radio_wifi_send(s->data, s->len);
+        drive_end();
     }
     return rc;
 }
@@ -305,8 +312,12 @@ static bool join_lost(int rc, const srp_wifi_status_t *st)
 /* A restarted C5, one moved to another mode, or a dropped link sends no state event. */
 static void poll_state(int *misses)
 {
-    srp_wifi_status_t st;
+    srp_wifi_status_t st = {0};
+    if (!drive_begin()) {
+        return;                         /* the app claimed the C5: task() takes the interface down */
+    }
     int rc = radio_wifi_state(&st);
+    drive_end();
     if (join_lost(rc, &st)) {
         ESP_LOGI(TAG, "the C5 dropped the join; asking again");
         s_jsent = false;
@@ -433,6 +444,22 @@ static void task(void *arg)
     }
 }
 
+/*
+ * On the link sapp_net opened, the stack is in PSRAM (internal RAM is scarce, issue 128). A task with
+ * such a stack must not touch the flash: no settings, no NVS. This one does not, because it runs no
+ * code of the app there: on_change is sapp_net's, and an app gets the C5's events only once it has
+ * claimed the C5, after which this task makes no radio call (a call hands on the events that arrive
+ * meanwhile). On a link the app opened, both are the app's: internal RAM, as for the link task.
+ */
+static bool start_task(void)
+{
+    if (radio_shared() && xTaskCreateWithCaps(task, "c5net", TASK_STACK, NULL, TASK_PRIO, &s_task,
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
+        return true;
+    }
+    return xTaskCreate(task, "c5net", TASK_STACK, NULL, TASK_PRIO, &s_task) == pdPASS;
+}
+
 /* ------------------------------------------------------------ API */
 
 esp_err_t radio_wifi_netif_start(const radio_wifi_netif_cfg_t *cfg)
@@ -477,7 +504,7 @@ esp_err_t radio_wifi_netif_start(const radio_wifi_netif_cfg_t *cfg)
     }
     esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP, on_ip, NULL);
-    if (xTaskCreate(task, "c5net", 4096, NULL, 12, &s_task) != pdPASS) {
+    if (!start_task()) {
         return ESP_ERR_NO_MEM;
     }
     atomic_store(&s_started, true);
