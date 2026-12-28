@@ -28,6 +28,7 @@
 #include "sdkconfig.h"
 #include "usb/vcp_cp210x.h"
 #include "usb/vcp_ch34x.h"
+#include "esp_private/cdc_host_common.h"      /* the handle's functions, as the VCP drivers set them */
 #include "board.h"
 #include "sapp_usbserial.h"
 
@@ -37,6 +38,7 @@ static const char *TAG = "usbser";
 #define VID_SILABS 0x10C4
 #define VID_WCH 0x1A86
 #define FTDI_OUT 0x40       /* vendor request, device-bound */
+#define CP210X_OUT 0x41     /* vendor request, interface-bound; request 0, value 1: enable the interface */
 #define RX_BUF 32768
 
 typedef struct {
@@ -63,6 +65,7 @@ static usbser_line_t s_line;
 static usbser_cfg_t s_cfg;
 static volatile usbser_state_t s_state;
 static bool s_dtr, s_rts;
+static uint32_t s_open_count;              /* successful opens: names the one that is open (usbser_token) */
 static atomic_bool s_gone;
 
 static StreamBufferHandle_t s_sb;
@@ -278,7 +281,26 @@ static void work_task(void *arg)
     }
 }
 
+static esp_err_t start_locked(void);
+
+/* Once, whichever task comes first: an app and sapp_radio's link task may both ask. */
 esp_err_t usbser_start(void)
+{
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    static StaticSemaphore_t mem;
+    static SemaphoreHandle_t once;
+    portENTER_CRITICAL(&mux);
+    if (!once) {
+        once = xSemaphoreCreateMutexStatic(&mem);
+    }
+    portEXIT_CRITICAL(&mux);
+    xSemaphoreTake(once, portMAX_DELAY);
+    esp_err_t e = start_locked();
+    xSemaphoreGive(once);
+    return e;
+}
+
+static esp_err_t start_locked(void)
 {
     if (s_started) {
         return ESP_OK;
@@ -400,13 +422,47 @@ static esp_err_t set_line_locked(const usbser_line_t *l)
     return e;
 }
 
-esp_err_t usbser_open(const usbser_port_t *port, const usbser_line_t *line, const usbser_cfg_t *cfg)
+static void close_dev(cdc_acm_dev_hdl_t h);
+
+/* A CP210x or CH34x by address. Their drivers only open the first device with a product ID, so for
+ * another one (the second of two identical bridges) the driver's functions are taken from that open
+ * and put on a handle opened by address. Sets s_hdl. */
+static esp_err_t vcp_open_at(const usbser_port_t *port, const cdc_acm_host_device_config_t *dc,
+                             const cdc_acm_host_open_config_t *oc)
 {
-    if (!s_started) {
-        return ESP_ERR_INVALID_STATE;
+    bool cp = !strcmp(port->chip, "CP210x");
+    esp_err_t e = cp ? cp210x_vcp_open(port->pid, 0, dc, &s_hdl) : ch34x_vcp_open(port->pid, 0, dc, &s_hdl);
+    if (e != ESP_OK) {
+        return e;
     }
-    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
-    usbser_close();
+    usb_device_info_t info;
+    if (usb_host_device_info(s_hdl->dev_hdl, &info) == ESP_OK && info.dev_addr == port->addr) {
+        return ESP_OK;
+    }
+    const cdc_acm_intf_t func = s_hdl->intf_func;
+    close_dev(s_hdl);
+    s_hdl = NULL;
+    e = cdc_acm_host_open(oc, &s_hdl);
+    if (e != ESP_OK) {
+        return e;
+    }
+    s_hdl->intf_func = func;
+    if (cp) {
+        e = cdc_acm_host_send_custom_request(s_hdl, CP210X_OUT, 0, 1, s_hdl->data.intf_desc->bInterfaceNumber, 0, NULL);
+        if (e != ESP_OK) {
+            close_dev(s_hdl);
+            s_hdl = NULL;
+            return e;
+        }
+    }
+    xStreamBufferReset(s_sb);       /* nothing of the other bridge's */
+    atomic_store(&s_gone, false);
+    return ESP_OK;
+}
+
+/* Opens `port`; s_lock held, no port open. */
+static esp_err_t open_locked(const usbser_port_t *port, const usbser_line_t *line, const usbser_cfg_t *cfg)
+{
     s_cfg = cfg ? *cfg : (usbser_cfg_t){0};
     uint16_t out_sz = s_cfg.out_buffer_size ? s_cfg.out_buffer_size : 512;
     xStreamBufferReset(s_sb);
@@ -418,6 +474,10 @@ esp_err_t usbser_open(const usbser_port_t *port, const usbser_line_t *line, cons
                                              .event_cb = event_cb,
                                              .data_cb = rx_cb,
                                              .user_arg = NULL};
+    const cdc_acm_host_open_config_t oc = {.vid = port->vid, .pid = port->pid, .interface_idx = 0, .dev_addr = port->addr,
+                                           .connection_timeout_ms = 2000, .out_buffer_size = out_sz,
+                                           .in_buffer_size = s_cfg.in_buffer_size,
+                                           .event_cb = event_cb, .data_cb = rx_cb, .user_arg = NULL};
     esp_err_t e;
     if (port->vid == VID_FTDI) {
 #if CONFIG_SAPP_USBSERIAL_FTDI
@@ -425,20 +485,13 @@ esp_err_t usbser_open(const usbser_port_t *port, const usbser_line_t *line, cons
 #else
         e = ESP_ERR_NOT_SUPPORTED;      /* left out of this build (Kconfig) */
 #endif
-    } else if (!strcmp(port->chip, "CP210x")) {
-        e = cp210x_vcp_open(port->pid, 0, &dc, &s_hdl);
-    } else if (!strcmp(port->chip, "CH34x")) {
-        e = ch34x_vcp_open(port->pid, 0, &dc, &s_hdl);
+    } else if (!strcmp(port->chip, "CP210x") || !strcmp(port->chip, "CH34x")) {
+        e = vcp_open_at(port, &dc, &oc);
     } else {
-        const cdc_acm_host_open_config_t oc = {.vid = port->vid, .pid = port->pid, .interface_idx = 0, .dev_addr = port->addr,
-                                               .connection_timeout_ms = 2000, .out_buffer_size = out_sz,
-                                               .in_buffer_size = s_cfg.in_buffer_size,
-                                               .event_cb = event_cb, .data_cb = rx_cb, .user_arg = NULL};
         e = cdc_acm_host_open(&oc, &s_hdl);
     }
     if (e != ESP_OK) {
         s_hdl = NULL;
-        xSemaphoreGiveRecursive(s_lock);
         return e;
     }
     s_port = *port;
@@ -451,8 +504,58 @@ esp_err_t usbser_open(const usbser_port_t *port, const usbser_line_t *line, cons
     s_rts = s_cfg.rts;
     cdc_acm_host_set_control_line_state(s_hdl, s_dtr, s_rts);
     s_state = USBSER_OPEN;
-    xSemaphoreGiveRecursive(s_lock);
+    s_open_count++;
     return ESP_OK;
+}
+
+esp_err_t usbser_open(const usbser_port_t *port, const usbser_line_t *line, const usbser_cfg_t *cfg)
+{
+    if (!s_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    usbser_close();
+    esp_err_t e = open_locked(port, line, cfg);
+    xSemaphoreGiveRecursive(s_lock);
+    return e;
+}
+
+esp_err_t usbser_open_if_free(const usbser_port_t *port, const usbser_line_t *line, const usbser_cfg_t *cfg,
+                              uint32_t *token)
+{
+    if (!s_started) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    esp_err_t e = s_state == USBSER_CLOSED ? open_locked(port, line, cfg) : ESP_ERR_INVALID_STATE;
+    if (e == ESP_OK) {
+        *token = s_open_count;
+    }
+    xSemaphoreGiveRecursive(s_lock);
+    return e;
+}
+
+uint32_t usbser_token(void)
+{
+    return s_open_count;
+}
+
+bool usbser_lock_token(uint32_t token)
+{
+    if (!s_lock) {
+        return false;
+    }
+    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
+    if (s_state != USBSER_CLOSED && s_open_count == token) {
+        return true;
+    }
+    xSemaphoreGiveRecursive(s_lock);
+    return false;
+}
+
+void usbser_unlock(void)
+{
+    xSemaphoreGiveRecursive(s_lock);
 }
 
 /*

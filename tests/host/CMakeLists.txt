@@ -101,9 +101,18 @@ add_test(NAME test_radio_share COMMAND test_radio_share)
 
 # Which route to the C5 sapp_radio takes, where it looks and what it says when none answers.
 set(RADIO ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
-add_executable(test_radio_route test_radio_route.c ${RADIO}/radio_route.c ${RADIO}/radio_share.c)
-target_include_directories(test_radio_route PRIVATE ${RADIO} ${RADIO}/include)
+add_executable(test_radio_route test_radio_route.c ${RADIO}/radio_route.c ${RADIO}/radio_share.c
+               ${RADIO}/shared/srp.c ${RADIO}/shared/srp_client.c ${RADIO}/shared/srp_msg.c)
+target_include_directories(test_radio_route PRIVATE ${RADIO} ${RADIO}/include ${RADIO}/shared)
 add_test(NAME test_radio_route COMMAND test_radio_route)
+# sapp_usbserial: usbserial.c itself over a stand-in for the USB host (stubs/usbser): a port the
+# app has open is left alone, and a bridge is opened by its address.
+set(USBSER ${CMAKE_CURRENT_LIST_DIR}/../../sapp_usbserial)
+add_executable(test_usbser test_usbser.c)
+target_include_directories(test_usbser PRIVATE stubs/usbser stubs ${USBSER}/include)
+# The stand-ins drop arguments, which the component's own warnings are not about.
+target_compile_options(test_usbser PRIVATE -Wno-unused-value -Wno-unused-parameter -Wno-format-truncation)
+add_test(NAME test_usbser COMMAND test_usbser)
 set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
 add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/authlock.c)
 target_include_directories(test_mirror_core PRIVATE ${MIRROR} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include)

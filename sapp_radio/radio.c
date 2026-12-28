@@ -69,11 +69,17 @@ static void *s_claim_ctx;
 static volatile bool s_search;
 static rroute_in_t s_in;
 static uint32_t s_want_baud;
-static int64_t s_search_start_ms;
 static volatile uint8_t s_tried;        /* RROUTE_BIT()s of the last finished look that found no C5 */
 static volatile uint8_t s_found;        /* radio_route_t while the C5 answers under s_search */
 static bool s_uart_open;
 static uint8_t s_usb_addr;              /* 0: any adapter with s_cfg's VID:PID */
+static int64_t s_usb_from_ms;           /* the search's USB host started (the wait for adapters) */
+static bool s_usb_failed;               /* it did not: not tried again */
+static rroute_quiet_t s_quiet;          /* link task only */
+static volatile bool s_quiet_reset;     /* the user picked a route */
+static bool s_grove_ok, s_no_mbus;      /* as radio_init_route() was told */
+static bool s_for_share;                /* radio_init_shared(): the app may ask for a search later */
+static radio_route_t read_setting(int old, bool *store, radio_route_t *ignored);
 
 static bool take_lock(TickType_t wait)
 {
@@ -110,6 +116,7 @@ static bool on_usb(void)
  * the bridge's line coding following the C5's. */
 static volatile bool s_usb_open;
 static usbser_port_t s_usb_port;
+static uint32_t s_usb_token;            /* names our open of sapp_usbserial's one port */
 
 static bool usb_is_jtag(void)
 {
@@ -144,12 +151,30 @@ static void usb_lost(void *arg)
 
 static uint32_t io_now(void *ctx);
 
+/* Closes the port if it is still ours; the app's own is left open. */
+static void usb_drop(void)
+{
+    if (usbser_lock_token(s_usb_token)) {
+        usbser_close();
+        usbser_unlock();
+    }
+    s_usb_open = false;
+}
+
 /* Opens the C5's port if it is closed and present. Called with the lock held. */
 static bool usb_ready(void)
 {
+    if (s_search && s_usb_open) {
+        if (usbser_lock_token(s_usb_token)) {
+            usbser_unlock();
+        } else {
+            s_usb_open = false;         /* the app opened or closed the port: it is the app's now */
+            s_usb_addr = 0;
+            s_up = false;
+        }
+    }
     if (s_usb_open && s_usb_lost) {
-        usbser_close();
-        s_usb_open = false;
+        usb_drop();
         s_usb_addr = 0;         /* plugged back in, it has another address */
         s_up = false;
         ESP_LOGW(TAG, "C5 USB port gone");
@@ -172,7 +197,17 @@ static bool usb_ready(void)
         const usbser_cfg_t uc = {.rx = usb_rx, .lost = usb_lost, .dtr = false, .rts = false};
         xStreamBufferReset(s_usb_rx);
         s_usb_lost = false;
-        esp_err_t err = usbser_open(&ports[i], &USBSER_LINE_8N1(SRP_BOOT_BAUD), &uc);
+        /* Looking for the C5 never takes a port from the app. */
+        esp_err_t err;
+        if (s_search) {
+            err = usbser_open_if_free(&ports[i], &USBSER_LINE_8N1(SRP_BOOT_BAUD), &uc, &s_usb_token);
+            if (err == ESP_ERR_INVALID_STATE) {
+                return false;
+            }
+        } else {
+            err = usbser_open(&ports[i], &USBSER_LINE_8N1(SRP_BOOT_BAUD), &uc);
+            s_usb_token = usbser_token();
+        }
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "C5 USB port %04x:%04x: %s", ports[i].vid, ports[i].pid, esp_err_to_name(err));
             return false;
@@ -200,7 +235,15 @@ static int usb_write(const uint8_t *data, size_t len)
     if (!usb_ready()) {
         return -1;
     }
-    return usbser_send(data, len, 200) == ESP_OK ? (int)len : -1;
+    if (!s_search) {
+        return usbser_send(data, len, 200) == ESP_OK ? (int)len : -1;
+    }
+    if (!usbser_lock_token(s_usb_token)) {
+        return -1;
+    }
+    esp_err_t e = usbser_send(data, len, 200);
+    usbser_unlock();
+    return e == ESP_OK ? (int)len : -1;
 }
 
 static int usb_read(uint8_t *buf, size_t cap, uint32_t timeout_ms)
@@ -268,7 +311,12 @@ static int io_set_baud(void *ctx, uint32_t baud, bool rtscts)
             return 0;           /* no rate on the C5's own USB: connect() and `radio rate` never ask */
         }
         /* A bridge: its line coding follows the C5's UART (no RTS/CTS on these). */
-        if (!usb_ready() || usbser_set_baud(baud) != ESP_OK) {
+        if (!usb_ready() || !usbser_lock_token(s_usb_token)) {
+            return -1;
+        }
+        esp_err_t e = usbser_set_baud(baud);
+        usbser_unlock();
+        if (e != ESP_OK) {
             return -1;
         }
         xStreamBufferReset(s_usb_rx);
@@ -406,15 +454,17 @@ static void go_rate(uint32_t baud, bool rtscts)
 static int connect(void)
 {
     srp_hello_t h;
-    int rc = srp_hello(s_cl, &h, on_usb() ? 300 : 150);
+    /* A search opens a USB port afresh each time, which takes three hellos (rroute_hello()). */
+    bool fresh_usb = s_search && on_usb();
+    int rc = rroute_hello(s_cl, &h, on_usb() ? RROUTE_HELLO_MS : 150, fresh_usb ? RROUTE_HELLOS : 1);
     /* where the C5 waits after a start or a quiet spell, then where the last app may have left it */
     const uint32_t rates[] = {SRP_BOOT_BAUD, s_cfg.baud};
     for (size_t i = 0; i < 2 && rc != SRP_OK && has_rate(); i++) {
-        if (rates[i] == s_cl->baud && i > 0) {
+        if (rates[i] == s_cl->baud && (i > 0 || fresh_usb)) {
             continue;
         }
         go_rate(rates[i], i > 0 && flow_wired());
-        rc = srp_hello(s_cl, &h, 300);
+        rc = rroute_hello(s_cl, &h, RROUTE_HELLO_MS, 1);
     }
     if (rc != SRP_OK) {
         return rc;
@@ -478,8 +528,7 @@ static void link_close(void)
 {
     uart_close();
     if (s_usb_open) {
-        usbser_close();
-        s_usb_open = false;
+        usb_drop();
     }
     s_usb_addr = 0;
 }
@@ -534,14 +583,26 @@ static int usb_adapters(rroute_adapter_t out[USBSER_MAX_PORTS])
     return rroute_adapters(&s_in, all, n, out);
 }
 
+static bool usb_start_for_route(void);
+
 static bool try_usb(void)
 {
-    /* The app has the one USB serial port open for something else: not ours to close. */
+    /* The USB host starts when the search first gets here: a C5 that answers on the wiring costs
+     * none of it. It is not stopped again (sapp_usbserial has no way to). */
+    if (!s_usb_rx) {
+        if (s_usb_failed || !usb_start_for_route()) {
+            s_usb_failed = true;
+            return false;
+        }
+        s_usb_from_ms = esp_timer_get_time() / 1000;
+    }
+    /* The app has the one USB serial port open for something else (usbser_open_if_free() has the
+     * last word; this only spares the wait). */
     if (!s_usb_open && usbser_state() != USBSER_CLOSED) {
         return false;
     }
     rroute_adapter_t a[USBSER_MAX_PORTS];
-    int64_t until = s_search_start_ms + rroute_usb_wait_ms(&s_in);
+    int64_t until = s_usb_from_ms + rroute_usb_wait_ms(&s_in);
     int n = usb_adapters(a);
     if (n == 0 && esp_timer_get_time() / 1000 < until) {
         while (n == 0 && esp_timer_get_time() / 1000 < until) {
@@ -554,7 +615,15 @@ static bool try_usb(void)
         }
     }
     bool ok = false;
+    if (s_quiet_reset) {
+        s_quiet_reset = false;
+        memset(&s_quiet, 0, sizeof(s_quiet));
+    }
+    rroute_present(&s_quiet, a, n);
     for (int i = 0; i < n && !ok; i++) {
+        if (!rroute_due(&s_quiet, &s_in, &a[i], io_now(NULL))) {
+            continue;
+        }
         take_lock(portMAX_DELAY);
         link_close();
         s_cfg.link = RADIO_LINK_USB;
@@ -569,6 +638,11 @@ static bool try_usb(void)
             if (!ok) {
                 link_close();
             }
+        }
+        if (ok) {
+            rroute_heard(&s_quiet, &a[i]);
+        } else if (usbser_state() == USBSER_CLOSED) {   /* not when the app has the port */
+            rroute_silent(&s_quiet, &a[i], io_now(NULL));
         }
         give_lock();
     }
@@ -697,11 +771,19 @@ void radio_absent_text(char *out, size_t n)
 
 radio_route_t radio_route_setting(void)
 {
-    char own[8], shared[8];
-    bool have = cfg_get_str(RADIO_SET_ROUTE, own, sizeof(own)) && !cfg_is_shared(RADIO_SET_ROUTE);
-    bool have_shared = cfg_get_shared(RADIO_SET_ROUTE, shared, sizeof(shared));
     bool store;
-    return rroute_setting(have ? own : NULL, have_shared ? shared : NULL, RADIO_ROUTE_NONE, &store);
+    radio_route_t ignored;
+    return read_setting(RADIO_ROUTE_NONE, &store, &ignored);
+}
+
+const char *radio_route_note(void)
+{
+    bool store;
+    radio_route_t ignored;
+    read_setting(RADIO_ROUTE_NONE, &store, &ignored);
+    return ignored == RADIO_ROUTE_GROVE ? "The shared setting is Grove; this app uses that port, so the route is Auto here." :
+           ignored == RADIO_ROUTE_MBUS ? "The shared setting is M-Bus; this app uses those pins, so the route is Auto here." :
+           NULL;
 }
 
 esp_err_t radio_route_set(radio_route_t r)
@@ -709,6 +791,7 @@ esp_err_t radio_route_set(radio_route_t r)
     if ((unsigned)r > RADIO_ROUTE_GROVE) {
         return ESP_ERR_INVALID_ARG;
     }
+    s_quiet_reset = true;           /* silent adapters are asked at the normal pace again */
     return cfg_set_str(RADIO_SET_ROUTE, radio_route_key(r));   /* "auto" too: the earlier setting stays behind */
 }
 
@@ -1103,7 +1186,7 @@ static esp_err_t start_client(void)
     srp_client_on_event(cl, on_event, NULL);
     s_lock = lock;
     s_cl = cl;
-    if (xTaskCreate(link_task, "radio", s_search ? ROUTE_TASK_STACK : 4096, NULL, 5, NULL) != pdPASS) {
+    if (xTaskCreate(link_task, "radio", s_search || s_for_share ? ROUTE_TASK_STACK : 4096, NULL, 5, NULL) != pdPASS) {
         s_cl = NULL;
         s_lock = NULL;
         goto no_mem;
@@ -1191,6 +1274,7 @@ esp_err_t radio_init_shared(const radio_cfg_t *cfg)
         return ESP_ERR_INVALID_STATE;   /* the app has the C5 */
     }
     radio_cfg_t def = RADIO_CFG_DEFAULT();
+    s_for_share = true;
     esp_err_t e = open_link(cfg ? cfg : &def);
     if (e == ESP_OK) {
         xSemaphoreTake(s_share_lock, portMAX_DELAY);
@@ -1263,6 +1347,15 @@ static esp_err_t uart_open(void)
 }
 
 /* --- the route --- */
+/* The route setting in force for this app; store: carry `old` over; ignored: see rroute_setting(). */
+static radio_route_t read_setting(int old, bool *store, radio_route_t *ignored)
+{
+    char own[8], shared[8];
+    bool have = cfg_get_str(RADIO_SET_ROUTE, own, sizeof(own)) && !cfg_is_shared(RADIO_SET_ROUTE);
+    bool have_shared = cfg_get_shared(RADIO_SET_ROUTE, shared, sizeof(shared));
+    return rroute_setting(have ? own : NULL, have_shared ? shared : NULL, old, s_grove_ok, s_no_mbus, store, ignored);
+}
+
 static bool usb_start_for_route(void)
 {
     esp_err_t err = usbser_start();
@@ -1279,12 +1372,14 @@ static bool usb_start_for_route(void)
 /* The earlier choice is carried over, then the settings the search needs are read. */
 static void route_read(const radio_route_cfg_t *cfg, rroute_in_t *in)
 {
-    char own[8], shared[8], v[16];
-    bool have = cfg_get_str(RADIO_SET_ROUTE, own, sizeof(own)) && !cfg_is_shared(RADIO_SET_ROUTE);
-    bool have_shared = cfg_get_shared(RADIO_SET_ROUTE, shared, sizeof(shared));
+    char v[16];
     bool store;
+    radio_route_t ignored;
+    s_grove_ok = cfg->grove;
+    s_no_mbus = cfg->no_mbus;
     *in = (rroute_in_t){
-        .setting = rroute_setting(have ? own : NULL, have_shared ? shared : NULL, cfg->old_route, &store),
+        .setting = read_setting(cfg->old_route, &store, &ignored),
+        .no_mbus = cfg->no_mbus,
         .last = RADIO_ROUTE_AUTO,
         .mbus = CONFIG_SAPP_RADIO_TX_GPIO >= 0 && CONFIG_SAPP_RADIO_RX_GPIO >= 0,
         .grove_in_auto = cfg->grove,
@@ -1315,12 +1410,11 @@ esp_err_t radio_init_route(const radio_route_cfg_t *cfg)
     }
     rroute_in_t in;
     route_read(cfg, &in);
-    if (in.setting == RADIO_ROUTE_AUTO || in.setting == RADIO_ROUTE_USB) {
-        in.usb = usb_start_for_route();
-        if (!in.usb && in.setting == RADIO_ROUTE_USB) {
-            return ESP_FAIL;
-        }
+    /* A chosen USB-A route starts the USB host here; under Auto the search does when it gets there. */
+    if (in.setting == RADIO_ROUTE_USB && !usb_start_for_route()) {
+        return ESP_FAIL;
     }
+    in.usb = in.setting == RADIO_ROUTE_AUTO || in.setting == RADIO_ROUTE_USB;
     radio_route_t places[RROUTE_PLACES];
     if (rroute_places(&in, places) == 0) {
         ESP_LOGW(TAG, "C5 link pins are not set (menu \"Sentinel radio\")");
@@ -1333,7 +1427,7 @@ esp_err_t radio_init_route(const radio_route_cfg_t *cfg)
     }
     s_in = in;
     s_want_baud = cfg->baud < SRP_BOOT_BAUD ? SRP_BOOT_BAUD : cfg->baud;
-    s_search_start_ms = esp_timer_get_time() / 1000;
+    s_usb_from_ms = esp_timer_get_time() / 1000;
     s_tried = 0;
     s_search = true;
     if (s_cl) {

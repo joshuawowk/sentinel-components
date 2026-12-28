@@ -31,10 +31,12 @@ const char *radio_route_name(radio_route_t r)
     return (unsigned)r < ROUTES ? NAMES[r] : NAMES[0];
 }
 
-radio_route_t rroute_setting(const char *own, const char *shared, int old, bool *store)
+radio_route_t rroute_setting(const char *own, const char *shared, int old, bool grove, bool no_mbus, bool *store,
+                             radio_route_t *ignored)
 {
     radio_route_t r = RADIO_ROUTE_AUTO;
     *store = false;
+    *ignored = RADIO_ROUTE_AUTO;
     if (own) {
         radio_route_parse(own, &r);     /* a value that is no route: Auto */
     } else if (old >= 0 && old < ROUTES) {
@@ -42,6 +44,10 @@ radio_route_t rroute_setting(const char *own, const char *shared, int old, bool 
         *store = true;
     } else {
         radio_route_parse(shared, &r);
+        if ((r == RADIO_ROUTE_GROVE && !grove) || (r == RADIO_ROUTE_MBUS && no_mbus)) {
+            *ignored = r;
+            r = RADIO_ROUTE_AUTO;
+        }
     }
     return r;
 }
@@ -49,7 +55,7 @@ radio_route_t rroute_setting(const char *own, const char *shared, int old, bool 
 static void add_place(const rroute_in_t *in, radio_route_t p, radio_route_t *out, int *n)
 {
     bool can = p == RADIO_ROUTE_USB ? in->usb :
-               p == RADIO_ROUTE_MBUS ? in->mbus :
+               p == RADIO_ROUTE_MBUS ? in->mbus && (!in->no_mbus || in->setting == RADIO_ROUTE_MBUS) :
                p == RADIO_ROUTE_GROVE ? in->grove_in_auto || in->setting == RADIO_ROUTE_GROVE : false;
     for (int i = 0; i < *n; i++) {
         can = can && out[i] != p;
@@ -92,9 +98,9 @@ radio_route_t rroute_search(const rroute_in_t *in, rroute_try_fn try_place, void
 
 uint32_t rroute_usb_wait_ms(const rroute_in_t *in)
 {
-    if (in->setting == RADIO_ROUTE_AUTO && !in->flashed_vid &&
-        (in->last == RADIO_ROUTE_MBUS || in->last == RADIO_ROUTE_GROVE)) {
-        return 0;
+    radio_route_t p[RROUTE_PLACES];
+    if (in->setting == RADIO_ROUTE_AUTO && rroute_places(in, p) > 0 && p[0] != RADIO_ROUTE_USB) {
+        return 0;                   /* Auto starts on the wire where it last answered */
     }
     return RROUTE_USB_WAIT_MS;
 }
@@ -111,6 +117,86 @@ int rroute_adapters(const rroute_in_t *in, const rroute_adapter_t *list, int n, 
         }
     }
     return m;
+}
+
+static int find(const rroute_quiet_t *q, uint8_t addr)
+{
+    for (int i = 0; i < RROUTE_ADAPTERS; i++) {
+        if (q->e[i].addr == addr) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void rroute_present(rroute_quiet_t *q, const rroute_adapter_t *list, int n)
+{
+    for (int i = 0; i < RROUTE_ADAPTERS; i++) {
+        bool there = false;
+        for (int k = 0; k < n; k++) {
+            there |= list[k].addr == q->e[i].addr;
+        }
+        if (!there) {
+            memset(&q->e[i], 0, sizeof(q->e[i]));
+        }
+    }
+}
+
+bool rroute_due(const rroute_quiet_t *q, const rroute_in_t *in, const rroute_adapter_t *a, uint32_t now_ms)
+{
+    if (in->flashed_vid && a->vid == in->flashed_vid && a->pid == in->flashed_pid) {
+        return true;
+    }
+    int i = find(q, a->addr);
+    return i < 0 || q->e[i].silent < RROUTE_QUIET_AFTER || now_ms - q->e[i].asked_ms >= RROUTE_QUIET_MS;
+}
+
+void rroute_silent(rroute_quiet_t *q, const rroute_adapter_t *a, uint32_t now_ms)
+{
+    int i = find(q, a->addr);
+    if (i < 0) {
+        i = find(q, 0);
+        if (i < 0) {
+            return;                 /* more adapters than remembered: asked at every look */
+        }
+        q->e[i].addr = a->addr;
+        q->e[i].silent = 0;
+    }
+    if (q->e[i].silent < RROUTE_QUIET_AFTER) {
+        q->e[i].silent++;
+    }
+    q->e[i].asked_ms = now_ms;
+}
+
+void rroute_heard(rroute_quiet_t *q, const rroute_adapter_t *a)
+{
+    int i = find(q, a->addr);
+    if (i >= 0) {
+        memset(&q->e[i], 0, sizeof(q->e[i]));
+    }
+}
+
+/* Whether the hello sent with this sequence number holds a 0x03 byte. */
+static bool holds_etx(uint8_t seq)
+{
+    const uint8_t req[2] = {SRP_PROTO_MAJOR, SRP_PROTO_MINOR};
+    uint8_t f[SRP_OVERHEAD + sizeof(req)];
+    size_t n = srp_encode(f, sizeof(f), 0, SRP_T_HELLO, seq, req, sizeof(req));
+    return memchr(f, 0x03, n) != NULL;
+}
+
+int rroute_hello(srp_client_t *c, srp_hello_t *out, uint32_t timeout_ms, int tries)
+{
+    int rc = SRP_E_TIMEOUT;
+    for (int i = 0; i < tries && rc != SRP_OK; i++) {
+        uint8_t seq = (uint8_t)(c->seq + 1);
+        for (int k = 0; k < 255 && holds_etx(seq); k++) {
+            seq++;
+        }
+        c->seq = (uint8_t)(seq - 1);    /* srp_call() counts up before it sends */
+        rc = srp_hello(c, out, timeout_ms);
+    }
+    return rc;
 }
 
 bool rroute_usb_id(const char *s, uint16_t *vid, uint16_t *pid)

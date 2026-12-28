@@ -261,7 +261,10 @@ M-Bus wiring (GPIO 37 and 38) from a Tab5, and the CC1101 and nRF24 modules.
   mesh image, so a mesh feature can hide itself on the stock one.
 - **Route.** `radio_init_route()` finds the C5 itself. One setting for every app, `c5_route` (`auto`,
   the default, `usb`, `mbus` or `grove`): Auto tries where the launcher or the app last found the C5,
-  then USB-A, M-Bus and, where the app allows it, Grove. `radio_absent_text()` names what was tried.
+  then USB-A, M-Bus (unless the app uses those pins, `no_mbus`) and, where the app allows it, Grove.
+  The search never takes a USB serial port the app has open, asks an adapter that stays silent only
+  every 30 s after 10 looks, and starts the USB host only when it gets to USB-A.
+  `radio_absent_text()` names what was tried.
   See `sapp_radio.h`, "The route". `radio_init()` with a `radio_cfg_t` works as before. Not run on a
   Tab5 yet (2026-12-28).
 - **Protocol** (`sapp_radio/shared/srp.h`, `srp_msg.h`): binary frames with a sync word, a header

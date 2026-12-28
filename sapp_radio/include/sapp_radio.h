@@ -40,16 +40,23 @@
  * Auto looks on the link task for a C5 that answers the hello: first on USB-A if the launcher found
  * it there (shared RADIO_SET_FLASHED), else where it last answered (RADIO_SET_LAST); then every
  * adapter on USB-A that may hold a C5, then M-Bus, then Grove. Grove is part of it only for an app
- * that says so (radio_route_cfg_t.grove), as trying it drives G53. The pins of a place that did not
- * answer are released. While no C5 answers it looks again 2 s after the last look ended, and a C5
+ * that says so (radio_route_cfg_t.grove), as trying it drives G53; M-Bus is left out by an app that
+ * uses those pins for something else (no_mbus). A shared setting of such a place is not followed
+ * (radio_route_note()). The pins of a place that did not answer are released. A USB-A adapter that
+ * stayed silent for 10 looks is asked every 30 s until it is replugged or a route is picked; the
+ * one the launcher names keeps the normal pace. While no C5 answers it looks again 2 s after the last look ended, and a C5
  * that stops answering is looked for the same way. Until one answers, calls return SRP_E_BUSY and
  * radio_absent_text() names the places tried.
  * A look with nothing connected takes about 4.5 s the first time (up to 3 s for a USB-A adapter to
- * show up) and about 1.5 s after that; each silent adapter adds about 1 s. None of it is on the
- * caller: radio_init_route() only starts the USB host (for Auto and USB-A) and the link task.
- * USB-A is powered under Auto even when the C5 turns out to be on the wiring.
- * sapp_usbserial opens one port per app: the search leaves a port the app has open alone, but an app
- * that opens one while the search is trying USB-A takes it over, so such an app cannot use Auto yet.
+ * show up) and about 1.5 s after that; each silent adapter adds about 1 s (0.9 s on the C5's kind of
+ * port, 1.2 s on a bridge). None of it is on the caller: radio_init_route() only starts the link task
+ * (and the USB host when USB-A is the chosen route).
+ * The USB host, USB-A power and about 26 KB of internal RAM (four 4 KB task stacks and an 8 KB
+ * buffer; the host library's own memory comes on top) come when the search first gets to USB-A, and
+ * then stay, as sapp_usbserial has no way to stop: not when the C5 answers at the first look on the
+ * wiring it last answered on.
+ * sapp_usbserial opens one port per app: the search never takes a port the app has open, and an app
+ * that opens one while the search is on USB-A gets it, the search then leaving it alone.
  *
  * Calls are serialised; any task may make them. Events (radio_on_event) are delivered on the link
  * task, or inside a call that was reading when they arrived, with the link held: keep the callback
@@ -128,6 +135,7 @@ typedef struct {
 
 typedef struct {
     bool grove;             /* Auto may try Grove: the app has no other use for the port */
+    bool no_mbus;           /* Auto leaves M-Bus alone: the app uses those pins for something else */
     int old_route;          /* the app's own earlier setting as a radio_route_t, if it saved one, else
                              * RADIO_ROUTE_NONE. Carried over once. */
     uint32_t baud;          /* link rate after the hello */
@@ -136,6 +144,7 @@ typedef struct {
 
 #define RADIO_ROUTE_CFG_DEFAULT() {                 \
     .grove = false,                                 \
+    .no_mbus = false,                               \
     .old_route = RADIO_ROUTE_NONE,                  \
     .baud = CONFIG_SAPP_RADIO_BAUD,                 \
     .usb_vid = RADIO_USB_ANY,                       \
@@ -150,6 +159,8 @@ esp_err_t radio_init_route(const radio_route_cfg_t *cfg);
 /* The route in settings now (a change applies when the app starts again). */
 radio_route_t radio_route_setting(void);
 esp_err_t radio_route_set(radio_route_t r);
+/* For the settings page: why the route is not the shared setting's, or NULL. */
+const char *radio_route_note(void);
 /* Where the C5 answers, after radio_init_route(); RADIO_ROUTE_AUTO while none does. */
 radio_route_t radio_route_found(void);
 /* What to show while no C5 answers: "No C5 on the M-Bus pins", "No C5 on USB-A or the M-Bus pins",
