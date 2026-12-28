@@ -13,6 +13,7 @@
  *   - At the start, before anything uses the bus: copy 64 bytes. It takes microseconds. If the copy does not end, the
  *     reset before was not ours to prepare (a watchdog, an app with older components): sleep for a hundredth of a second,
  *     once. Unlike a reset of the whole chip, that keeps Sentinel's launch marker, so the same app starts again.
+ *   - Before a deep sleep of the app's own: the wake-up after it is not to count as a crash (bus_quiet.h).
  */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -33,6 +34,7 @@
 #include "soc/ahb_dma_reg.h"
 #include "soc/hp_sys_clkrst_struct.h"
 #include "soc/lp_clkrst_struct.h"
+#include "soc/lp_system_reg.h"
 #include "soc/lp_wdt_reg.h"
 #include "soc/pmu_struct.h"
 #include "soc/reset_reasons.h"
@@ -311,7 +313,7 @@ esp_reset_reason_t __real_esp_reset_reason(void);
  * Long enough that the alarm cannot pass before the chip sleeps (ESP-IDF takes 0.7 ms off). Measured with 1 ms to 1 s: the
  * timer wakes the chip every time and the launch marker is kept. Built with ESP-IDF 5.4.1 the app is back 0.36 s after that,
  * with the reset reason of a deep sleep; with 6.1 after 1.01 s and with the main watchdog's, so the first start after
- * the sleep seems to stall until a watchdog starts it again. Sentinel's bootloader counts that one as a crash.
+ * the sleep seems to stall until a watchdog starts it again. Sentinel's bootloader counts that one as a crash, after this sleep.
  */
 #define SLEEP_US 10000
 
@@ -328,12 +330,26 @@ static void sleep_task(void *arg)
 }
 
 /*
+ * ESP-IDF calls this on the way into every deep sleep, whichever of its four functions the app used; a linker's --wrap would
+ * miss esp_deep_sleep(), which calls the next one within its own file. Not before sleep_task()'s sleep: an app that leaves
+ * the bus dead with each crash would then start its count again each time and never be stopped.
+ */
+static IRAM_ATTR void before_sleep(void)
+{
+    if (s_start != BUS_RESET &&
+        bus_guard_valid(REG_READ(LP_SYSTEM_REG_LP_STORE13_REG), REG_READ(LP_SYSTEM_REG_LP_STORE14_REG))) {
+        REG_WRITE(LP_SYSTEM_REG_LP_STORE14_REG, 0);     /* the bootloader reads that as "none counted" */
+    }
+}
+
+/*
  * Before the scheduler and so before any driver moves data. A USB controller that the session before left running is
  * stopped first: ESP-IDF 5 calls constructors in link order, whatever their priority, so sapp_core's, which resets these
  * controllers, may come before or after this one. The SD host and the AHB DMA are left alone but for the copy.
  */
 __attribute__((constructor(102))) static void bus_test(void)
 {
+    esp_deep_sleep_register_hook(before_sleep);     /* one of ESP-IDF's three places */
     bus_quiet_run(s_masters, USB_MASTERS);
     soc_reset_reason_t rom = esp_rom_get_reset_reason(0);
     bool after = rom != RESET_REASON_CHIP_POWER_ON && rom != RESET_REASON_CORE_SW && rom != RESET_REASON_CPU0_SW;

@@ -91,6 +91,11 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   (sentinel-bootloader issue 194). The USB controllers and the SD card host are reset too: their DMA outlives a
   core reset. USB-C stays connected. The launcher's boot log shows `3/warm/launcher`. The way out no
   longer resets the low-power domain: an app that starts the LP core or holds LP pins stops them in an exit function.
+- **An app may use deep sleep as often as it likes.** Built with ESP-IDF 6.1 it wakes up with a watchdog's reset, which
+  Sentinel's bootloader takes for a crash, and three in a row, each within 30 s of the start before, stop an app. `tab5_board`
+  ends that count before each deep sleep, whichever ESP-IDF function starts it (it takes one of the three places of
+  `esp_deep_sleep_register_hook()`). `esp_reset_reason()` still says `ESP_RST_WDT` after such a wake-up. An app that crashes
+  at every start is stopped as before; one that crashes after a wake-up, starts again and sleeps again is not.
 - **ESP-IDF has five shutdown handlers in all** (`esp_register_shutdown_handler()`), and with none left Wi-Fi's start
   aborts the app. These components share one, `board_on_restart()` (`board.h`); timekeeping and Wi-Fi take two. An app
   with functions of its own gives them to `board_on_restart()` too, or uses `sapp_on_exit()`, which takes no place.
