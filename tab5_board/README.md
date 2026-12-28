@@ -22,7 +22,8 @@ here first. The launcher consumes it through the sentinel-components submodule, 
   ESP-IDF 6.1.1: 6.1.0 can crash in the SPI driver when memory is short.
 - `sd_wraps.c` is linked into every app that uses this component (`-u`), because its `--wrap` options hold for the whole app.
   `test_apps/wraps` checks that an app without a card links. `BOARD_SD_FAULTS` is for test builds: the app then has to
-  define the two functions in `sd_wraps.h` that make transfers fail.
+  define the two functions in `sd_wraps.h` that make transfers fail; a third, for whole commands, is optional.
+- `board_sd_nomem_count()` tells an app whether file work failed for want of memory (a card in SPI mode).
 - Hardware facts and their sources are in the tab5-re research notes,
   `docs/research/hardware-from-source.md` (not public).
 - `sapp_core` vendors `sentinel_log.h` and `sn_logring.c` from the launcher's sentinel_core at

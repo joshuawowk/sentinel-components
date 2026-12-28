@@ -12,6 +12,7 @@
 fake_sdmmc_t SDMMC;
 fake_clk_t HP_SYS_CLKRST;
 static enum { RUNS, CLOCK_HELPS, RESET_HELPS, DEAD } s_hw;
+static int s_retried;           /* what sd_retry_spi_do() ends with, after all its tries */
 static int s_calls, s_missing, s_data_cmd, s_ran, s_waited, s_gated, s_latched, s_late;
 static int64_t s_now;
 static void (*s_look)(void *arg);
@@ -67,7 +68,7 @@ esp_err_t __wrap_sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd);
 esp_err_t __real_sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd);
 esp_err_t __real_sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd) { (void)slot; (void)cmd; return drive(); }
 esp_err_t sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd) { return __wrap_sdmmc_host_do_transaction(slot, cmd); }
-esp_err_t sd_retry_spi_do(int slot, sdmmc_command_t *cmd) { (void)slot; (void)cmd; return drive(); }
+esp_err_t sd_retry_spi_do(int slot, sdmmc_command_t *cmd) { (void)slot; (void)cmd; esp_err_t err = drive(); return s_retried ? s_retried : err; }
 #if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
 esp_err_t __wrap_sdmmc_host_set_card_clk(int slot, uint32_t khz);
 esp_err_t __real_sdmmc_host_set_card_clk(int slot, uint32_t khz);
@@ -182,6 +183,20 @@ int main(void)
     reset(RESET_HELPS);
     CHECK(__wrap_sdmmc_host_init_slot(1, NULL) == ESP_OK && s_calls == 2);
 #endif
+
+    /* Transfers given up for want of memory are counted, whatever the command; nothing else is. */
+    reset(RUNS);
+    CHECK(board_sd_nomem_count() == 0);
+    s_retried = ESP_ERR_NO_MEM;
+    static const int ops[] = {17, 18, 24, 25, 13};
+    for (unsigned i = 0; i < 5; i++) {
+        cmd.opcode = ops[i];
+        CHECK(sd_card_do_spi(0, &cmd) == ESP_ERR_NO_MEM && board_sd_nomem_count() == i + 1);
+    }
+    s_retried = ESP_ERR_TIMEOUT;
+    CHECK(sd_card_do_spi(0, &cmd) == ESP_ERR_TIMEOUT && board_sd_nomem_count() == 5);
+    s_retried = 0;
+    CHECK(sd_card_do_spi(0, &cmd) == ESP_OK && sd_card_do_sd(0, &cmd) == ESP_OK && board_sd_nomem_count() == 5);
 
     reset(RUNS);
     sd_card_finish_on_restart();
