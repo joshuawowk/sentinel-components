@@ -1,0 +1,59 @@
+# Web control in an app: a recipe
+
+State on 2026-12-28, for v0.36.0 (not v0.35.0: there the "Remote" sign takes the Tab5 Keyboard and stops the video window). Pilots:
+Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "Web control while an app runs"; calls: `sapp_remote.h`.
+
+## Steps
+
+1. **CMake:** `sapp_remote` in `EXTRA_COMPONENT_DIRS` and in main's `PRIV_REQUIRES`.
+2. **sdkconfig.defaults:**
+   - `CONFIG_ESP_HTTPS_SERVER_ENABLE=y`
+   - `CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048`
+   - `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y`: TLS buffers in PSRAM, about 20 KB for each of up to 4 connections
+   - `CONFIG_LWIP_MAX_SOCKETS`: what the app uses, plus 7 (ESP-IDF's default is 10)
+3. **Start:** `sapp_remote_start()` once, after `sapp_init()` and `net_start()`, before `gfx_init()`. That gives status, Return to Sentinel
+   and starting another app. It returns `ESP_ERR_NOT_FOUND` when web control is off in the launcher: not an error, show nothing. The
+   setting cannot change while the app runs, so there is nothing to follow.
+4. **Alerts:** `if (sapp_remote_running()) sapp_remote_notify(title, text);` where the app tells its user about something new, not for
+   what it loads at start. Title up to 48 bytes, text up to 200. No secrets: a phone may show it on its lock screen.
+5. **Location:** `sapp_remote_location(true)` only while the user has chosen the phone as the source; `false` forgets the last one.
+   `sapp_remote_location_get()` drops one that came in over 60 s ago. Also check `time`, when the phone measured it, and read `acc_m` 0 as "not
+   known". Never log it or print it (TAK: `components/tak_core/src/phone.c`).
+6. **Settings page:** `sapp_remote_panel(parent)` under the title "Web control": whether it is on, and End sessions. It is the only way
+   to end them inside the app.
+7. **The "Remote" sign** comes by itself: 16 px high at the top left, above the header's buttons, takes no taps. A screen of the app's own keeps that
+   place free (x 24 to 130, y 0 to 16). It is on `lv_layer_sys()`: leave that layer's children alone. An app that draws the panel itself
+   under `gfx_pause(true)` (an emulator, say) never shows it: draw a sign of its own while `sapp_remote_active()`.
+8. **Ports:** 443 and control port 32771 are taken: a second HTTPS server with either does not start (sapp_mirror has 8443 and 32770).
+9. **Stopping** is not needed on the way out. `sapp_remote_stop()` waits for requests that may wait for `gfx_lock`: never call it
+   while holding that, so not from an LVGL callback or an `/app/` handler. All `sapp_on_exit()` functions together must take under 20 s:
+   Return on the screen and from the phone can come at once, and the second one waits no longer.
+10. **Notes and README:** what the phone gets, where it goes, and that nothing listens with web control off.
+
+## Memory
+
+| | TAK | CCTV Monitor |
+|---|---|---|
+| App image | +76,048 bytes | +55,648 bytes |
+| Internal RAM, web control off (static) | +686 bytes | +670 bytes |
+| PSRAM, web control off | 0 | +55,564 bytes (its code runs from PSRAM) |
+| Web control on | to be measured on a Tab5 | to be measured on a Tab5 |
+
+From two builds each with ESP-IDF 6.1.1 (`idf.py size`), the app's own new code included. With web control on, expect the server
+task's 10 KB stack and a few KB more in internal RAM, and up to about 90 KB of PSRAM for four connections; that is from reading the code. Measure it
+with `info` on the console (`heap_internal`, `largest_dma`, `heap_psram`), off and on, with a session open and the app at its busiest.
+
+## What to test
+
+- `tools/remote_client.py`: `check` (what must be refused without sign-in is), `tour` (there and back with one sign-in), `alerts`, `location`.
+- Web control off: port 443 refuses the connection, and an alert in the app does no harm.
+- With a session open: the Tab5 Keyboard still works in the app and its dialogs, a video window goes on, the sign shows, and End sessions in the settings signs everyone out.
+- Return and start from the phone while the app is busy, 5 times each; no crash record.
+
+## Apps with a web server of their own
+
+Files, PC Telemetry and KVM (HTTPS) and AI Meter (plain HTTP, port 80). Screen Streamer has none: it takes the steps above. Two servers cost two tasks and two sets of TLS buffers, and the user has two passwords. In
+these apps the pages move under `/app/` with `sapp_remote_set_handler()`: signed in, on `sapp_remote`'s server, with
+`sapp_remote_headers()` on every answer. Then the app's own server runs only while web control is off, or not at all.
+Handlers run on the server's one task, so long transfers (Files) and live pictures (KVM) block status and Return: they need
+their own server, or asynchronous handlers, before they can move. Their machine-to-machine calls (PC Telemetry's agent) stay where they are.

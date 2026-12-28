@@ -160,6 +160,11 @@ void gfx_video_close(void);
 esp_err_t gfx_video_show(const gfx_video_pic_t *pic);
 /* The window is open and its last picture is on screen (it has not stepped aside since). */
 bool gfx_video_showing(void);
+/* For a small indicator on lv_layer_sys(), over which the window's pictures would go: the window leaves the
+ * screen's top `rows` to LVGL, as it does for a full-screen header (0: none). True while the window shows pictures
+ * and has given up rows for this (no header covers them): what LVGL has there is then an old picture, so draw a
+ * background. With gfx_lock held or on the LVGL task. */
+bool gfx_video_top_rows(int32_t rows);
 
 /* Register shot, tap, drag, touch2, hold, holddrag, touch, rot, settle, bl and video on the console. */
 void gfx_register_cmds(void);

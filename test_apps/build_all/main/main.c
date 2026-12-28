@@ -7,6 +7,7 @@
 #include "sapp.h"
 #include "sapp_blehid.h"
 #include "sapp_mirror.h"
+#include "sapp_remote.h"
 #include "sapp_tls.h"
 #include "sapp_net.h"
 #include "sapp_netui.h"
@@ -45,6 +46,8 @@ static const void *const used[] = {
     (const void *)usbhid_init,      /* sapp_usbhid */
     (const void *)blehid_init,      /* sapp_blehid */
     (const void *)mirror_init,      /* sapp_mirror */
+    (const void *)sapp_remote_start, /* sapp_remote */
+    (const void *)sapp_remote_notify,
     (const void *)tls_cert_get,     /* sapp_tls */
     (const void *)gfx_kbd_remote_key, /* sapp_gfx: keys from elsewhere */
     (const void *)gfx_return_button, /* sapp_gfx: Return to Sentinel (return_btn.c) */

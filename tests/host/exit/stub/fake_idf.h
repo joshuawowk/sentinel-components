@@ -95,3 +95,5 @@ struct fake_lp_aon *fake_lp_aon(void);      /* called before every access: the t
 #define LP_AON_CLKRST (*fake_lp_aon())
 extern struct fake_lp_sys { struct { int sw_hw_usb_phy_sel, sw_usb_phy_sel; } usb_ctrl; } LP_SYS;
 extern struct fake_usj { struct { int usb_pad_enable; } conf0; } USB_SERIAL_JTAG;
+typedef void *TaskHandle_t;
+TaskHandle_t xTaskGetCurrentTaskHandle(void);

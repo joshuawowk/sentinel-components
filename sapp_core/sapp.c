@@ -11,6 +11,7 @@
 #include "esp_cpu.h"
 #include "esp_rom_sys.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "nvs_flash.h"
 #include "riscv/rv_utils.h"
 #include "soc/hp_sys_clkrst_struct.h"
@@ -213,8 +214,40 @@ void IRAM_ATTR __wrap_esp_restart_noos(void)
     }
 }
 
+/*
+ * Return to Sentinel on the screen and from the phone (sapp_remote) can come at the same moment, on two tasks. The
+ * first one runs the exit functions and restarts; the second waits here until the restart ends it. Not for ever: it may
+ * hold what an exit function waits for (the UI task holds gfx_lock), and then it leaves by itself, without them. So an
+ * app's exit functions together must take less than this (Audio Toolkit's, which finish a recording on the card, take
+ * up to 15 s). A task that the task watchdog watches (Audio Toolkit's UI task) would set it off here, at the same 20 s in
+ * most apps: it is taken off first.
+ */
+#define LEAVE_WAIT_MS 20000
+static TaskHandle_t s_leaver;
+
+static bool first_to_leave(void)
+{
+    TaskHandle_t me = xTaskGetCurrentTaskHandle(), who = NULL;
+    if (__atomic_compare_exchange_n(&s_leaver, &who, me, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        return true;
+    }
+    if (who == me) {
+        return false;                       /* an exit function that leaves by itself */
+    }
+    if (esp_task_wdt_status(NULL) == ESP_OK) {
+        esp_task_wdt_delete(NULL);
+    }
+    for (int ms = 0; ms < LEAVE_WAIT_MS; ms += 100) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return false;
+}
+
 static void run_exit_fns(void)
 {
+    if (!first_to_leave()) {
+        return;
+    }
     sapp_exit_begin();
     for (int i = s_nexit - 1; i >= 0; i--) {
         s_exit_fns[i]();
