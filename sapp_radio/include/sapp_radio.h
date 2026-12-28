@@ -31,7 +31,25 @@
  *                    115200 on both if the check fails. sapp_usbserial
  *                    opens one port per app, so an app on this link cannot also use another USB
  *                    serial adapter.
- * The link is chosen once, at radio_init(); apps that offer both keep the choice in their settings.
+ * With radio_init() the link is chosen once; with radio_init_route() sapp_radio finds the C5.
+ *
+ * The route (radio_init_route()). One setting for every app, RADIO_SET_ROUTE (sapp_radio_route.h):
+ * Auto (the default), USB-A, M-Bus or Grove; an app offers it in its Settings and saves it with
+ * radio_route_set(). A route the app saved under its own earlier setting is carried over once
+ * (radio_route_cfg_t.old_route). sapp_radio holds the pins of the two wired routes.
+ * Auto looks on the link task for a C5 that answers the hello: first on USB-A if the launcher found
+ * it there (shared RADIO_SET_FLASHED), else where it last answered (RADIO_SET_LAST); then every
+ * adapter on USB-A that may hold a C5, then M-Bus, then Grove. Grove is part of it only for an app
+ * that says so (radio_route_cfg_t.grove), as trying it drives G53. The pins of a place that did not
+ * answer are released. While no C5 answers it looks again 2 s after the last look ended, and a C5
+ * that stops answering is looked for the same way. Until one answers, calls return SRP_E_BUSY and
+ * radio_absent_text() names the places tried.
+ * A look with nothing connected takes about 4.5 s the first time (up to 3 s for a USB-A adapter to
+ * show up) and about 1.5 s after that; each silent adapter adds about 1 s. None of it is on the
+ * caller: radio_init_route() only starts the USB host (for Auto and USB-A) and the link task.
+ * USB-A is powered under Auto even when the C5 turns out to be on the wiring.
+ * sapp_usbserial opens one port per app: the search leaves a port the app has open alone, but an app
+ * that opens one while the search is trying USB-A takes it over, so such an app cannot use Auto yet.
  *
  * Calls are serialised; any task may make them. Events (radio_on_event) are delivered on the link
  * task, or inside a call that was reading when they arrived, with the link held: keep the callback
@@ -64,6 +82,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "sdkconfig.h"
+#include "sapp_radio_route.h"
 #include "srp.h"
 #include "srp_msg.h"
 
@@ -106,6 +125,37 @@ typedef struct {
     .usb_vid = CONFIG_SAPP_RADIO_USB_VID,           \
     .usb_pid = CONFIG_SAPP_RADIO_USB_PID,           \
 }
+
+typedef struct {
+    bool grove;             /* Auto may try Grove: the app has no other use for the port */
+    int old_route;          /* the app's own earlier setting as a radio_route_t, if it saved one, else
+                             * RADIO_ROUTE_NONE. Carried over once. */
+    uint32_t baud;          /* link rate after the hello */
+    uint16_t usb_vid, usb_pid;  /* USB-A: which adapters may hold the C5 (RADIO_USB_ANY or 0, 0: any) */
+} radio_route_cfg_t;
+
+#define RADIO_ROUTE_CFG_DEFAULT() {                 \
+    .grove = false,                                 \
+    .old_route = RADIO_ROUTE_NONE,                  \
+    .baud = CONFIG_SAPP_RADIO_BAUD,                 \
+    .usb_vid = RADIO_USB_ANY,                       \
+    .usb_pid = RADIO_USB_ANY,                       \
+}
+
+/* radio_init() by the route setting (above); cfg NULL: the defaults. Call after sapp_init().
+ * ESP_ERR_INVALID_STATE when the app has the link open already; ESP_ERR_INVALID_ARG when the route
+ * has nowhere to look (M-Bus chosen and its pins not set); ESP_FAIL when USB-A is chosen and the USB
+ * host does not start. */
+esp_err_t radio_init_route(const radio_route_cfg_t *cfg);
+/* The route in settings now (a change applies when the app starts again). */
+radio_route_t radio_route_setting(void);
+esp_err_t radio_route_set(radio_route_t r);
+/* Where the C5 answers, after radio_init_route(); RADIO_ROUTE_AUTO while none does. */
+radio_route_t radio_route_found(void);
+/* What to show while no C5 answers: "No C5 on the M-Bus pins", "No C5 on USB-A or the M-Bus pins",
+ * ..., or "Looking for the C5" before the first look has ended. "" while one answers. After
+ * radio_init() too. Never waits. */
+void radio_absent_text(char *out, size_t n);
 
 /* Open the link, register the `radio` console command and start connecting. cfg NULL: Kconfig.
  * UART: ESP_ERR_INVALID_ARG when the TX or RX pin is not set. USB: starts sapp_usbserial (USB-A

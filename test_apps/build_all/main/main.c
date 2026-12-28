@@ -58,6 +58,9 @@ static const void *const used[] = {
     (const void *)imu_init,         /* tab5_imu */
     (const void *)fl_init,          /* sapp_espflash */
     (const void *)radio_init,       /* sapp_radio */
+    (const void *)radio_init_route,
+    (const void *)radio_route_set,
+    (const void *)radio_absent_text,
     (const void *)c5_wifi_extra,    /* sapp_radio + sapp_net: two Wi-Fi radios */
     (const void *)rfdec_decode,     /* sapp_rfdec */
     (const void *)bitdec_pocsag,    /* sapp_bitdec */

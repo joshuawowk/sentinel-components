@@ -98,6 +98,12 @@ add_test(NAME test_net_leave COMMAND test_net_leave)
 add_executable(test_radio_share test_radio_share.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)
 target_include_directories(test_radio_share PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
 add_test(NAME test_radio_share COMMAND test_radio_share)
+
+# Which route to the C5 sapp_radio takes, where it looks and what it says when none answers.
+set(RADIO ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
+add_executable(test_radio_route test_radio_route.c ${RADIO}/radio_route.c ${RADIO}/radio_share.c)
+target_include_directories(test_radio_route PRIVATE ${RADIO} ${RADIO}/include)
+add_test(NAME test_radio_route COMMAND test_radio_route)
 set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
 add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/authlock.c)
 target_include_directories(test_mirror_core PRIVATE ${MIRROR} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include)

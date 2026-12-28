@@ -1,6 +1,7 @@
 /* sapp_radio: the link to the C5 radio service, over a UART or USB (sapp_radio.h). */
 #include <stdlib.h>
 #include <string.h>
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -13,6 +14,7 @@
 #include "gfx_theme.h"
 #include "lvgl.h"
 #include "radio_priv.h"
+#include "radio_route.h"
 #include "radio_share.h"
 #include "radio_wifi_priv.h"
 #include "radio_txlog.h"
@@ -30,6 +32,10 @@ static const char *TAG = "radio";
 #define FAILS_TO_DROP    2
 #define USB_RETRY_MS     500u   /* how often a closed USB link looks for the C5 */
 #define USB_RX_BUF       8192u
+#define ROUTE_TASK_STACK 6144u  /* the searching link task also opens ports and saves a setting */
+#define GROVE_UART       1      /* the Grove port: UART1, TX G53, RX G54 */
+#define GROVE_TX_GPIO    53
+#define GROVE_RX_GPIO    54
 
 static srp_client_t *s_cl;
 static SemaphoreHandle_t s_lock;
@@ -58,6 +64,16 @@ static rshare_t s_share;
 static SemaphoreHandle_t s_share_lock;
 static void (*s_claim_cb)(void *ctx);
 static void *s_claim_ctx;
+/* The route (radio_init_route()). s_search: the link task looks for the C5 (radio_route.h) and
+ * opens and closes the links itself, under s_lock. */
+static volatile bool s_search;
+static rroute_in_t s_in;
+static uint32_t s_want_baud;
+static int64_t s_search_start_ms;
+static volatile uint8_t s_tried;        /* RROUTE_BIT()s of the last finished look that found no C5 */
+static volatile uint8_t s_found;        /* radio_route_t while the C5 answers under s_search */
+static bool s_uart_open;
+static uint8_t s_usb_addr;              /* 0: any adapter with s_cfg's VID:PID */
 
 static bool take_lock(TickType_t wait)
 {
@@ -134,6 +150,7 @@ static bool usb_ready(void)
     if (s_usb_open && s_usb_lost) {
         usbser_close();
         s_usb_open = false;
+        s_usb_addr = 0;         /* plugged back in, it has another address */
         s_up = false;
         ESP_LOGW(TAG, "C5 USB port gone");
     }
@@ -148,7 +165,8 @@ static bool usb_ready(void)
     usbser_port_t ports[USBSER_MAX_PORTS];
     int n = usbser_list(ports, USBSER_MAX_PORTS);
     for (int i = 0; i < n; i++) {
-        if (!rshare_usb_match(s_cfg.usb_vid, s_cfg.usb_pid, ports[i].vid, ports[i].pid)) {
+        if (!rshare_usb_match(s_cfg.usb_vid, s_cfg.usb_pid, ports[i].vid, ports[i].pid) ||
+            (s_usb_addr && ports[i].addr != s_usb_addr)) {
             continue;
         }
         const usbser_cfg_t uc = {.rx = usb_rx, .lost = usb_lost, .dtr = false, .rts = false};
@@ -169,7 +187,8 @@ static bool usb_ready(void)
             s_cl->baud = SRP_BOOT_BAUD;
             s_cl->rtscts = false;
         }
-        ESP_LOGI(TAG, "C5 USB port open: %s (%s)", ports[i].id, ports[i].name);
+        ESP_LOG_LEVEL_LOCAL(s_search && !s_up ? ESP_LOG_DEBUG : ESP_LOG_INFO, TAG, "C5 USB port open: %s (%s)",
+                            ports[i].id, ports[i].name);
         return true;
     }
     return false;
@@ -207,6 +226,9 @@ static int io_write(void *ctx, const uint8_t *data, size_t len)
     if (on_usb()) {
         return usb_write(data, len);
     }
+    if (!s_uart_open) {
+        return -1;
+    }
     return uart_write_bytes(s_cfg.uart_port, data, len) == (int)len ? (int)len : -1;
 }
 
@@ -215,6 +237,9 @@ static int io_read(void *ctx, uint8_t *buf, size_t cap, uint32_t timeout_ms)
     (void)ctx;
     if (on_usb()) {
         return usb_read(buf, cap, timeout_ms);
+    }
+    if (!s_uart_open) {
+        return -1;
     }
     uart_port_t port = s_cfg.uart_port;
     size_t avail = 0;
@@ -247,6 +272,9 @@ static int io_set_baud(void *ctx, uint32_t baud, bool rtscts)
         }
         xStreamBufferReset(s_usb_rx);
         return 0;
+    }
+    if (!s_uart_open) {
+        return -1;
     }
     uart_port_t port = s_cfg.uart_port;
     uart_wait_tx_done(port, pdMS_TO_TICKS(200));
@@ -423,6 +451,159 @@ static int connect(void)
     return SRP_OK;
 }
 
+/* --- the route: looking for the C5 (radio_route.h). On the link task, without the link held, except
+ * where a step takes it. --- */
+static esp_err_t uart_open(void);
+
+/* Ends a UART link and stops driving its pins. Called with the lock held. */
+static void uart_close(void)
+{
+    if (!s_uart_open) {
+        return;
+    }
+    s_uart_open = false;
+    uart_wait_tx_done(s_cfg.uart_port, pdMS_TO_TICKS(50));
+    uart_driver_delete(s_cfg.uart_port);
+    const int pins[] = {s_cfg.tx_gpio, s_cfg.rx_gpio, s_cfg.rts_gpio, s_cfg.cts_gpio};
+    for (size_t i = 0; i < 4; i++) {
+        if (pins[i] >= 0) {
+            gpio_set_direction(pins[i], GPIO_MODE_DISABLE);
+        }
+    }
+}
+
+/* Closes whichever link is open. Called with the lock held. */
+static void link_close(void)
+{
+    uart_close();
+    if (s_usb_open) {
+        usbser_close();
+        s_usb_open = false;
+    }
+    s_usb_addr = 0;
+}
+
+/* One hello exchange on the link s_cfg names, just opened. Called with the lock held. */
+static bool answers(void)
+{
+    s_cl->baud = SRP_BOOT_BAUD;
+    s_cl->rtscts = false;
+    s_cl->parser.n = 0;
+    return connect() == SRP_OK;
+}
+
+static bool try_uart(radio_route_t place)
+{
+    take_lock(portMAX_DELAY);
+    link_close();
+    s_cfg.link = RADIO_LINK_UART;
+    s_cfg.baud = s_want_baud;
+    if (place == RADIO_ROUTE_GROVE) {
+        s_cfg.uart_port = GROVE_UART;
+        s_cfg.tx_gpio = GROVE_TX_GPIO;
+        s_cfg.rx_gpio = GROVE_RX_GPIO;
+        s_cfg.rts_gpio = s_cfg.cts_gpio = -1;
+    } else {
+        s_cfg.uart_port = CONFIG_SAPP_RADIO_UART_PORT;
+        s_cfg.tx_gpio = CONFIG_SAPP_RADIO_TX_GPIO;
+        s_cfg.rx_gpio = CONFIG_SAPP_RADIO_RX_GPIO;
+        s_cfg.rts_gpio = CONFIG_SAPP_RADIO_RTS_GPIO;
+        s_cfg.cts_gpio = CONFIG_SAPP_RADIO_CTS_GPIO;
+    }
+    bool ok = false;
+    /* A UART something else in the app drives is left alone. */
+    if (!uart_is_driver_installed(s_cfg.uart_port) && uart_open() == ESP_OK) {
+        ok = answers();
+        if (!ok) {
+            uart_close();
+        }
+    }
+    give_lock();
+    return ok;
+}
+
+static int usb_adapters(rroute_adapter_t out[USBSER_MAX_PORTS])
+{
+    usbser_port_t ports[USBSER_MAX_PORTS];
+    rroute_adapter_t all[USBSER_MAX_PORTS];
+    int n = usbser_list(ports, USBSER_MAX_PORTS);
+    for (int i = 0; i < n; i++) {
+        all[i] = (rroute_adapter_t){.addr = ports[i].addr, .vid = ports[i].vid, .pid = ports[i].pid};
+    }
+    return rroute_adapters(&s_in, all, n, out);
+}
+
+static bool try_usb(void)
+{
+    /* The app has the one USB serial port open for something else: not ours to close. */
+    if (!s_usb_open && usbser_state() != USBSER_CLOSED) {
+        return false;
+    }
+    rroute_adapter_t a[USBSER_MAX_PORTS];
+    int64_t until = s_search_start_ms + rroute_usb_wait_ms(&s_in);
+    int n = usb_adapters(a);
+    if (n == 0 && esp_timer_get_time() / 1000 < until) {
+        while (n == 0 && esp_timer_get_time() / 1000 < until) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            n = usb_adapters(a);
+        }
+        if (n > 0) {
+            vTaskDelay(pdMS_TO_TICKS(RROUTE_SETTLE_MS));
+            n = usb_adapters(a);
+        }
+    }
+    bool ok = false;
+    for (int i = 0; i < n && !ok; i++) {
+        take_lock(portMAX_DELAY);
+        link_close();
+        s_cfg.link = RADIO_LINK_USB;
+        s_cfg.baud = s_want_baud;
+        s_cfg.rts_gpio = s_cfg.cts_gpio = -1;
+        s_cfg.usb_vid = a[i].vid;
+        s_cfg.usb_pid = a[i].pid;
+        s_usb_addr = a[i].addr;
+        s_usb_next_try = io_now(NULL);
+        if (usb_ready()) {
+            ok = answers();
+            if (!ok) {
+                link_close();
+            }
+        }
+        give_lock();
+    }
+    return ok;
+}
+
+static bool try_place(void *ctx, radio_route_t place)
+{
+    (void)ctx;
+    s_found = (uint8_t)place;       /* read only once s_up says that it answered */
+    return place == RADIO_ROUTE_USB ? try_usb() : try_uart(place);
+}
+
+static void search(void)
+{
+    unsigned tried = 0;
+    radio_route_t r = rroute_search(&s_in, try_place, NULL, &tried);
+    if (r == RADIO_ROUTE_AUTO) {
+        if (tried != s_tried) {
+            char text[RADIO_ABSENT_TEXT];
+            rroute_absent_text(tried, text, sizeof(text));
+            ESP_LOGW(TAG, "%s", text);
+        }
+        s_tried = (uint8_t)tried;
+        return;
+    }
+    s_tried = 0;
+    if (s_in.setting == RADIO_ROUTE_AUTO && r != s_in.last) {
+        s_in.last = r;
+        esp_err_t e = cfg_set_str(RADIO_SET_LAST, radio_route_key(r));
+        if (e != ESP_OK) {
+            ESP_LOGW(TAG, "%s not saved: %s", RADIO_SET_LAST, esp_err_to_name(e));
+        }
+    }
+}
+
 static void link_task(void *arg)
 {
     (void)arg;
@@ -431,6 +612,7 @@ static void link_task(void *arg)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_holder = xTaskGetCurrentTaskHandle();
         uint32_t now = io_now(NULL);
+        bool look = false;
         if (s_restarted && s_up) {
             ESP_LOGW(TAG, "C5 restarted");
             s_up = false;
@@ -438,10 +620,14 @@ static void link_task(void *arg)
         }
         if (!s_up) {
             if ((int32_t)(now - next_try) >= 0) {
-                if (connect() != SRP_OK) {
+                if (s_search) {
+                    look = true;        /* below, without the link held */
+                } else if (connect() != SRP_OK) {
                     next_try = io_now(NULL) + CONNECT_RETRY_MS;
+                    s_tried = (uint8_t)RROUTE_BIT(on_usb() ? RADIO_ROUTE_USB :
+                                                  s_cfg.tx_gpio == GROVE_TX_GPIO ? RADIO_ROUTE_GROVE : RADIO_ROUTE_MBUS);
                 }
-            } else {
+            } else if (!s_search) {
                 srp_pump(s_cl, 20);
             }
         } else if (has_rate() && s_cl->baud != SRP_BOOT_BAUD && now - s_last_tx >= SRP_KEEPALIVE_MS) {
@@ -455,6 +641,12 @@ static void link_task(void *arg)
             srp_pump(s_cl, 20);
         }
         give_lock();
+        if (look) {
+            search();
+            next_try = io_now(NULL) + CONNECT_RETRY_MS;
+        } else if (s_search && !s_up) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
         txlog_tick();
         banner_start();
         if (s_want) {
@@ -483,7 +675,40 @@ bool radio_info(srp_hello_t *out)
 
 uint32_t radio_baud(void)
 {
-    return s_cl && has_rate() ? s_cl->baud : 0;
+    return s_cl && has_rate() && (!s_search || s_up) ? s_cl->baud : 0;
+}
+
+radio_route_t radio_route_found(void)
+{
+    return s_up ? (radio_route_t)s_found : RADIO_ROUTE_AUTO;
+}
+
+void radio_absent_text(char *out, size_t n)
+{
+    if (s_up) {
+        if (n) {
+            out[0] = 0;
+        }
+        return;
+    }
+    rroute_absent_text(s_tried, out, n);
+}
+
+radio_route_t radio_route_setting(void)
+{
+    char own[8], shared[8];
+    bool have = cfg_get_str(RADIO_SET_ROUTE, own, sizeof(own)) && !cfg_is_shared(RADIO_SET_ROUTE);
+    bool have_shared = cfg_get_shared(RADIO_SET_ROUTE, shared, sizeof(shared));
+    bool store;
+    return rroute_setting(have ? own : NULL, have_shared ? shared : NULL, RADIO_ROUTE_NONE, &store);
+}
+
+esp_err_t radio_route_set(radio_route_t r)
+{
+    if ((unsigned)r > RADIO_ROUTE_GROVE) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return cfg_set_str(RADIO_SET_ROUTE, radio_route_key(r));   /* "auto" too: the earlier setting stays behind */
 }
 
 /* ------------------------------------------------------------ sharing the C5 with sapp_net */
@@ -565,6 +790,9 @@ bool radio_wifi_usable(void)
 
 bool radio_link_open(void)
 {
+    if (s_search) {
+        return s_up;            /* links that are only being tried don't count */
+    }
     return s_cl && (!on_usb() || s_usb_open);
 }
 
@@ -608,6 +836,10 @@ int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t 
         return SRP_E_BUSY;
     }
     if (!take_lock(pdMS_TO_TICKS(timeout_ms + LOCK_SLACK_MS))) {
+        return SRP_E_BUSY;
+    }
+    if (s_search && !s_up) {
+        give_lock();            /* lost while waiting: the link may be closed or being looked for */
         return SRP_E_BUSY;
     }
     int rc = srp_call(s_cl, type, req, req_len, rsp, rsp_cap, rsp_len, timeout_ms);
@@ -663,7 +895,15 @@ int radio_set_mode_raw(uint8_t mode)
 /* --- console --- */
 static void show_link(void)
 {
-    if (on_usb()) {
+    if (s_search) {
+        console_line("route: %s%s%s", radio_route_key(s_in.setting), s_up ? ", C5 found: " : "",
+                     s_up ? radio_route_key((radio_route_t)s_found) : "");
+    }
+    if (s_search && !s_up) {
+        char text[RADIO_ABSENT_TEXT];
+        radio_absent_text(text, sizeof(text));
+        console_line("link: down. %s", text);
+    } else if (on_usb()) {
         char usb[RSHARE_USB_TEXT];
         bool open = s_usb_open;
         rshare_usb_text(s_cfg.usb_vid, s_cfg.usb_pid, open, s_usb_port.vid, s_usb_port.pid, usb);
@@ -796,6 +1036,7 @@ static void cmd_radio(int argc, char **argv)
             return;
         }
         s_cfg.baud = baud;      /* reconnects come back to it */
+        s_want_baud = baud;
         console_ok("radio rate: %u bit/s%s", (unsigned)baud, rtscts ? ", RTS/CTS" : "");
     } else if (strcmp(sub, "mode") == 0 && argc > 2) {
         int mode = parse_mode(argv[2]);
@@ -861,7 +1102,7 @@ static esp_err_t start_client(void)
     srp_client_on_event(cl, on_event, NULL);
     s_lock = lock;
     s_cl = cl;
-    if (xTaskCreate(link_task, "radio", 4096, NULL, 5, NULL) != pdPASS) {
+    if (xTaskCreate(link_task, "radio", s_search ? ROUTE_TASK_STACK : 4096, NULL, 5, NULL) != pdPASS) {
         s_cl = NULL;
         s_lock = NULL;
         goto no_mem;
@@ -979,6 +1220,21 @@ static esp_err_t open_link(const radio_cfg_t *cfg)
     if (s_cfg.baud < SRP_BOOT_BAUD) {
         s_cfg.baud = SRP_BOOT_BAUD;
     }
+    esp_err_t err = uart_open();
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = start_client();
+    if (err != ESP_OK) {
+        s_uart_open = false;
+        uart_driver_delete(s_cfg.uart_port);
+    }
+    return err;
+}
+
+/* Installs the UART driver on s_cfg's port and pins, at the boot rate. */
+static esp_err_t uart_open(void)
+{
     const uart_config_t uc = {
         .baud_rate = SRP_BOOT_BAUD,
         .data_bits = UART_DATA_8_BITS,
@@ -1001,9 +1257,93 @@ static esp_err_t open_link(const radio_cfg_t *cfg)
         uart_driver_delete(s_cfg.uart_port);
         return err;
     }
-    err = start_client();
+    s_uart_open = true;
+    return ESP_OK;
+}
+
+/* --- the route --- */
+static bool usb_start_for_route(void)
+{
+    esp_err_t err = usbser_start();
     if (err != ESP_OK) {
-        uart_driver_delete(s_cfg.uart_port);
+        ESP_LOGE(TAG, "USB serial: %s", esp_err_to_name(err));
+        return false;
+    }
+    if (!s_usb_rx) {
+        s_usb_rx = xStreamBufferCreate(USB_RX_BUF, 1);
+    }
+    return s_usb_rx != NULL;
+}
+
+/* The earlier choice is carried over, then the settings the search needs are read. */
+static void route_read(const radio_route_cfg_t *cfg, rroute_in_t *in)
+{
+    char own[8], shared[8], v[16];
+    bool have = cfg_get_str(RADIO_SET_ROUTE, own, sizeof(own)) && !cfg_is_shared(RADIO_SET_ROUTE);
+    bool have_shared = cfg_get_shared(RADIO_SET_ROUTE, shared, sizeof(shared));
+    bool store;
+    *in = (rroute_in_t){
+        .setting = rroute_setting(have ? own : NULL, have_shared ? shared : NULL, cfg->old_route, &store),
+        .last = RADIO_ROUTE_AUTO,
+        .mbus = CONFIG_SAPP_RADIO_TX_GPIO >= 0 && CONFIG_SAPP_RADIO_RX_GPIO >= 0,
+        .grove_in_auto = cfg->grove,
+        .want_vid = cfg->usb_vid || cfg->usb_pid ? cfg->usb_vid : RADIO_USB_ANY,
+        .want_pid = cfg->usb_vid || cfg->usb_pid ? cfg->usb_pid : RADIO_USB_ANY,
+    };
+    if (store && cfg_set_str(RADIO_SET_ROUTE, radio_route_key(in->setting)) != ESP_OK) {
+        ESP_LOGW(TAG, "%s not saved", RADIO_SET_ROUTE);    /* carried over again next time */
+    }
+    if (cfg_get_str(RADIO_SET_LAST, v, sizeof(v))) {
+        radio_route_parse(v, &in->last);
+    }
+    if (cfg_get_shared(RADIO_SET_FLASHED, v, sizeof(v))) {
+        rroute_usb_id(v, &in->flashed_vid, &in->flashed_pid);
+    }
+}
+
+esp_err_t radio_init_route(const radio_route_cfg_t *cfg)
+{
+    const radio_route_cfg_t def = RADIO_ROUTE_CFG_DEFAULT();
+    if (!cfg) {
+        cfg = &def;
+    }
+    bool shared = s_share.shared && !s_share.claimed;
+    claim("radio_init_route");
+    if (s_cl && !shared) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    rroute_in_t in;
+    route_read(cfg, &in);
+    if (in.setting == RADIO_ROUTE_AUTO || in.setting == RADIO_ROUTE_USB) {
+        in.usb = usb_start_for_route();
+        if (!in.usb && in.setting == RADIO_ROUTE_USB) {
+            return ESP_FAIL;
+        }
+    }
+    radio_route_t places[RROUTE_PLACES];
+    if (rroute_places(&in, places) == 0) {
+        ESP_LOGW(TAG, "C5 link pins are not set (menu \"Sentinel radio\")");
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_cl) {
+        take_lock(portMAX_DELAY);       /* sapp_net opened the link: it is looked for again */
+    } else {
+        region_from_settings();
+    }
+    s_in = in;
+    s_want_baud = cfg->baud < SRP_BOOT_BAUD ? SRP_BOOT_BAUD : cfg->baud;
+    s_search_start_ms = esp_timer_get_time() / 1000;
+    s_tried = 0;
+    s_search = true;
+    if (s_cl) {
+        link_close();
+        s_up = false;
+        give_lock();
+        return ESP_OK;
+    }
+    esp_err_t err = start_client();
+    if (err != ESP_OK) {
+        s_search = false;
     }
     return err;
 }
