@@ -358,7 +358,7 @@ stl_rcp_verdict_t stl_rcp_check(const stl_rcp_info_t *info, const char *host_ver
     bool rp = info->have_ncp && stl_version_commits(info->ncp, ri, sizeof(ri), ro, sizeof(ro));
     bool hp = stl_version_commits(host_version, hi, sizeof(hi), ho, sizeof(ho));
     if (!rp || !hp || !stl_same_commit(ro, ho)) {
-        snprintf(msg, cap, "OpenThread on the C5 (%s) is not the build of this app's (%s)", rp ? ro : "unknown",
+        snprintf(msg, cap, "OpenThread on the C5 (%s) is not the build of this app's (%s): update the app and the C5 image", rp ? ro : "unknown",
                  hp ? ho : "unknown");
         return strict ? STL_RCP_BUILD : STL_RCP_OK;
     }

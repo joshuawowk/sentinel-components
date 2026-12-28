@@ -63,7 +63,9 @@ methods and `Enable` signature changed. `usb_spinel.cpp` builds against both, an
 builds both.
 
 6.1.1 also moved the OpenThread submodule (`b678a4f` to `43cc05a`), so an app built with 6.1.1 does not
-match an RCP image built with 6.1 (see "The start check": refused with `CONFIG_SAPP_THREAD_STRICT_BUILD`). On ESP-IDF below 6 or without OpenThread, only the
+match an RCP image built with 6.1 (see "The start check": refused with `CONFIG_SAPP_THREAD_STRICT_BUILD`).
+From v0.36.0 the RCP images are built with 6.1.1: build the app with 6.1.1 and set
+`CONFIG_SAPP_RADIO_IMAGE_MIN="v0.36.0"`. On ESP-IDF below 6 or without OpenThread, only the
 plain-C codecs build (so `test_apps/build_all` keeps building it on 5.4.1).
 
 ### The start check
