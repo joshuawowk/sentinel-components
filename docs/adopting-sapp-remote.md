@@ -34,9 +34,9 @@ Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "
 
 | | TAK | CCTV Monitor |
 |---|---|---|
-| App image | +74,864 bytes | +54,464 bytes |
-| Internal RAM, web control off (static) | +678 bytes | +670 bytes |
-| PSRAM, web control off | 0 | +54,388 bytes (its code runs from PSRAM) |
+| App image | +76,048 bytes | +55,648 bytes |
+| Internal RAM, web control off (static) | +686 bytes | +670 bytes |
+| PSRAM, web control off | 0 | +55,564 bytes (its code runs from PSRAM) |
 | Web control on | to be measured on a Tab5 | to be measured on a Tab5 |
 
 From two builds each with ESP-IDF 6.1.1 (`idf.py size`), the app's own new code included. With web control on, expect the server
