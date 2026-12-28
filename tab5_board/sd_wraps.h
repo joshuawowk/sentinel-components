@@ -17,9 +17,14 @@ extern esp_err_t (*sd_spi_transmit)(sd_spi_fn_t fn, spi_device_handle_t dev, spi
 bool sd_fault_spi(esp_err_t *err);                                  /* one transfer of a write: true: not sent, *err instead */
 /* After a command in SD mode: may set cmd->error. After the status of a write in SPI mode: may change cmd->response. */
 bool sd_fault_sd(sdmmc_command_t *cmd);
+/* Optional. Before each try of a command in SPI mode: true: not sent, *err instead (ESP_ERR_NO_MEM: a shortage of memory).
+ * The transfers of a write come after it. */
+bool sd_fault_cmd(const sdmmc_command_t *cmd, esp_err_t *err) __attribute__((weak));
+#define SD_FAULT_CMD(cmd, call) ({ esp_err_t f_; sd_fault_cmd && sd_fault_cmd(cmd, &f_) ? f_ : (call); })
 #define SD_FAULT_SPI(call) ({ esp_err_t e_; sd_fault_spi(&e_) ? e_ : (call); })
 #define SD_FAULT_SD(spi, cmd, call) ({ esp_err_t e_ = (call); if (!(spi) && e_ == ESP_OK) sd_fault_sd(cmd); e_; })
 #else
+#define SD_FAULT_CMD(cmd, call) (call)
 #define SD_FAULT_SPI(call) (call)
 #define SD_FAULT_SD(spi, cmd, call) (call)
 #endif
