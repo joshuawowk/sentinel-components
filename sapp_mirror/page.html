@@ -69,16 +69,18 @@ label{display:inline-flex;align-items:center;gap:8px;min-height:44px}
 #st.bad{color:var(--bad)}
 main{flex:1;min-height:0;position:relative;max-width:none;margin:0;padding:0}
 canvas{position:absolute;inset:0;margin:auto;max-width:calc(100% - 16px);max-height:calc(100% - 16px);touch-action:none;cursor:crosshair;background:var(--bg)}
+canvas:focus{outline:3px solid var(--text);outline-offset:2px}
 </style>
 </head>
 <body>
 <header>
   <h1 id="app">Sentinel screen</h1>
-  <label title="Keys typed here reach the Tab5 as if typed on its keyboard"><input type="checkbox" id="keys" checked> Keys go to the Tab5</label>
+  <label title="Keys typed on the picture reach the Tab5 as if typed on its keyboard"><input type="checkbox" id="keys" checked> Keys go to the Tab5</label>
+  <span class="muted">from the picture; Ctrl+Alt releases them</span>
   <button id="save" type="button">Save picture</button>
   <span id="st">connecting</span>
 </header>
-<main><canvas id="c" width="1280" height="720" tabindex="0" aria-label="The Tab5's screen"></canvas></main>
+<main><canvas id="c" width="1280" height="720" tabindex="0" aria-label="The Tab5's screen. Keys typed here go to the Tab5; Ctrl+Alt releases them."></canvas></main>
 <script>
 'use strict';
 const c = document.getElementById('c'), g = c.getContext('2d');
@@ -251,9 +253,23 @@ function usage(code) {
   if ((m = /^F([0-9]{1,2})$/.exec(code)) && +m[1] >= 1 && +m[1] <= 12) return 0x3A + (+m[1]) - 1;
   return NAMED[code] || 0;
 }
+/* Keys go to the Tab5 only while the picture has the focus. Ctrl+Alt pressed and released on their
+   own, or a click outside, hand the keyboard back to the page. With another key (also AltGr, which
+   some systems report as Ctrl+Alt) they are forwarded like any modifier. */
+let chord = false;
+document.addEventListener('keyup', e => {
+  if (chord && (e.key === 'Control' || e.key === 'Alt')) keys.focus();
+  chord = false;
+});
+window.addEventListener('blur', () => { chord = false; });
+document.addEventListener('mousedown', e => {
+  if (document.activeElement !== c || e.target === c || e.target.closest('label,input,button')) return;
+  e.preventDefault();
+  keys.focus();
+});
 document.addEventListener('keydown', e => {
-  const a = document.activeElement;
-  if (!keys.checked || rot < 0 || (a && a !== c && a !== document.body)) return;
+  chord = document.activeElement === c && (e.key === 'Control' || e.key === 'Alt') && e.ctrlKey && e.altKey;
+  if (!keys.checked || rot < 0 || document.activeElement !== c) return;
   const u = usage(e.code);
   if (!u) return;
   e.preventDefault();
@@ -272,6 +288,7 @@ document.getElementById('save').addEventListener('click', () => {
   }, 'image/png');
 });
 
+c.focus();
 loop();
 </script>
 </body>
