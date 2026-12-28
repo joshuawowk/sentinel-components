@@ -348,7 +348,9 @@ static bool is_keyboard(lv_obj_t *o)
  * Many apps hide it on their field's DEFOCUSED. LVGL sends that too while kbd.c fills the group again (between
  * regroup_begin() and regroup_end()), with the user still in the field: once as the group empties, and once more for
  * a field before the user's, which LVGL focuses as it is added. Such a hide counts only if the focus ends neither
- * where it was nor in the keyboard's own field (regroup_settle()), or if the app took the field off the keyboard before.
+ * where it was nor in the keyboard's own field (regroup_settle()), or if the app takes the field off the keyboard,
+ * before the hide or after it: such an app has put its page back to "no keyboard" (Sentinel SSH centres its card), and
+ * the keyboard shown again would type into nothing and cover the page's buttons.
  */
 extern void __real_lv_obj_add_flag(lv_obj_t *o, lv_obj_flag_t f) __attribute__((weak));
 extern void __real_lv_obj_set_flag(lv_obj_t *o, lv_obj_flag_t f, bool v) __attribute__((weak));
@@ -367,12 +369,15 @@ static void regroup_begin(void)
 
 static void regroup_end(void) { s_regroup = false; }
 
-/* The group is filled again, the focus was on `was_on` and is on `on`: does a noted hide count? */
+/* The group is filled again (or left empty), the focus was on `was_on` and is on `on`: does a noted hide count? */
 static void regroup_settle(lv_obj_t *was_on, lv_obj_t *on)
 {
 #if LV_USE_KEYBOARD
-    if (s_regroup_kb && on != was_on && on != lv_keyboard_get_textarea(s_regroup_kb)) {
-        lv_obj_remove_event_cb(s_regroup_kb, hidden_marker);
+    if (s_regroup_kb) {
+        lv_obj_t *field = lv_keyboard_get_textarea(s_regroup_kb);
+        if (!field || (on != was_on && on != field)) {
+            lv_obj_remove_event_cb(s_regroup_kb, hidden_marker);
+        }
     }
 #else
     (void)was_on;
@@ -1807,7 +1812,7 @@ static void tick(lv_timer_t *t)
             s_resuming = true;
             regroup_begin();            /* no focus outlines without a keyboard */
             regroup_end();
-            s_regroup_kb = NULL;        /* the user was in the field: shown again below */
+            regroup_settle(NULL, NULL); /* the user was in the field: shown again below, unless the app unbound it */
             s_ncands = 0;
             s_scope = NULL;
             s_rep.keycode = 0;

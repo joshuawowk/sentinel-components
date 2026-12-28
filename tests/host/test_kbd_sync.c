@@ -453,6 +453,36 @@ static void test_osk_app_hid_it(void)
     }
 }
 
+/* Sentinel SSH's form hides the keyboard and then takes the field off it, on the DEFOCUSED that kbd.c's refill sends:
+ * it stays away, in the first field and in the second, until a tap on a field. */
+static void osk_hide_unbind_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!lv_keyboard_get_textarea(s_osk)) {
+        return;                                 /* put away already: SSH does this once (its s_kb_up) */
+    }
+    lv_obj_add_flag(s_osk, LV_OBJ_FLAG_HIDDEN);
+    lv_keyboard_set_textarea(s_osk, NULL);
+}
+static void test_osk_app_unbinds_after(void)
+{
+    for (int second = 0; second < 2; second++) {
+        lv_obj_clean(lv_screen_active());
+        tick(NULL);
+        osk_page(osk_hide_unbind_cb);
+        lv_obj_t *in = second ? s_osk_b : s_osk_a;
+        if (second) {
+            tap(in);
+        }
+        attach();
+        CHECK(focused() == in);
+        detach();
+        CHECK(!osk_shows());
+        tap(second ? s_osk_a : s_osk_b);
+        CHECK(osk_shows());
+    }
+}
+
 /* The field's tab is switched away while the A164 is attached: the app only hears DEFOCUSED from kbd.c. */
 static void test_osk_page_switched(void)
 {
@@ -2872,7 +2902,7 @@ int main(void)
 
     void (*cases[])(void) = {test_close_returns_to_page_focus, test_close_to_opener, test_opener_before_delete,
                              test_stale_app_focus_does_not_win, test_tap_moves_focus, test_tap_leaves_osk,
-                             test_osk_comes_back, test_osk_comes_back_second_field, test_osk_always_there, test_osk_app_hid_it, test_osk_page_switched, test_osk_deleted,
+                             test_osk_comes_back, test_osk_comes_back_second_field, test_osk_always_there, test_osk_app_hid_it, test_osk_app_unbinds_after, test_osk_page_switched, test_osk_deleted,
                              test_tap_then_other_dialog, test_esc_contract, test_esc_page_field, test_dropdown, test_esc_timelapse_shape,
                              test_one_ring_after_esc, test_return_button, test_return_button_default, test_explicit_mark_beats_return,
 #ifndef KBD_TEST_OLD_THEME
