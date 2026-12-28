@@ -1,6 +1,7 @@
 /*
  * The ways out of an app (sapp_core/sapp.c, included, and handoff.c): the camera stops before the first flash
- * write, the UI is held after the last exit function, then comes the restart. Built twice: with fakes of
+ * write, the UI is held after the last exit function, then comes the restart, which under Sentinel ends in a core
+ * reset of the app's own with the launch marker cleared. Built twice: with fakes of
  * tab5_camera's and sapp_gfx's part (WITH_PARTS), and without them. What the fakes see is one string of steps.
  */
 #include <setjmp.h>
@@ -12,9 +13,9 @@ esp_err_t handoff_write(const char *app, const char *arg);
 esp_err_t handoff_write_leaving(const char *app, const char *arg);
 
 struct fake_hp_sys HP_SYS_CLKRST;
-struct fake_lp_aon LP_AON_CLKRST;
 struct fake_lp_sys LP_SYS;
 struct fake_usj USB_SERIAL_JTAG;
+uint32_t fake_lp_store[16];
 
 static char s_steps[400];
 static jmp_buf s_out;
@@ -25,6 +26,25 @@ static void step(const char *w)
 {
     strcat(s_steps, s_steps[0] ? " " : "");
     strcat(s_steps, w);
+}
+
+/* The resets in the low-power domain. A step when one is put on, "+" when it is let go again. */
+struct fake_lp_aon *fake_lp_aon(void)
+{
+    static struct fake_lp_aon regs, seen;
+    const struct { int *now, *was; const char *on, *off; } r[] = {
+        {&regs.hp_usb_clkrst_ctrl1.rst_en_usb_otg11, &seen.hp_usb_clkrst_ctrl1.rst_en_usb_otg11, "usb-fs", "+"},
+        {&regs.hp_usb_clkrst_ctrl1.rst_en_usb_otg20, &seen.hp_usb_clkrst_ctrl1.rst_en_usb_otg20, "usb-hs", "+"},
+        {&regs.hp_sdmmc_emac_rst_ctrl.rst_en_sdmmc, &seen.hp_sdmmc_emac_rst_ctrl.rst_en_sdmmc, "sd", "+"},
+    };
+    for (size_t i = 0; i < sizeof(r) / sizeof(r[0]); i++) {
+        if (*r[i].now != *r[i].was) {
+            step(*r[i].now ? r[i].on : r[i].off);
+            CHECK(fake_lp_store[15] == 0);  /* disarmed first: a hang here ends in the launcher */
+            *r[i].was = *r[i].now;
+        }
+    }
+    return &regs;
 }
 
 #ifdef WITH_PARTS
@@ -42,7 +62,9 @@ static const esp_partition_t MAILBOX = {ESP_PARTITION_TYPE_DATA, 0x40, sizeof(s_
 
 const esp_partition_t *esp_partition_find_first(int type, int subtype, const char *label)
 {
-    (void)type;
+    if (type == ESP_PARTITION_TYPE_APP) {
+        return NULL;                        /* no factory app: a Sentinel view */
+    }
     if (label) {
         return s_mailbox_there ? &MAILBOX : NULL;
     }
@@ -68,10 +90,40 @@ esp_err_t esp_partition_read(const esp_partition_t *p, size_t off, void *dst, si
     return ESP_OK;
 }
 void vTaskDelay(TickType_t t) { (void)t; step("delay"); }
-void esp_restart(void) { step("restart"); longjmp(s_out, 1); }
+
+#define MARKER 0x53454E54u
+#define HINT_PANIC 0x80040004u
+static bool s_sentinel, s_panic, s_usb_host;
+static const esp_partition_t VIEW = {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x100000, "app"};
+const esp_partition_t *esp_ota_get_running_partition(void) { return s_sentinel ? &VIEW : NULL; }
+
+/* esp_restart() ends in esp_restart_noos(), which the linker's --wrap sends to sapp.c. A panic goes there too. */
+void esp_restart(void)
+{
+    step("restart");
+    if (s_panic) {
+        fake_lp_store[6] = HINT_PANIC;
+    }
+    __wrap_esp_restart_noos();
+}
+void __real_esp_restart_noos(void) { step("cpu-reset"); longjmp(s_out, 1); }
+void rv_utils_intr_global_disable(void) { step("irq-off"); }
+void esp_rom_software_reset_system(void)
+{
+    /* What the next boot finds: these registers outlive a core reset. */
+    bool gates = HP_SYS_CLKRST.soc_clk_ctrl0.reg_psram_sys_clk_en && HP_SYS_CLKRST.peri_clk_ctrl00.reg_psram_pll_clk_en &&
+                 HP_SYS_CLKRST.peri_clk_ctrl00.reg_psram_core_clk_en && HP_SYS_CLKRST.soc_clk_ctrl2.reg_timergrp0_apb_clk_en &&
+                 HP_SYS_CLKRST.peri_clk_ctrl20.reg_timergrp0_wdt_clk_en;
+    fake_lp_aon();
+    step(HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en || HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg11_sys_clk_en
+             ? "USB-CLOCKED" : "usb-off");
+    step(gates ? "gates-open" : "GATES-CLOSED");
+    step(fake_lp_store[15] ? "ARMED" : "disarmed");
+    step("core-reset");
+    longjmp(s_out, 1);
+}
 
 /* Named by sapp.c, not reached here. */
-const esp_partition_t *esp_ota_get_running_partition(void) { return NULL; }
 esp_err_t nvs_flash_init(void) { return ESP_OK; }
 const esp_app_desc_t *esp_app_get_description(void) { static const esp_app_desc_t d; return &d; }
 esp_err_t esp_register_shutdown_handler(void (*fn)(void)) { (void)fn; return ESP_OK; }
@@ -90,6 +142,11 @@ static void fresh(void)
 {
     s_steps[0] = 0;
     s_nexit = 0;
+    s_leaving = false;
+    memset(&HP_SYS_CLKRST, 0, sizeof(HP_SYS_CLKRST));     /* an app without PSRAM: its gates are closed */
+    memset(fake_lp_store, 0, sizeof(fake_lp_store));
+    fake_lp_store[15] = MARKER;
+    HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en = s_usb_host;
     sapp_on_exit(app_exit);
     sapp_on_exit(late_exit);
 }
@@ -100,13 +157,37 @@ static void fresh(void)
 int main(void)
 {
     LEAVE(sapp_return_to_launcher());
-    STEPS(CAM "late app-saves erase-otadata " UI "delay restart");
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
+    CHECK(fake_lp_store[15] == MARKER);     /* not under Sentinel: LP_STORE15 is not ours */
     LEAVE(sapp_restart());
-    STEPS(CAM "late app-saves " UI "delay restart");
+    STEPS(CAM "late app-saves " UI "delay restart cpu-reset");
+
+    /* Under Sentinel the way to the launcher ends in the app's own core reset, disarmed. */
+    s_sentinel = true;
+    LEAVE(sapp_return_to_launcher());
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart irq-off sd + usb-off gates-open disarmed core-reset");
+    /* A USB host left running: its controller is reset after interrupts are off and before the core reset. */
+    s_usb_host = true;
+    LEAVE(sapp_return_to_launcher());
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart irq-off usb-hs + sd + usb-off gates-open disarmed core-reset");
+    s_usb_host = false;
+    LEAVE(sapp_handoff("sentinel-kvm", "x"));
+    STEPS(CAM "erase-mailbox write-mailbox " CAM "late app-saves erase-otadata " UI
+              "delay restart irq-off sd + usb-off gates-open disarmed core-reset");
+    /* A restart of the app itself stays armed: the bootloader starts it again. */
+    LEAVE(sapp_restart());
+    STEPS(CAM "late app-saves " UI "delay restart cpu-reset");
+    CHECK(fake_lp_store[15] == MARKER);
+    /* A panic on the way out (a shutdown handler) goes the old way, armed, so the bootloader counts it. */
+    s_panic = true;
+    LEAVE(sapp_return_to_launcher());
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
+    CHECK(fake_lp_store[15] == MARKER);
+    s_panic = s_sentinel = false;
 
     /* The mailbox is written before the exit functions run. The second stop finds nothing to do. */
     LEAVE(sapp_handoff("sentinel-kvm", "x"));
-    STEPS(CAM "erase-mailbox write-mailbox " CAM "late app-saves erase-otadata " UI "delay restart");
+    STEPS(CAM "erase-mailbox write-mailbox " CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
 
     /* The request alone: the app goes on (Timelapse, when the Tab5 stays on), and so does the camera. */
     LEAVE(CHECK(handoff_write("sentinel-timelapse", "wake") == ESP_OK));
@@ -122,7 +203,7 @@ int main(void)
     s_flash_ok = false;
     /* The mailbox cannot be written: too late to go on without the camera, so it leaves all the same. */
     LEAVE(sapp_handoff("sentinel-kvm", NULL); step("RETURNED"));
-    STEPS(CAM "erase-mailbox " CAM "late app-saves erase-otadata " UI "delay restart");
+    STEPS(CAM "erase-mailbox " CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
     /* What the console's `handoff` goes by. */
     LEAVE(CHECK(handoff_write_leaving("sentinel-kvm", NULL) == ESP_FAIL));
     STEPS(CAM "erase-mailbox");

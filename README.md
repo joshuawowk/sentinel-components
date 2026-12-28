@@ -76,6 +76,11 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   `sapp_handoff()` stop it before the exit functions run, so those may write. An app that writes before it calls them
   (a run it ends, an armed state it clears) calls `camera_exit_stop()` first itself, once it is certain to leave: after
   the PIN was accepted or the question answered, because the camera does not start again.
+- **`sapp_return_to_launcher()` and `sapp_handoff()` reset the digital core themselves** under Sentinel, with the launch
+  marker cleared (LP_STORE15), so no bootloader has to reset the whole chip in between, which could hang the Tab5 for good
+  (sentinel-bootloader issue 194). The USB controllers and the SD card host are reset too: their DMA outlives a
+  core reset. USB-C stays connected. The launcher's boot log shows `3/warm/launcher`. The way out no
+  longer resets the low-power domain: an app that starts the LP core or holds LP pins stops them in an exit function.
 - **tab5_board holds both I2C controllers**: controller 0 is the system bus (GPIO31/32) and
   controller 1 the keyboard connector (GPIO0/1), claimed in `board_init()`. An app never opens an
   I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before
@@ -518,6 +523,18 @@ three faults around it; an app has nothing to set.
   When the SPI fallback fails too, `sd_wake.c` ends that write and mounts again. What this can do to the
   card's data is in that file.
 - **Test:** `tests/host/test_sd_bus.c`, `test_sd_wake.c`; on a Tab5 `test_apps/sd_stress`.
+
+## Failed LVGL assertions
+
+LVGL checks its arguments and its allocations (a NULL object, no memory). Its own answer to a failed check is
+`while (1);`: with LVGL's log off nothing is printed, the UI task keeps the screen lock, and the app freezes with no
+trace. In an app with `sapp_gfx` it panics instead, with `assert failed: LVGL <file>:<line> (assertion)`, a backtrace
+and a crash record (`crashlog`, core dump), and the app restarts.
+
+- **Nothing to set:** `sapp_gfx/CMakeLists.txt` gives LVGL the handler (`lvgl_assert.cmake`, `lvgl_assert.h`). An app
+  that sets `CONFIG_LV_ASSERT_HANDLER_INCLUDE` to a header of its own keeps that one, and the build warns about it.
+- **Size:** about 13 KB of the app's image (13,168 and 12,960 bytes in two apps).
+- **Test:** `tests/host/test_lvgl_assert.c`; on a Tab5 the console command `lvassert` of `test_apps/theme_gallery`.
 
 ## Theme
 

@@ -7,11 +7,16 @@
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_ota_ops.h"
+#include "esp_attr.h"
+#include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "nvs_flash.h"
+#include "riscv/rv_utils.h"
 #include "soc/hp_sys_clkrst_struct.h"
 #include "soc/lp_clkrst_struct.h"
+#include "soc/lp_system_reg.h"
 #include "soc/lp_system_struct.h"
+#include "soc/soc.h"
 #include "soc/usb_serial_jtag_struct.h"
 #include "sapp.h"
 #include "sapp_console.h"
@@ -35,9 +40,9 @@ static int s_nexit;
  * console. A session that crashed or restarted may have left one running - a TinyUSB
  * device on OTG FS, a USB host on the HS controller with its DMA - and their resets live in
  * LP_AON_CLKRST, which a software reset leaves alone. Register writes only: also called
- * from the panic handler (crashlog.c).
+ * from the panic handler (crashlog.c) and as the last step of leaving, so in IRAM.
  */
-void sapp_usb_hw_reset(void)
+void IRAM_ATTR sapp_usb_hw_reset(void)
 {
     if (HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg11_sys_clk_en) {
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg11 = 1;
@@ -142,6 +147,57 @@ static void __attribute__((noreturn)) restart_quietly(void)
     esp_restart();
 }
 
+/*
+ * Leaving for Sentinel's launcher: the last step of esp_restart(), after the shutdown handlers.
+ *
+ * With the launch marker still set, Sentinel's bootloader (up to feature level 3) answers the end of
+ * an app with a reset of the whole chip, low-power domain included, and that one can hang for good,
+ * out of reach of a reset over USB (sentinel-bootloader issue 194). Without the marker it starts the launcher
+ * straight away. So the app takes over what that reset is for:
+ *   - it opens the PSRAM controller's clock gates, which an app built without PSRAM closes, no core
+ *     reset opens again, and the launcher needs; and the main watchdog's that guards the ROM's start,
+ *   - it clears the marker (LP_STORE15), so whatever the reset's reason, the launcher starts and the
+ *     crash guard counts nothing,
+ *   - it resets the USB controllers and the SD card host, whose resets live in the low-power domain and
+ *     whose DMA would otherwise write into the launcher as it starts (a USB host left running, an SD write),
+ *   - it resets the digital core, not only the CPUs: the other peripherals and their DMA stop, as when the
+ *     launcher starts an app. The low-power domain stays as it is.
+ * In that order: whatever hangs after the marker is cleared, the next boot is the launcher. Registers only,
+ * no flash, PSRAM or lock: the cache may be off, and the other core runs on until the core reset. It is not
+ * stalled: the stall is a register of the low-power domain, which outlives the core reset, and an app that
+ * leaves from core 1 would hand the ROM a core 0 that never starts. Should the core reset not come, the
+ * interrupt watchdog (on in ESP-IDF's defaults) ends the app: its first stage panics on the other core (CPU
+ * reset, reason 12, hint 5), the launcher starts and shows a crash; if that core is stuck too, its second
+ * stage resets the digital core.
+ * A panic comes through here too, on its way to the old reset: ESP-IDF has then left its reset hint
+ * (bit 31 of LP_STORE6), and the marker must stay for the bootloader to count the crash. In IRAM for the
+ * same reason.
+ */
+static DRAM_ATTR bool s_leaving;
+
+void __real_esp_restart_noos(void) __attribute__((noreturn));
+void __wrap_esp_restart_noos(void) __attribute__((noreturn));
+
+void IRAM_ATTR __wrap_esp_restart_noos(void)
+{
+    if (!s_leaving || (REG_READ(LP_SYSTEM_REG_LP_STORE6_REG) & 0x80000000u)) {
+        __real_esp_restart_noos();
+    }
+    rv_utils_intr_global_disable();
+    HP_SYS_CLKRST.soc_clk_ctrl0.reg_psram_sys_clk_en = 1;
+    HP_SYS_CLKRST.peri_clk_ctrl00.reg_psram_pll_clk_en = 1;
+    HP_SYS_CLKRST.peri_clk_ctrl00.reg_psram_core_clk_en = 1;
+    HP_SYS_CLKRST.soc_clk_ctrl2.reg_timergrp0_apb_clk_en = 1;
+    HP_SYS_CLKRST.peri_clk_ctrl20.reg_timergrp0_wdt_clk_en = 1;
+    REG_WRITE(LP_SYSTEM_REG_LP_STORE15_REG, 0);
+    sapp_usb_hw_reset();
+    LP_AON_CLKRST.hp_sdmmc_emac_rst_ctrl.rst_en_sdmmc = 1;
+    LP_AON_CLKRST.hp_sdmmc_emac_rst_ctrl.rst_en_sdmmc = 0;
+    esp_rom_software_reset_system();
+    while (1) {
+    }
+}
+
 static void run_exit_fns(void)
 {
     sapp_exit_begin();
@@ -169,6 +225,7 @@ void sapp_return_to_launcher(void)
     if (otadata) {
         esp_partition_erase_range(otadata, 0, otadata->size);
     }
+    s_leaving = sapp_under_sentinel();      /* another launcher keeps the plain esp_restart() */
     restart_quietly();
 }
 
