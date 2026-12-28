@@ -26,9 +26,9 @@
  * The launcher hands over its certificate, password record and session key while web control is
  * on (sn_remote.h); with web control off, sapp_remote_start() returns ESP_ERR_NOT_FOUND and
  * nothing listens. Sign-in lockout and sign-outs made here last until the app exits. While a
- * session is active (a signed-in request in the last 30 s) the top-right corner of the screen
- * says "Remote"; a tap there ends every session for the rest of this run (End sessions in the
- * launcher's Settings ends them for good).
+ * session is active (a signed-in request in the last 30 s) the top of the screen says "Remote", in
+ * the middle, over full-screen video too; a tap there ends every session for the rest of this run
+ * (End sessions in the launcher's Settings ends them for good).
  *
  * Port 443 (control port 32771). Needs CONFIG_ESP_HTTPS_SERVER_ENABLE and
  * CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048 (a browser's headers with the session cookie). The clock comes
@@ -83,7 +83,8 @@ bool sapp_remote_location_get(sapp_fix_t *fix);
 
 /* An alert for the phone (GET /api/v1/alerts): title up to 48 bytes, text up to 200, cut at a
  * character; control characters become spaces. The newest 16 are kept, from before the server
- * starts too. Any task. */
+ * starts too, in about 4 KB of PSRAM taken with the first one: with web control off, skip the call
+ * (sapp_remote_running()). The text is not logged. Any task. */
 void sapp_remote_notify(const char *title, const char *text);
 
 #ifdef __cplusplus

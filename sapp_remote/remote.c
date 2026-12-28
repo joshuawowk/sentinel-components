@@ -19,9 +19,9 @@
 #include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "gfx.h"
-#include "gfx_theme.h"
 #include "body_read.h"
 #include "json_flat.h"
+#include "remote_badge.h"
 #include "remote_feed.h"
 #include "sapp.h"
 #include "sapp_handoff.h"
@@ -73,7 +73,7 @@ static portMUX_TYPE s_feed = portMUX_INITIALIZER_UNLOCKED;  /* everything below 
 static bool s_loc_on;
 static rf_fix_t s_fix;
 static int64_t s_fix_us;                    /* uptime it arrived; 0: none */
-static rf_ring_t s_ring;
+static rf_ring_t *s_ring;                   /* PSRAM, from the first alert on */
 static char s_run[9];                       /* new each start of the app */
 
 static void lock(void)
@@ -369,9 +369,16 @@ static esp_err_t api_login(httpd_req_t *req, const char *ip)
     bool have = jf_string(body, (size_t)n, "password", pw, sizeof(pw));
     bool want_token = jf_bool(body, (size_t)n, "token") == 1;
     sn_wa_wipe(body, sizeof(body));
+    /* Not under the lock: the check takes a good part of a second, and the indicator asks for the lock
+     * twice a second on the LVGL task. */
+    char rec[SN_REMOTE_PW_MAX] = "";
     lock();
-    bool good = have && s_rec && sn_pw_check(pw, s_rec->pw);
+    if (s_rec) {
+        strlcpy(rec, s_rec->pw, sizeof(rec));
+    }
     unlock();
+    bool good = have && rec[0] && sn_pw_check(pw, rec);
+    sn_wa_wipe(rec, sizeof(rec));
     sn_wa_wipe(pw, sizeof(pw));
     if (!good) {
         lock();
@@ -483,7 +490,7 @@ static esp_err_t api_status(httpd_req_t *req)
     unlock();
     portENTER_CRITICAL(&s_feed);
     bool loc = s_loc_on;
-    uint32_t alert_seq = s_ring.seq;
+    uint32_t alert_seq = s_ring ? s_ring->seq : 0;
     portEXIT_CRITICAL(&s_feed);
     time_t t = time(NULL);
     snprintf(j, sizeof(j),
@@ -629,7 +636,7 @@ static esp_err_t api_alerts(httpd_req_t *req)
         httpd_query_key_value(q, "after", v, sizeof(v)) == ESP_OK) {
         after = (uint32_t)strtoul(v, NULL, 10);
     }
-    rf_ring_t *r = heap_caps_malloc(sizeof(*r), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    rf_ring_t *r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     char *j = heap_caps_malloc(RF_JSON_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!r || !j) {
         heap_caps_free(r);
@@ -639,7 +646,9 @@ static esp_err_t api_alerts(httpd_req_t *req)
     char run[sizeof(s_run)];
     portENTER_CRITICAL(&s_feed);
     run_id_locked();
-    memcpy(r, &s_ring, sizeof(*r));
+    if (s_ring) {
+        memcpy(r, s_ring, sizeof(*r));
+    }
     memcpy(run, s_run, sizeof(run));
     portEXIT_CRITICAL(&s_feed);
     size_t n = rf_alerts_json(r, run, after, j, RF_JSON_MAX);
@@ -738,11 +747,9 @@ static esp_err_t on_request(httpd_req_t *req)
 
 /* --------------------------------------------------------- the indicator */
 
-static lv_obj_t *s_badge;
-
-static void on_badge(lv_event_t *e)
+/* A tap on the badge (LVGL task). */
+static void end_sessions(void)
 {
-    (void)e;
     uint32_t now = clock_now();
     uint32_t t = now ? now : (uint32_t)time(NULL);
     lock();
@@ -754,42 +761,6 @@ static void on_badge(lv_event_t *e)
     audit(NULL, "every session ended on the Tab5 (for this app's run)");
 }
 
-/* Top centre, 8 px from the top; below the radio banner (sapp_radio, on the system layer) when it shows. */
-static void badge_place(void)
-{
-    int32_t y = 8;
-    lv_obj_t *sys = lv_layer_sys();
-    for (uint32_t i = 0; i < lv_obj_get_child_count(sys); i++) {
-        lv_obj_t *c = lv_obj_get_child(sys, i);
-        if (lv_obj_has_flag(c, LV_OBJ_FLAG_HIDDEN)) {
-            continue;
-        }
-        lv_obj_update_layout(c);
-        int32_t top = lv_obj_get_y(c);
-        int32_t below = top + lv_obj_get_height(c) + 8;
-        if (top < 48 && below > y) {
-            y = below;
-        }
-    }
-    lv_obj_align(s_badge, LV_ALIGN_TOP_MID, 0, y);
-}
-
-/* LVGL task: show the badge while a session is active. */
-static void badge_tick(lv_timer_t *t)
-{
-    (void)t;
-    bool on = sapp_remote_active();
-    if (on) {
-        badge_place();
-    }
-    if (on == lv_obj_has_flag(s_badge, LV_OBJ_FLAG_HIDDEN)) {
-        on ? lv_obj_remove_flag(s_badge, LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(s_badge, LV_OBJ_FLAG_HIDDEN);
-        if (on) {
-            lv_obj_move_foreground(s_badge);
-        }
-    }
-}
-
 static void badge_make(void *arg)
 {
     esp_timer_handle_t *self = arg;
@@ -797,18 +768,7 @@ static void badge_make(void *arg)
         return;                             /* try again in a second */
     }
     gfx_lock();
-    s_badge = lv_label_create(lv_layer_top());
-    lv_label_set_text(s_badge, LV_SYMBOL_EYE_OPEN " Remote");
-    lv_obj_set_style_text_color(s_badge, lv_color_hex(0x1A1204), 0);
-    lv_obj_set_style_bg_color(s_badge, lv_color_hex(0xF5A524), 0);
-    lv_obj_set_style_bg_opa(s_badge, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_hor(s_badge, 10, 0);
-    lv_obj_set_style_pad_ver(s_badge, 5, 0);
-    lv_obj_set_style_radius(s_badge, 6, 0);
-    lv_obj_align(s_badge, LV_ALIGN_TOP_MID, 0, 8);
-    lv_obj_add_flag(s_badge, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(s_badge, on_badge, LV_EVENT_CLICKED, NULL);
-    lv_timer_create(badge_tick, 500, NULL);
+    rb_make(sapp_remote_active, end_sessions);
     gfx_unlock();
     esp_timer_stop(*self);
 }
@@ -993,9 +953,20 @@ bool sapp_remote_location_get(sapp_fix_t *fix)
 void sapp_remote_notify(const char *title, const char *text)
 {
     time_t t = time(NULL);
+    rf_ring_t *made = s_ring ? NULL : heap_caps_calloc(1, sizeof(*made), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     portENTER_CRITICAL(&s_feed);
+    if (!s_ring) {
+        s_ring = made;
+        made = NULL;
+    }
+    if (!s_ring) {
+        portEXIT_CRITICAL(&s_feed);
+        ESP_LOGW(TAG, "no memory for an alert");
+        return;
+    }
     run_id_locked();
-    uint32_t seq = rf_alert_add(&s_ring, t >= (time_t)MIN_CLOCK ? (uint32_t)t : 0, title, text);
+    uint32_t seq = rf_alert_add(s_ring, t >= (time_t)MIN_CLOCK ? (uint32_t)t : 0, title, text);
     portEXIT_CRITICAL(&s_feed);
+    heap_caps_free(made);                   /* another task's first alert came at the same time */
     ESP_LOGI(TAG, "alert %lu", (unsigned long)seq);
 }

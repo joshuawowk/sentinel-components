@@ -321,6 +321,14 @@ target_include_directories(test_fullscreen PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd
 target_link_libraries(test_fullscreen PRIVATE lvgl_host m)
 add_test(NAME test_fullscreen COMMAND test_fullscreen)
 
+# sapp_remote's "Remote" indicator (remote_badge.c) over the real kbd.c (included, as above) and LVGL: which
+# layer it is on, what it leaves alone, and the rows it asks the video window for.
+add_executable(test_remote_badge test_remote_badge.c ${REMOTE}/remote_badge.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
+target_include_directories(test_remote_badge PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/stub ${REMOTE} ${GFX} ${GFX}/include
+                           ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_remote_badge PRIVATE lvgl_host m)
+add_test(NAME test_remote_badge COMMAND test_remote_badge)
+
 # The SD card's side of tab5_board: a stuck SDMMC controller and the last transfer before a restart (sd_bus.c, with
 # ESP-IDF 6's and 5's wrappers), and a card left in the middle of a write over SPI (sd_wake.c).
 foreach(v 5 6)
