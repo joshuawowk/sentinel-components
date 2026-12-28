@@ -507,6 +507,23 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   and two files of `sapp_espflash` (`flash_port.c`, the loader port, and `resetseq.c`) with only
   esp-serial-flasher's ESP32-C5 stub, to stay small; the field probes are meant to share it. `CONFIG_SAPP_USBSERIAL_FTDI=n` leaves the FTDI driver out (1.4 KB).
 
+## SD card and Wi-Fi on one controller
+
+The microSD card (slot 0) and the ESP32-C6 (slot 1) share the ESP32-P4's one SDMMC controller. `tab5_board` handles
+three faults around it; an app has nothing to set.
+
+- **The controller stops taking commands** (issue 154; seen in 2 of about 270 starts). `sd_bus.c` sits around the
+  driver's transactions (`--wrap`), so ESP-Hosted's too. A command that is not taken for 100 ms gets the controller's
+  clock restarted while the driver still waits for it, so nothing is repeated or lost; the start takes about 0.2 s
+  longer. If that does not help, the controller is reset after the driver's 1 s, and a command to the card or the C6 fails. The log
+  has `SDMMC controller` with the registers, and `board_sdmmc_repairs()` counts.
+- **A restart in the middle of a card transfer.** `esp_restart()` waits up to 1 s for the transfer in progress and holds back
+  others, from the first mount on. Files still open are not closed: do that in `sapp_on_exit()`.
+- **A card left in the middle of a write over SPI**, by a crash or an older app, answers nothing until its power is cut.
+  When the SPI fallback fails too, `sd_wake.c` ends that write and mounts again. What this can do to the
+  card's data is in that file.
+- **Test:** `tests/host/test_sd_bus.c`, `test_sd_wake.c`; on a Tab5 `test_apps/sd_stress`.
+
 ## Failed LVGL assertions
 
 LVGL checks its arguments and its allocations (a NULL object, no memory). Its own answer to a failed check is

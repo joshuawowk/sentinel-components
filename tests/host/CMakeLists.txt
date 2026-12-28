@@ -316,6 +316,17 @@ target_include_directories(test_fullscreen PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd
 target_link_libraries(test_fullscreen PRIVATE lvgl_host m)
 add_test(NAME test_fullscreen COMMAND test_fullscreen)
 
+# The SD card's side of tab5_board: a stuck SDMMC controller and the last transfer before a restart (sd_bus.c, with
+# ESP-IDF 6's and 5's wrappers), and a card left in the middle of a write over SPI (sd_wake.c).
+foreach(v 5 6)
+    add_executable(test_sd_bus_idf${v} test_sd_bus.c)
+    target_include_directories(test_sd_bus_idf${v} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/sdbus/stub ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board)
+    target_compile_definitions(test_sd_bus_idf${v} PRIVATE "ESP_IDF_VERSION=(${v} << 16)")
+    add_test(NAME test_sd_bus_idf${v} COMMAND test_sd_bus_idf${v})
+endforeach()
+add_executable(test_sd_wake test_sd_wake.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_wake.c)
+add_test(NAME test_sd_wake COMMAND test_sd_wake)
+
 # sapp_thread's plain-C layers: HDLC-lite and FCS, the Spinel start check, the dataset TLV codec.
 set(THREAD ${CMAKE_CURRENT_LIST_DIR}/../../sapp_thread)
 add_executable(test_thread test_thread.c ${THREAD}/spinel_link.c ${THREAD}/thread_codec.c)

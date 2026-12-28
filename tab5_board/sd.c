@@ -13,7 +13,11 @@
 #include "diskio_sdmmc.h"
 #include "sd_pwr_ctrl_by_on_chip_ldo.h"
 #include "sdmmc_cmd.h"
+#include "esp_rom_sys.h"
+#include "freertos/task.h"
 #include "board.h"
+#include "sd_bus.h"
+#include "sd_wake.h"
 
 static const char *TAG = "sd";
 
@@ -75,6 +79,7 @@ static esp_err_t mount_spi(const esp_vfs_fat_sdmmc_mount_config_t *mc)
     host.slot = SPI3_HOST;
     host.max_freq_khz = SDMMC_FREQ_DEFAULT;
     host.pwr_ctrl_handle = s_pwr;
+    host.do_transaction = sd_card_do_spi;
     spi_bus_config_t bus = {
         .mosi_io_num = PIN_CMD,
         .miso_io_num = PIN_D0,
@@ -98,6 +103,39 @@ static esp_err_t mount_spi(const esp_vfs_fat_sdmmc_mount_config_t *mc)
     }
     s_spi = true;
     return ESP_OK;
+}
+
+static void wake_clk(int v) { gpio_set_level(PIN_CLK, v); }
+static void wake_mosi(int v) { gpio_set_level(PIN_CMD, v); }
+static void wake_cs(int v) { gpio_set_level(PIN_D3, v); }
+static int wake_miso(void) { return gpio_get_level(PIN_D0); }
+
+static void wake_wait(int us)
+{
+    if (us >= 1000) {
+        vTaskDelay(pdMS_TO_TICKS(us / 1000) + 1);
+    } else {
+        esp_rom_delay_us(us);
+    }
+}
+
+/* The card does not answer over SPI either. An app may have left it in the middle of a write: see sd_wake.c. */
+static bool wake_card(void)
+{
+    gpio_reset_pin(PIN_D0);                 /* input with a pull-up */
+    gpio_input_enable(PIN_D0);
+    const int out[] = {PIN_D3, PIN_CMD, PIN_CLK};       /* CS first and high */
+    for (size_t i = 0; i < sizeof(out) / sizeof(out[0]); i++) {
+        gpio_reset_pin(out[i]);
+        gpio_set_level(out[i], out[i] != PIN_CLK);
+        gpio_set_direction(out[i], GPIO_MODE_OUTPUT);
+    }
+    static const sd_wake_pins_t pins = {wake_clk, wake_mosi, wake_cs, wake_miso, wake_wait};
+    sd_wake_t w = sd_wake(&pins);
+    if (w == SD_WAKE_ENDED) {
+        ESP_LOGW(TAG, "the card was left in the middle of a write: ended it");
+    }
+    return w != SD_WAKE_SILENT;
 }
 
 /* Mount and unmount come from the UI, the console and the start-up code. */
@@ -154,6 +192,8 @@ static esp_err_t mount_locked(void)
      * must release only this slot, not tear the whole host down. */
     host.flags |= SDMMC_HOST_FLAG_DEINIT_ARG;
     host.deinit_p = sdmmc_host_deinit_slot;
+    host.do_transaction = sd_card_do_sd;
+    sd_card_finish_on_restart();
 
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.clk = PIN_CLK;
@@ -186,6 +226,9 @@ static esp_err_t mount_locked(void)
         /* A card another app left in SPI mode ignores SD-mode init until it
          * is power cycled, and there is no switch on its supply. Talk SPI to it. */
         err = mount_spi(&mc);
+        if (err != ESP_OK && err != ESP_FAIL && err != ESP_ERR_NO_MEM && wake_card()) {
+            err = mount_spi(&mc);
+        }
         if (err == ESP_OK) {
             ESP_LOGI(TAG, "mounted in SPI mode");
         }
