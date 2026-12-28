@@ -280,6 +280,14 @@ target_include_directories(lvgl_host PUBLIC ${lvgl_SOURCE_DIR} ${lvgl_SOURCE_DIR
 target_compile_definitions(lvgl_host PUBLIC LV_CONF_PATH="${CMAKE_CURRENT_LIST_DIR}/theme/lv_conf.h")
 # UBSan stays on for theme.c and the test; LVGL itself shifts negative values (lv_roller.c) and the like.
 target_compile_options(lvgl_host PRIVATE -w -fno-sanitize=undefined)
+# A failed LVGL assertion ends the test, as it ends an app, instead of looping forever: the same call as in
+# sapp_gfx/CMakeLists.txt, with ESP-IDF's __assert_func() replaced by one that prints and aborts.
+include(${GFX}/lvgl_assert.cmake)
+sapp_gfx_lvgl_assert(lvgl_host)
+target_sources(lvgl_host PRIVATE theme/assert_func.c)
+add_executable(test_lvgl_assert test_lvgl_assert.c)
+target_link_libraries(test_lvgl_assert PRIVATE lvgl_host m)
+add_test(NAME test_lvgl_assert COMMAND test_lvgl_assert)
 
 # return_btn.c too, with gfx_kbd_mark_escape() and sapp_return_to_launcher() stubbed in the test.
 add_executable(test_theme test_theme.c ${GFX}/theme.c ${GFX}/return_btn.c)
