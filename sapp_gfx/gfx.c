@@ -29,6 +29,9 @@ static const char *TAG = "gfx";
  */
 #define BAND_LINES_PSRAM    40
 #define BAND_LINES_INTERNAL CONFIG_SAPP_GFX_BAND_LINES      /* 0: never */
+/* The accelerator does not take a turned band this thin (board_framebuffer_put_part), so the CPU would rotate
+ * every chunk: slower than the PSRAM bands. */
+_Static_assert(BAND_LINES_INTERNAL == 0 || BAND_LINES_INTERNAL >= 16, "CONFIG_SAPP_GFX_BAND_LINES is 0 or 16 to 40");
 
 static SemaphoreHandle_t s_lock;
 static lv_display_t *s_disp;

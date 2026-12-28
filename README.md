@@ -543,8 +543,10 @@ Four video streams with a 32 KB window held 133 KB, with 63 KB of internal RAM l
 download at a time.
 
 The next large user is the UI: 80 KiB while something scrolls or a live picture is on (`gfx_live_view()`).
-`CONFIG_SAPP_GFX_BAND_LINES=8` halves that, and 0 keeps it out of internal RAM. The cost is frame rate, which
-has not been measured; compare `perf` on the console.
+`CONFIG_SAPP_GFX_BAND_LINES=0` keeps it out of internal RAM. The cost is frame rate: on a Tab5 a long list of
+rows scrolled at about 7 frames a second with the default 16 lines and at 5 to 6 with 0, and a camera view took
+about 50 ms a frame instead of 20; compare `perf` on the console. 1 to 15 lines do not build: the accelerator does
+not take bands that thin, and with 8 the same list scrolled at 3 frames a second.
 
 ## SD card and Wi-Fi on one controller
 
