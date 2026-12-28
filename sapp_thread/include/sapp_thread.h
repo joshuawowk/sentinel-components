@@ -69,6 +69,8 @@ typedef struct {
     int8_t max_rssi;
 } sth_energy_t;
 
+/* Energy scan: the highest RSSI heard on each channel. mask: bit n = channel n, 0 for 11 to 26; ms per
+ * channel, 0 for 300. Returns the number of channels (up to max), or -1. */
 int sth_energy_scan(uint32_t mask, uint16_t ms, sth_energy_t *out, int max, uint32_t timeout_ms);
 
 /* ---- datasets and joining ---- */

@@ -3,7 +3,7 @@
 An IEEE 802.15.4 radio co-processor (RCP) for the ESP32-C5: the C5 does the radio and nothing
 else, and a host runs the OpenThread stack and talks to it over a UART in Spinel (OpenThread's
 host protocol, HDLC-framed, a plain stream with no framing of Sentinel's). It is Espressif's stock
-`ot_rcp` example, built for the C5 on ESP-IDF 6.1, with a small `sdkconfig` and no source changes.
+`ot_rcp` example, built for the C5 on ESP-IDF 6.1.1, with a small `sdkconfig` and no source changes.
 Sentinel owns almost none of the code.
 
 This is a launcher image, like the C5 radio service ([`../c5_radio`](../c5_radio/README.md)): the
@@ -62,7 +62,9 @@ host side for USB exists. That is the launcher's and the app's to decide, not th
 
 ## Build
 
-On a machine with ESP-IDF 6.1 (`source ~/.espressif/v6.1/esp-idf/export.sh`):
+In an ESP-IDF 6.1.1 shell (the image `espressif/idf:v6.1.1`, as CI and the release workflow use). From
+v0.36.0 the images are built with 6.1.1, which has a newer OpenThread than 6.1: the app must be built with
+6.1.1 too (`CONFIG_SAPP_THREAD_STRICT_BUILD`).
 
 ```sh
 cd firmware/c5_thread_rcp

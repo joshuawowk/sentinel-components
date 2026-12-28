@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build both Thread RCP images, check them, and put them in OUT (default: out/) with their checksums.
-# Run it in an ESP-IDF v6.1 shell (. "$IDF_PATH/export.sh"). CI (.github/workflows/ci.yml, job
+# Run it in an ESP-IDF v6.1.1 shell (. "$IDF_PATH/export.sh"). CI (.github/workflows/ci.yml, job
 # c5-thread-rcp) and the release workflow (release.yml, job thread-build) both run this script, so
 # the images CI checks are built the way a release's are.
 #   build.sh [OUT]

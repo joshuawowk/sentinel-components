@@ -139,10 +139,15 @@ jobs:
           path: test_apps/build_all
           command: idf.py -B build-idf61 build
 
+  # Both releases: sapp_thread's USB interface is built against a private ESP-IDF header that 6.1.1 changed.
   thread-host:
-    name: Thread host example (ESP-IDF v6.1, esp32p4)
+    name: Thread host example (ESP-IDF ${{ matrix.idf }}, esp32p4)
     runs-on: ubuntu-latest
-    container: espressif/idf:v6.1
+    strategy:
+      fail-fast: false
+      matrix:
+        idf: [v6.1, v6.1.1]
+    container: espressif/idf:${{ matrix.idf }}
     steps:
       - uses: actions/checkout@v4
       - name: Build test_apps/thread_host, check which Spinel interface was linked, print the size
@@ -153,7 +158,8 @@ jobs:
           idf.py -B build build
           map=build/sentinel-thread-host.map
           # sapp_thread's USB interface, not ESP-IDF's UART one (sapp_thread/usb_spinel.cpp).
-          if grep -q 'esp_radio_spinel_uart_interface\.cpp\.obj' "$map"; then
+          # (6.1.1's UART "transport" behind it must stay out too.)
+          if grep -qE 'esp_radio_spinel_uart_(interface|transport)\.cpp\.obj' "$map"; then
             echo "ESP-IDF's UART Spinel interface was linked"; exit 1
           fi
           grep -q 'libsapp_thread\.a(usb_spinel\.cpp\.obj)' "$map"
@@ -181,9 +187,9 @@ jobs:
           if-no-files-found: error
 
   c5-thread-rcp:
-    name: C5 Thread RCP (ESP-IDF v6.1, esp32c5)
+    name: C5 Thread RCP (ESP-IDF v6.1.1, esp32c5)
     runs-on: ubuntu-latest
-    container: espressif/idf:v6.1
+    container: espressif/idf:v6.1.1
     steps:
       - uses: actions/checkout@v4
       - name: Image checker self-test
