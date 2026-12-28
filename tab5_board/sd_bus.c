@@ -254,7 +254,7 @@ static esp_err_t card_do(esp_err_t (*fn)(int, sdmmc_command_t *), int slot, sdmm
 }
 
 esp_err_t sd_card_do_sd(int slot, sdmmc_command_t *cmd) { return card_do(sdmmc_host_do_transaction, slot, cmd); }
-esp_err_t sd_card_do_spi(int slot, sdmmc_command_t *cmd) { return card_do(sdspi_host_do_transaction, slot, cmd); }
+esp_err_t sd_card_do_spi(int slot, sdmmc_command_t *cmd) { return card_do(sd_retry_spi_do, slot, cmd); }
 
 static void finish(void)
 {

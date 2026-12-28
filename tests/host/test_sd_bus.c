@@ -67,7 +67,7 @@ esp_err_t __wrap_sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd);
 esp_err_t __real_sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd);
 esp_err_t __real_sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd) { (void)slot; (void)cmd; return drive(); }
 esp_err_t sdmmc_host_do_transaction(int slot, sdmmc_command_t *cmd) { return __wrap_sdmmc_host_do_transaction(slot, cmd); }
-esp_err_t sdspi_host_do_transaction(int slot, sdmmc_command_t *cmd) { (void)slot; (void)cmd; return drive(); }
+esp_err_t sd_retry_spi_do(int slot, sdmmc_command_t *cmd) { (void)slot; (void)cmd; return drive(); }
 #if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(6, 0, 0)
 esp_err_t __wrap_sdmmc_host_set_card_clk(int slot, uint32_t khz);
 esp_err_t __real_sdmmc_host_set_card_clk(int slot, uint32_t khz);

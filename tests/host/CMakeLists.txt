@@ -327,6 +327,10 @@ foreach(v 5 6)
 endforeach()
 add_executable(test_sd_wake test_sd_wake.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_wake.c)
 add_test(NAME test_sd_wake COMMAND test_sd_wake)
+# Block transfers of the card made again, and a failed write that stays failed (sd_retry.h).
+add_executable(test_sd_retry test_sd_retry.c)
+target_include_directories(test_sd_retry PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board)
+add_test(NAME test_sd_retry COMMAND test_sd_retry)
 # The one shutdown handler these components share (shutdown.c), over a copy of ESP-IDF's table of five.
 add_executable(test_bus_quiet test_bus_quiet.c)
 target_include_directories(test_bus_quiet PRIVATE ${CMAKE_CURRENT_LIST_DIR}/exit/stub)
