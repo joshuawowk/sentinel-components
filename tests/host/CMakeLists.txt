@@ -368,3 +368,19 @@ target_include_directories(test_netui PRIVATE ${CMAKE_CURRENT_LIST_DIR}/netui/st
 target_link_libraries(test_netui PRIVATE lvgl_host m)
 target_link_options(test_netui PRIVATE -Wl,--wrap=lv_obj_add_flag -Wl,--wrap=lv_obj_set_flag)   # as sapp_gfx/CMakeLists.txt
 add_test(NAME test_netui COMMAND test_netui)
+
+# sapp_gecko: the .gbl parser, the bootloader's menu and the XMODEM-CRC sender; then the whole update
+# over a pseudo-terminal against a simulated bootloader (gecko/sim_gecko.py).
+set(GECKO ${CMAKE_CURRENT_LIST_DIR}/../../sapp_gecko)
+set(GECKO_SRCS ${GECKO}/gbl.c ${GECKO}/menu.c ${GECKO}/xmodem.c ${GECKO}/job.c)
+foreach(t gbl menu xmodem job e2e)
+  add_executable(test_gecko_${t} gecko/test_${t}.c ${GECKO_SRCS})
+  target_include_directories(test_gecko_${t} PRIVATE ${GECKO}/include)
+endforeach()
+target_compile_definitions(test_gecko_e2e PRIVATE _DEFAULT_SOURCE)
+foreach(t gbl menu xmodem job)
+  add_test(NAME test_gecko_${t} COMMAND test_gecko_${t})
+endforeach()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME test_gecko_e2e COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/gecko/run_e2e.py
+         $<TARGET_FILE:test_gecko_e2e>)
