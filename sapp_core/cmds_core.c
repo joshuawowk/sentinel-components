@@ -136,22 +136,66 @@ static void cmd_cfg(int argc, char **argv)
     }
 }
 
-/* tasks: stack headroom of every task */
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+#define CPU_SAMPLE_MS 1000
+
+typedef struct {
+    UBaseType_t number;
+    configRUN_TIME_COUNTER_TYPE run;
+} task_run_t;
+#endif
+
+/* tasks: stack headroom and core of every task, and with FreeRTOS run-time stats its share of one core over the
+ * last CPU_SAMPLE_MS. A window, not the time since the start: the 32-bit counters wrap after 71 minutes. */
 static void cmd_tasks(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    UBaseType_t n = uxTaskGetNumberOfTasks();
-    TaskStatus_t *st = malloc(sizeof(TaskStatus_t) * (n + 4));
+    UBaseType_t cap = uxTaskGetNumberOfTasks() + 8;     /* room for tasks that start meanwhile */
+    TaskStatus_t *st = malloc(sizeof(TaskStatus_t) * cap);
     if (!st) {
         console_err("no memory");
         return;
     }
-    n = uxTaskGetSystemState(st, n + 4, NULL);
-    for (UBaseType_t i = 0; i < n; i++) {
-        console_line("%-16s prio %2u stack_free %5u", st[i].pcTaskName, (unsigned)st[i].uxCurrentPriority,
-                     (unsigned)st[i].usStackHighWaterMark);
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    task_run_t *was = malloc(sizeof(task_run_t) * cap);
+    if (!was) {
+        free(st);
+        console_err("no memory");
+        return;
     }
+    configRUN_TIME_COUNTER_TYPE t0 = 0, t1 = 0;
+    UBaseType_t n_was = uxTaskGetSystemState(st, cap, &t0);
+    for (UBaseType_t i = 0; i < n_was; i++) {           /* numbers only: a task may end and its name go with it */
+        was[i] = (task_run_t){st[i].xTaskNumber, st[i].ulRunTimeCounter};
+    }
+    vTaskDelay(pdMS_TO_TICKS(CPU_SAMPLE_MS));
+    UBaseType_t n = uxTaskGetSystemState(st, cap, &t1);
+    configRUN_TIME_COUNTER_TYPE window = t1 - t0;
+#else
+    UBaseType_t n = uxTaskGetSystemState(st, cap, NULL);
+#endif
+    for (UBaseType_t i = 0; i < n; i++) {
+        BaseType_t core = xTaskGetCoreID(st[i].xHandle);    /* "any": not tied to one (yet) */
+        char cpu[24] = "";
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+        configRUN_TIME_COUNTER_TYPE before = 0;             /* a task that started meanwhile: all it has run */
+        for (UBaseType_t k = 0; k < n_was; k++) {
+            if (was[k].number == st[i].xTaskNumber) {
+                before = was[k].run;
+                break;
+            }
+        }
+        unsigned tenths = window ? (unsigned)((uint64_t)(configRUN_TIME_COUNTER_TYPE)(st[i].ulRunTimeCounter - before)
+                                              * 1000 / window) : 0;
+        snprintf(cpu, sizeof(cpu), " cpu %3u.%u%%", tenths / 10, tenths % 10);
+#endif
+        console_line("%-16s prio %2u stack_free %5u core %s%s", st[i].pcTaskName, (unsigned)st[i].uxCurrentPriority,
+                     (unsigned)st[i].usStackHighWaterMark, core == 0 ? "0" : core == 1 ? "1" : "any", cpu);
+    }
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    free(was);
+#endif
     free(st);
     console_ok("tasks %u", (unsigned)n);
 }
@@ -204,6 +248,6 @@ void cmds_core_register(void)
     console_register("restart", "restart: restart this app", cmd_restart);
     console_register("logs", "logs on|off: stream the log to this connection", cmd_logs);
     console_register("cfg", "cfg [KEY [VALUE]] | cfg -d KEY: settings", cmd_cfg);
-    console_register("tasks", "tasks: stack headroom per task", cmd_tasks);
+    console_register("tasks", "tasks: stack headroom and core per task; CPU share over 1 s with run-time stats", cmd_tasks);
     console_register("handoff", "handoff [APP [ARG]]: how this app was started; start another app with ARG", cmd_handoff);
 }

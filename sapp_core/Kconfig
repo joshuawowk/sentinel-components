@@ -25,4 +25,13 @@ menu "Sentinel app information"
             second Wi-Fi radio) gets none, so a C5 with another image is never re-flashed.
             "none": never switch the C5 for this app. Any other value names the image, for example "janos".
 
+    config SAPP_RADIO_IMAGE_MIN
+        string "Oldest release of that C5 image the app works with (empty: any)"
+        default ""
+        help
+            A release tag of at most 15 characters, for example "v0.31.0" (sentinel_app.h, the
+            radio_min field). Sentinel Bootloader from v0.1.31 looks for a newer image when the C5 runs
+            an older one; without one the app still starts, so check the image's capabilities in the
+            app too. Older launchers ignore it. Ignored when the app asks for no image.
+
 endmenu

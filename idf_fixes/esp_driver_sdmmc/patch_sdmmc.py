@@ -2,12 +2,14 @@
 # Copyright (c) 2026 Joshua Wowk. Part of sentinel-components (see README.md beside this file).
 """Copy ESP-IDF's esp_driver_sdmmc into the build directory and apply the Sentinel fix.
 
-    patch_sdmmc.py ORIG_DIR GEN_DIR TRANS_REL
+    patch_sdmmc.py ORIG_DIR GEN_DIR TRANS_REL [HOST_REL]
 
 Copies every file of ORIG_DIR (ESP-IDF's component) to GEN_DIR, writing only files whose content
 differs, so incremental builds stay incremental. Then rewrites GEN_DIR/TRANS_REL (the transaction
-state machine) with the fix. Exit status: 0 patched; 3 the transaction file is not one this script
-knows (GEN_DIR then holds ESP-IDF's sources unchanged, and the reason is on stderr); 1 on any other
+state machine) with the DMA fix and, on ESP-IDF 6.x, GEN_DIR/HOST_REL (the interrupt handler) with
+the SDIO interrupt fix. Exit status: 0 patched; 3 the transaction file is not one this script
+knows (GEN_DIR then holds ESP-IDF's sources unchanged, and the reason is on stderr); 4 only the
+interrupt handler is not one it knows (the DMA fix is in, the reason is on stderr); 1 on any other
 failure.
 """
 import os
@@ -217,6 +219,51 @@ B_BUSY_NEW = """            process_data_status(slot, orig_evt.sdmmc_status, cmd
             next_state = SDMMC_IDLE;"""
 
 
+# The interrupt handler of ESP-IDF 6.x looks up the slot of the LAST transaction. When that slot has been removed
+# since (the card unmounted or not mounted, Wi-Fi on the other slot), it clears everything that is pending, the other
+# slot's SDIO interrupt included, and wakes nobody. 5.4.x has no such branch.
+C_DECL_OLD = 'static const char *TAG = "SD_HOST";\n'
+
+C_DECL_NEW = C_DECL_OLD + """
+""" + MARK + """
+#include "sdmmc_fix_priv.h"
+"""
+
+C_ISR_OLD = """        sdmmc_ll_clear_interrupt(ctlr->hal.dev, pending);
+        sdmmc_ll_clear_idsts_interrupt(ctlr->hal.dev, dma_pending);
+        return;
+    }"""
+
+C_ISR_NEW = """        """ + MARK + """
+        /* An SDIO interrupt is the other slot's: hand it on as below. */
+        uint32_t io = pending & (SDMMC_INTMASK_IO_SLOT1 | SDMMC_INTMASK_IO_SLOT0);
+        if (io) {
+            sdmmc_fix_note_io_no_slot();
+            if (!sdmmc_fix_on()) {
+                io = 0;
+            }
+        }
+        sdmmc_ll_clear_interrupt(ctlr->hal.dev, pending & ~io);
+        sdmmc_ll_clear_idsts_interrupt(ctlr->hal.dev, dma_pending);
+        if (io) {
+            BaseType_t woken = pdFALSE;
+            sdmmc_ll_enable_interrupt(ctlr->hal.dev, io, false);
+            xSemaphoreGiveFromISR(ctlr->io_intr_sem, &woken);
+            if (woken == pdTRUE) {
+                portYIELD_FROM_ISR();
+            }
+        }
+        return;
+    }"""
+
+
+def patch_host(text):
+    if MARK in text:
+        raise Unknown("already patched")
+    text = sub(text, C_DECL_OLD, C_DECL_NEW, "declarations")
+    return sub(text, C_ISR_OLD, C_ISR_NEW, "interrupt with no slot")
+
+
 def patch(text):
     if MARK in text:
         raise Unknown("already patched")
@@ -237,10 +284,11 @@ def patch(text):
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         print(__doc__, file=sys.stderr)
         return 1
-    orig, gen, trans = sys.argv[1:]
+    orig, gen, trans = sys.argv[1:4]
+    host = sys.argv[4] if len(sys.argv) == 5 else None
     copy_tree(orig, gen)
     with open(os.path.join(orig, trans), "r", encoding="utf-8") as f:
         text = f.read()
@@ -251,6 +299,16 @@ def main():
         return 3
     write_if_changed(os.path.join(gen, trans), out.encode("utf-8"))
     print(f"sdmmc fix applied to {trans} ({variant} code)")
+    if host:
+        with open(os.path.join(orig, host), "r", encoding="utf-8") as f:
+            text = f.read()
+        try:
+            out = patch_host(text)
+        except Unknown as e:
+            print(f"sdmmc SDIO interrupt fix not applied to {host}: {e}", file=sys.stderr)
+            return 4
+        write_if_changed(os.path.join(gen, host), out.encode("utf-8"))
+        print(f"sdmmc SDIO interrupt fix applied to {host}")
     return 0
 
 

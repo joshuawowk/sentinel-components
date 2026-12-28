@@ -1,7 +1,6 @@
 /*
  * Counters and the on/off switch for Sentinel's fix to ESP-IDF's SD/SDIO host driver (README.md).
- * The patched transaction code updates them while it holds the driver's request lock, so one
- * task at a time writes; readers take a snapshot.
+ * The patched transaction code and interrupt handler update them; readers take a snapshot.
  *
  * Copyright (c) 2026 Joshua Wowk. PolyForm Noncommercial 1.0.0 (sentinel-components LICENSE).
  */
@@ -48,6 +47,13 @@ void sdmmc_fix_note_stray(void)
     portENTER_CRITICAL(&s_mux);
     s_st.stray++;
     portEXIT_CRITICAL(&s_mux);
+}
+
+void sdmmc_fix_note_io_no_slot(void)
+{
+    portENTER_CRITICAL_ISR(&s_mux);
+    s_st.io_no_slot++;
+    portEXIT_CRITICAL_ISR(&s_mux);
 }
 
 void sdmmc_fix_get_stats(sdmmc_fix_stats_t *out)

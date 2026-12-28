@@ -31,7 +31,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `tab5_imu/` | The BMI270 motion sensor: acceleration, rotation, temperature (Bosch's Sensor API, BSD-3-Clause) |
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
-| `idf_fixes/esp_driver_sdmmc/` | ESP-IDF's SD/SDIO host driver with a fix: a transfer ends only once its DMA has written the data (opt-in, [README](idf_fixes/esp_driver_sdmmc/README.md)) |
+| `idf_fixes/esp_driver_sdmmc/` | ESP-IDF's SD/SDIO host driver with two fixes: a transfer ends only once its DMA has written the data, and on 6.x the C6's interrupt is not dropped after the card is unmounted (opt-in, [README](idf_fixes/esp_driver_sdmmc/README.md)) |
 
 `firmware/c5_radio/` is not a component: it is the C5 radio service itself, an ESP-IDF project
 for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
@@ -61,6 +61,13 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   arrows and a button) calls `board_kbd_set_raw(true)` only while `gfx_pause(true)` holds and
   reads `board_kbd_get_key()`: every key's press and release by its place, which HID mode can't
   report (its release names no key).
+- **Give a core to every task that computes for long or has a deadline, and keep it off the UI's core.** sapp_gfx's `ui`
+  task runs on core 0 (since v0.34.0), so such a task goes on core 1: `xTaskCreatePinnedToCore(..., 1)`. A task made with
+  `xTaskCreate()` is tied to the core on which it first uses floating point, for good, and these pile up on core 0:
+  in one app the UI, the camera, the sound and a detector all sat there, the detector got no time at all and core 1
+  was 98 % idle. The console's `tasks` shows each task's core; built with `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y`
+  (not a default: it adds a counter to every task and work to every task switch) it also shows each task's share of
+  one core over the last second.
 - **Every app's way out is Return to Sentinel** (Josh, 2026-12-09; it replaces the Exit button of
   2026-12-08, and the label "Return to launcher" of v0.29.0). On the app's first screen the last
   (right-most) button of the `gfx_topbar()` actions row is `gfx_return_button(actions, NULL, NULL)`:
@@ -224,7 +231,8 @@ offensive-security apps keep their own C5 firmware. An app that builds `sapp_rad
 image (the `radio` field of `sentinel_app.h`, filled in by `sapp_core`; `CONFIG_SAPP_RADIO_IMAGE`
 overrides it, `none` for none; since v0.30.1 an app with `CONFIG_SAPP_NET_C5` and no image set
 gets none), and the launcher's companion radio firmware manager puts the radio service on the C5
-before it starts the app. Each release carries the service as
+before it starts the app. An app that needs a certain release of the image names the oldest that will do in
+`CONFIG_SAPP_RADIO_IMAGE_MIN` (the `radio_min` field, since v0.34.0; launcher v0.1.31 reads it). Each release carries the service as
 `c5-radio-uart.bin` (link on UART0: the wiring to the Tab5, or a C5 board's USB-UART bridge on
 USB-A) and `c5-radio-usb.bin` (link on the C5's own USB port), merged images written at offset 0,
 and, since v0.25.0, the same two with the Bluetooth Mesh provisioner built in

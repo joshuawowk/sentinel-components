@@ -1,4 +1,4 @@
-/* From joshuawowk/sentinel-bootloader sdk/sentinel_app (the radio field, CLKUP-3772). Do not edit here; change it there. */
+/* From joshuawowk/sentinel-bootloader sdk/sentinel_app (the radio field, CLKUP-3772; radio_min, launcher issue 182). Do not edit here; change it there. */
 /*
  * Sentinel app information: where an app lives on GitHub, read by Sentinel Bootloader from
  * the image itself so that it can offer updates however the app was installed (SD card,
@@ -33,9 +33,18 @@
  *     SENTINEL_APP_INFO_RADIO("https://github.com/<owner>/<repo>", "<asset>.bin", "sentinel-radio");
  *
  *   radio  The C5 image: "sentinel-radio" (Sentinel's radio service, what sapp_radio talks
- *          to), "janos", or the id of another image the launcher knows: 1 to 31 of a-z,
- *          0-9 and '-', not starting with '-' (anything else is ignored). "" (the
- *          two-argument form): the launcher leaves the C5 as it is.
+ *          to), "sentinel-radio-mesh", "janos", "thread-rcp", "sentinel-zigbee", or the id of
+ *          another image the launcher knows: 1 to 31 of a-z, 0-9 and '-', not starting with '-'
+ *          (anything else is ignored). "" (the two-argument form): the launcher leaves the C5
+ *          as it is.
+ *
+ * An app that needs a certain release of that image names the oldest one that will do:
+ *
+ *     SENTINEL_APP_INFO_RADIO_MIN("https://github.com/<owner>/<repo>", "<asset>.bin", "sentinel-radio-mesh", "v0.31.0");
+ *
+ *   radio_min  A release tag of at most 15 characters. When the C5 runs an older one, launchers from v0.1.31 on
+ *              look for a newer one before the app starts. Without Wi-Fi the app starts all the same, and
+ *              the start says that the image is too old: check the image's capabilities in the app too.
  *
  * The format is fixed (docs/app-authors.md, "Say where your app lives"). It sits at
  * SENTINEL_APP_INFO_OFFSET from the start of the image, straight after esp_app_desc_t, in the
@@ -46,7 +55,7 @@
 #include <stdint.h>
 
 #define SENTINEL_APP_INFO_MAGIC     0x50414E53u     /* "SNAP" */
-#define SENTINEL_APP_INFO_VERSION   2               /* 2 added `radio`; launchers read 1 as well */
+#define SENTINEL_APP_INFO_VERSION   3               /* 2 added `radio`, 3 `radio_min`; launchers read all */
 /* esp_image_header_t (24) + esp_image_segment_header_t (8) + esp_app_desc_t (256) */
 #define SENTINEL_APP_INFO_OFFSET    0x120
 
@@ -57,7 +66,8 @@ typedef struct {
     char repo[120];             /* "https://github.com/<owner>/<repo>", NUL-terminated    */
     char asset[64];             /* release file to update from, or "", NUL-terminated     */
     char radio[32];             /* version 2: companion radio (ESP32-C5) image, or ""     */
-    uint32_t reserved[8];       /* zero                                                   */
+    char radio_min[16];         /* version 3: the oldest release of it that will do, or "" */
+    uint32_t reserved[4];       /* zero                                                   */
 } sentinel_app_info_t;
 
 #ifdef __cplusplus
@@ -69,10 +79,13 @@ _Static_assert(sizeof(sentinel_app_info_t) == 256, "sentinel_app_info_t is a fix
 #endif
 
 /* A string too long for its field is a compile error in C++ and a warning in C. */
-#define SENTINEL_APP_INFO_RADIO(repo_url, asset_name, radio_image)                                       \
+#define SENTINEL_APP_INFO_RADIO_MIN(repo_url, asset_name, radio_image, oldest_version)                   \
     SENTINEL_APP_INFO_LINKAGE const sentinel_app_info_t sentinel_app_info                                \
         __attribute__((section(".rodata_custom_desc"), used, aligned(4))) = {                            \
             SENTINEL_APP_INFO_MAGIC, SENTINEL_APP_INFO_VERSION, (uint16_t)sizeof(sentinel_app_info_t),   \
-            repo_url, asset_name, radio_image, {0}}
+            repo_url, asset_name, radio_image, oldest_version, {0}}
+
+#define SENTINEL_APP_INFO_RADIO(repo_url, asset_name, radio_image)                                       \
+    SENTINEL_APP_INFO_RADIO_MIN(repo_url, asset_name, radio_image, "")
 
 #define SENTINEL_APP_INFO(repo_url, asset_name) SENTINEL_APP_INFO_RADIO(repo_url, asset_name, "")

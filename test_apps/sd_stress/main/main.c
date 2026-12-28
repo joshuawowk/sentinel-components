@@ -5,7 +5,8 @@
  *   starts N        restart the app N times; each start mounts the card and starts Wi-Fi together. The count is kept in the
  *                   settings. Stops at the first card in SPI mode or without a mount. "starts" shows the result.
  *   mounts N        unmount and mount N times, with the clock divider set before each mount as a fresh start has it
- *   mounts N wifi   the same with Wi-Fi scanning, and the divider as it is
+ *   mounts N wifi   the same with Wi-Fi scanning, and the divider as it is; a scan must still end after the last mount
+ *   fix on|off      only built with -D FIX=1 (idf_fixes/esp_driver_sdmmc): the driver fixes on or off
  *   stall           stop the controller's clock by hand, then mount: with sd_bus.c it must be repaired
  *   stall wifi      the same between two scans, then scan: a command to the C6 hangs, as one to the card does in the real fault.
  *                   (Stopped while ESP-Hosted only waits for the C6, it is noticed with the next thing sent.)
@@ -34,6 +35,10 @@
 #include "sapp.h"
 #include "sapp_console.h"
 #include "sapp_net.h"
+#if __has_include("sdmmc_fix.h")
+#include "sdmmc_fix.h"
+#define HAVE_SDMMC_FIX 1
+#endif
 
 /* As in board.h; declared here so that the app also builds against components from before sd_bus.c. */
 typedef struct {
@@ -65,7 +70,24 @@ static void show(void)
     console_line("card %s, repairs: %s clock %u reset %u failed %u, scans %u errors %u, blocks written %u errors %u", card(),
                  repairs_api ? "built in," : "NOT BUILT IN,", r.clock, r.reset, r.failed, (unsigned)s_scans,
                  (unsigned)s_scan_errors, (unsigned)s_blocks, (unsigned)s_write_errors);
+#ifdef HAVE_SDMMC_FIX
+    sdmmc_fix_stats_t f;
+    sdmmc_fix_get_stats(&f);
+    console_line("driver fix %s: SDIO interrupts after the card's slot was removed %u", f.on ? "on" : "off",
+                 (unsigned)f.io_no_slot);
+#endif
 }
+
+#ifdef HAVE_SDMMC_FIX
+static void cmd_fix(int argc, char **argv)
+{
+    if (argc > 1) {
+        sdmmc_fix_set_on(!strcmp(argv[1], "on"));
+    }
+    show();
+    console_ok("fix");
+}
+#endif
 
 static void scan_task(void *arg)
 {
@@ -162,6 +184,11 @@ static void cmd_mounts(int argc, char **argv)
         }
     }
     repairs_t r = repairs();
+    if (wifi && !wifi_runs()) {
+        show();
+        console_err("mounts: FAULT: %u mounts good, but no scan ends any more", good);
+        return;
+    }
     show();
     console_ok("mounts: %u good, %u slower than 500 ms, longest %u ms, repairs %u", good, slow, max,
                r.clock + r.reset - before.clock - before.reset);
@@ -339,6 +366,9 @@ void app_main(void)
     console_register("tospi", "tospi yes: the card into SPI mode, until its power is cut", cmd_tospi);
     console_register("cut", "cut: reset the chip at once, as after a crash", cmd_cut);
     console_register("card", "card: mount, and show the state and the repairs", cmd_card);
+#ifdef HAVE_SDMMC_FIX
+    console_register("fix", "fix [on|off]: the SD/SDIO driver fixes", cmd_fix);
+#endif
     int left = (int)cfg_get_int("st_left", 0);
     if (left > 0) {
         one_start(left);
