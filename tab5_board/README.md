@@ -12,10 +12,16 @@ here first. The launcher consumes it through the sentinel-components submodule, 
 - Builds on ESP-IDF v5.4.1 and v6.1 (the display code is guarded where 6.1 renamed the DPI API).
 - `tools/gen_panel_tables.py` regenerates `panel_tables.c` from M5Stack's M5Tab5-UserDemo; the
   generated file is committed.
-- **The SD card** (`sd_retry.c`). A write that failed is always reported as failed: ESP-IDF 6.1 and 6.1.1 can report a failed
-  multi-block write as done, in SD and in SPI mode. This holds for every caller of `sdmmc_write_sectors()` in the app. A card
-  in SPI mode is brought out of a failed transfer, and the transfer is made again, up to three times; when internal memory
-  is short, for up to 2 s. A call can take that much longer.
+- **The SD card** (`sd_retry.c`, `sd_wraps.c`). A write that failed is always reported as failed: ESP-IDF 6.1 and 6.1.1 can
+  report a failed multi-block write as done, in SD and in SPI mode, and no version looks at the errors in the card's status
+  after a write in SD mode. This holds for every caller of `sdmmc_write_sectors()` in the app. A card in SPI mode is brought
+  out of a failed transfer, and the transfer is made again, up to three times. When internal memory is short, it waits for up
+  to 2 s, with ESP-IDF 6 and later only: before that, the driver loses memory with each try, so the call fails at once.
+  A call can take that much longer. It takes about 0.5 KB of internal memory (472 bytes in the Files app). Build releases with
+  ESP-IDF 6.1.1: 6.1.0 can crash in the SPI driver when memory is short.
+- `sd_wraps.c` is linked into every app that uses this component (`-u`), because its `--wrap` options hold for the whole app.
+  `test_apps/wraps` checks that an app without a card links. `BOARD_SD_FAULTS` is for test builds: the app then has to
+  define the two functions in `sd_wraps.h` that make transfers fail.
 - Hardware facts and their sources are in the tab5-re research notes,
   `docs/research/hardware-from-source.md` (not public).
 - `sapp_core` vendors `sentinel_log.h` and `sn_logring.c` from the launcher's sentinel_core at

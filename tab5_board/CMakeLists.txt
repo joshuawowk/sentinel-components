@@ -1,4 +1,4 @@
-idf_component_register(SRCS "board.c" "display.c" "keyboard.c" "sd.c" "sd_bus.c" "sd_retry.c" "sd_wake.c" "bus_quiet.c" "shutdown.c" "touch_io.c" "panel_tables.c"
+idf_component_register(SRCS "board.c" "display.c" "keyboard.c" "sd.c" "sd_bus.c" "sd_retry.c" "sd_wake.c" "sd_wraps.c" "bus_quiet.c" "shutdown.c" "touch_io.c" "panel_tables.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "."
                        REQUIRES esp_driver_i2c
@@ -12,10 +12,13 @@ set(sd_wraps sdmmc_host_do_transaction)
 if(IDF_VERSION_MAJOR LESS 6)
     list(APPEND sd_wraps sdmmc_host_set_card_clk sdmmc_host_init_slot)
 endif()
-# The card's writes go through sd_retry.c: a failed one stays failed (ESP-IDF 6.1 and 6.1.1), and over SPI it waits for memory.
-list(APPEND sd_wraps sdmmc_write_sectors spi_device_transmit spi_device_polling_transmit)
 foreach(f ${sd_wraps})
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
 endforeach()
 # The DMA bus is quiet before every restart, and tested at every start (bus_quiet.c). Nothing else may refer to it.
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u board_bus_quiet" "-Wl,--wrap=esp_restart_noos" "-Wl,--wrap=esp_reset_reason")
+# The card's writes and the SPI transfers go through sd_wraps.c, those of the whole app: linked always, see there.
+foreach(f sdmmc_write_sectors spi_device_transmit spi_device_polling_transmit)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
+endforeach()
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-u __wrap_sdmmc_write_sectors")

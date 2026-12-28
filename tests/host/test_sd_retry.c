@@ -177,10 +177,6 @@ static void kept(void)
         const int why[] = {NO_MEM, CRC, WRITE_ERROR};   /* no memory for too long; the bus, each time; the card says so */
         for (int i = 0; i < 3; i++) {
             host_t h = {.spi = spi, .card = {.fails = 100, .first = why[i], .data = true}};
-            /* sd_write_end() has run when memory gave out (sd_retry.c does it within the write) */
-            if (spi && why[i] == NO_MEM) {
-                h.card.data = false;
-            }
             const int driver = idf_write(&h);
             CHECK_EQ(driver, 0);                        /* the driver's fault: the error is gone */
             CHECK_EQ(sd_keep_result(&h.keep, driver), why[i]);
@@ -201,10 +197,49 @@ static void kept(void)
     CHECK_EQ(k.err, 0);
 }
 
+/* What a card in SD mode says after a write (CMD13). */
+static void status(void)
+{
+    CHECK(!sd_status_failed(0x00000900));       /* ready, transfer state */
+    CHECK(!sd_status_failed(0x00000E00));       /* still programming */
+    CHECK(!sd_status_failed(0x80000900));       /* read ahead past the end */
+    CHECK(!sd_status_failed(0x00C00920));       /* about the command before; expects an application command */
+    for (int bit = 0; bit < 32; bit++) {
+        const bool error = bit == 30 || bit == 29 || bit == 26 || (bit >= 19 && bit <= 21);
+        CHECK_EQ(sd_status_failed(0x900u | 1u << bit), error);
+    }
+}
+
+#if SD_RETRY_MS == 0
+/* Before ESP-IDF 6: nothing waits for memory, but the card is still brought out of the transfer, and bus errors are repeated. */
 int main(void)
 {
     writes();
     kept();
+    status();
+    card_t c = {.fails = 1, .first = NO_MEM};
+    CHECK_EQ(go(&c, 18, 1024), NO_MEM);
+    CHECK(c.runs == 1 && c.waits == 0 && c.stops == 1 && !c.sending);
+    c = (card_t){.fails = 1, .first = NO_MEM};
+    CHECK_EQ(go(&c, 13, 0), NO_MEM);
+    CHECK(c.runs == 1 && c.stops == 0);
+    c = (card_t){.fails = 3, .first = TIMEOUT};
+    CHECK_EQ(go(&c, 18, 1024), 0);
+    CHECK_EQ(c.runs, 4);
+    c = (card_t){.fails = 100, .first = NO_MEM, .data = true};
+    CHECK_EQ(sd_retry_write(&ops, &c, NO_MEM), NO_MEM);
+    CHECK(c.runs == 1 && c.stops == 1 && !c.sending);
+    c = (card_t){.fails = 1, .first = TIMEOUT, .after = 1, .then = NO_MEM, .data = true};     /* memory gives out on a repeat */
+    CHECK_EQ(sd_retry_write(&ops, &c, NO_MEM), NO_MEM);
+    CHECK(c.runs == 2 && c.stops == 2 && !c.sending);
+    return DONE();
+}
+#else
+int main(void)
+{
+    writes();
+    kept();
+    status();
     card_t c = {0};
     CHECK_EQ(go(&c, 18, 16384), 0);
     CHECK_EQ(c.runs, 1);
@@ -274,7 +309,7 @@ int main(void)
     CHECK_EQ(c.runs, 2);
     c = (card_t){.fails = 100, .first = NO_MEM, .data = true};
     CHECK_EQ(sd_retry_write(&ops, &c, NO_MEM), NO_MEM);
-    CHECK_EQ(c.runs, 1);
+    CHECK(c.runs == 1 && c.stops == 1 && !c.sending);
     c = (card_t){.data = true};
     CHECK_EQ(sd_retry_write(&ops, &c, NO_MEM), 0);
     CHECK(c.runs == 1 && c.stops == 0);
@@ -288,3 +323,4 @@ int main(void)
     }
     return DONE();
 }
+#endif

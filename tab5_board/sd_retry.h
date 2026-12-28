@@ -12,7 +12,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define SD_RETRY_MS       2000    /* how long a read is tried again */
+#ifndef SD_RETRY_MS
+#define SD_RETRY_MS       2000    /* how long a transfer waits for memory; 0: not at all */
+#endif
 #define SD_RETRY_STEP_MS  20
 
 typedef struct {
@@ -22,9 +24,10 @@ typedef struct {
     int64_t (*now_ms)(void *ctx);
 } sd_retry_ops_t;
 
-/* What may be made again: the two block reads (CMD17, CMD18) and the status (CMD13, which moves no data; with data
- * the same number is another command). The driver asks for the status after each write, and a failed answer fails the write. Never a write as a whole: a card left in the middle of one takes a repeated command
- * for data. Its single transfers are repeated instead, below. */
+/* What may be made again: the two block reads (CMD17, CMD18) and the status (CMD13, which moves no data; with data the
+ * same number is another command). The driver asks for the status after each write, and a failed answer fails the write.
+ * Never a write as a whole: a card left in the middle of one takes a repeated command for data. sd_retry_write() ends the
+ * write first. */
 static inline bool sd_retry_is_read(uint32_t opcode, uint32_t datalen)
 {
     return opcode == 17 || opcode == 18 || (opcode == 13 && datalen == 0);
@@ -34,10 +37,10 @@ static inline bool sd_retry_is_read(uint32_t opcode, uint32_t datalen)
 #define SD_RETRY_OTHER_MS 1000    /* and none after this: a card that was pulled out answers nothing */
 
 /*
- * Run a transaction and, when it is a read or the status, run it again after a failure: for want of memory until it works or SD_RETRY_MS
- * are over, for another error up to SD_RETRY_TRIES times. Returns 0, or the first error. Once memory has failed a
- * read, any later error is repeated as long. A block read that failed for good is stopped too: the card may still be
- * sending, and would spoil what comes next.
+ * Run a transaction and, when it is a read or the status, run it again after a failure: for want of memory until it
+ * works or SD_RETRY_MS are over, for another error up to SD_RETRY_TRIES times. Returns 0, or the first error. Once
+ * memory has failed a read, any later error is repeated as long. A block read that failed for good is stopped too: the
+ * card may still be sending, and would spoil what comes next.
  */
 static inline int sd_retry(const sd_retry_ops_t *ops, void *ctx, uint32_t opcode, uint32_t datalen, int no_mem)
 {
@@ -63,16 +66,16 @@ static inline int sd_retry(const sd_retry_ops_t *ops, void *ctx, uint32_t opcode
 }
 
 /* The same for a write: `stop` ends what the card still waits for (sd_write_end()). A write that ran out of memory
- * has waited for it already, transfer by transfer, and is not repeated. The time limit starts with the first bus error:
- * that wait does not count. */
+ * has waited for it already, transfer by transfer, and is not repeated, but the card is brought out of it too. The time
+ * limit starts with the first bus error: that wait does not count. */
 static inline int sd_retry_write(const sd_retry_ops_t *ops, void *ctx, int no_mem)
 {
     const int first = ops->run(ctx);
     const int64_t end = ops->now_ms(ctx) + SD_RETRY_OTHER_MS;
     int err = first;
-    for (int tries = 1; err != 0 && err != no_mem; tries++) {
+    for (int tries = 1; err != 0; tries++) {
         ops->stop(ctx);             /* after the last try too: only this write is to fail, not the card */
-        if (tries >= SD_RETRY_TRIES || ops->now_ms(ctx) >= end) {
+        if (err == no_mem || tries >= SD_RETRY_TRIES || ops->now_ms(ctx) >= end) {
             break;
         }
         err = ops->run(ctx);
@@ -154,4 +157,17 @@ static inline void sd_keep_note(sd_keep_t *k, uint32_t opcode, uint32_t datalen,
 static inline int sd_keep_result(const sd_keep_t *k, int driver)
 {
     return driver != 0 ? driver : k->err;
+}
+
+/*
+ * The status (CMD13) of a card in SD mode after a write. ESP-IDF looks only at whether the card is ready, but some errors
+ * are reported nowhere else, and reading clears them. Bits 30 and 29: address and length; 26: write protection; 21, 20 and
+ * 19: ECC, controller, other. Not bit 31, "out of range": a card may set it for reading ahead at its end, and the driver
+ * checks the range itself. Not bits 23 and 22, which are about the command before.
+ */
+#define SD_STATUS_FAILED ((1u << 30) | (1u << 29) | (1u << 26) | (1u << 21) | (1u << 20) | (1u << 19))
+
+static inline bool sd_status_failed(uint32_t r1)
+{
+    return (r1 & SD_STATUS_FAILED) != 0;
 }
