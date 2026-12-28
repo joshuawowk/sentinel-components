@@ -503,6 +503,9 @@ static esp_err_t join(const char *ssid, const char *pass)
     strlcpy((char *)wc.sta.password, pass ? pass : "", sizeof(wc.sta.password));
     wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    /* A near access point that still has this Tab5 on its list (it went away without a goodbye: reset, power cut)
+     * refuses the first attempt. Without retries the radio then takes the network's next one, however far. */
+    wc.sta.failure_retry_cnt = 2;
     if (ssid != s_ssid) {
         strlcpy(s_ssid, ssid, sizeof(s_ssid));
     }
