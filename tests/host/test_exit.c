@@ -97,10 +97,14 @@ static uintptr_t s_me = 1;
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (TaskHandle_t)s_me; }
 static jmp_buf s_other;
 static int s_waits, s_wait_max;
+static bool s_watched;                      /* the task watchdog watches task 2, as Audio Toolkit's UI task */
+esp_err_t esp_task_wdt_status(TaskHandle_t t) { (void)t; return s_watched && s_me == 2 ? ESP_OK : ESP_FAIL; }
+esp_err_t esp_task_wdt_delete(TaskHandle_t t) { (void)t; CHECK(s_me == 2); s_watched = false; return ESP_OK; }
 void vTaskDelay(TickType_t t)
 {
     (void)t;
     if (s_me == 2 && s_waits < s_wait_max) {
+        CHECK(!s_watched);                  /* it would go off during the wait */
         if (++s_waits == 3 && s_wait_max == 3) {
             longjmp(s_other, 1);            /* back to the first task */
         }
@@ -252,14 +256,15 @@ int main(void)
 
     /* Two tasks leave at once: the exit functions run once, and the second task only waits. */
     s_wait_max = 3;
+    s_watched = true;
     LEAVE(sapp_on_exit(other_leaves); sapp_return_to_launcher());
     STEPS(CAM "late app-saves erase-otadata " UI "delay restart " QUIET "cpu-reset");
     CHECK(s_waits == 3 && s_me == 1);
-    /* The first one hangs (on the lock the second holds, say): after 10 s the second leaves without them. */
+    /* The first one hangs (on the lock the second holds, say): after 20 s the second leaves without them. */
     s_wait_max = LEAVE_WAIT_MS / 100;
     LEAVE(s_leaver = (TaskHandle_t)1; s_me = 2; sapp_return_to_launcher());
     STEPS("erase-otadata " UI "delay restart " QUIET "cpu-reset");
-    CHECK(s_waits == s_wait_max);
+    CHECK(LEAVE_WAIT_MS >= 20000 && s_waits == s_wait_max);
     s_me = 1;
     /* An exit function that leaves by itself does not wait for itself. */
     LEAVE(sapp_on_exit(leaves_again); sapp_return_to_launcher());

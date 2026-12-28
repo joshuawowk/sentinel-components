@@ -24,10 +24,10 @@ Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "
 7. **The "Remote" sign** comes by itself: 16 px high at the top left, above the header's buttons, takes no taps. A screen of the app's own keeps that
    place free (x 24 to 130, y 0 to 16). It is on `lv_layer_sys()`: leave that layer's children alone. An app that draws the panel itself
    under `gfx_pause(true)` (an emulator, say) never shows it: draw a sign of its own while `sapp_remote_active()`.
-8. **Ports:** 443 and control port 32771 are taken. A second HTTPS server needs another port and its own `ctrl_port` (sapp_mirror: 8443, 32770),
-   or it does not start; check its return value.
+8. **Ports:** 443 and control port 32771 are taken: a second HTTPS server with either does not start (sapp_mirror has 8443 and 32770).
 9. **Stopping** is not needed on the way out. `sapp_remote_stop()` waits for requests that may wait for `gfx_lock`: never call it
-   while holding that, so not from an LVGL callback, nor from an `/app/` handler.
+   while holding that, so not from an LVGL callback or an `/app/` handler. All `sapp_on_exit()` functions together must take under 20 s:
+   Return on the screen and from the phone can come at once, and the second one waits no longer.
 10. **Notes and README:** what the phone gets, where it goes, and that nothing listens with web control off.
 
 ## Memory
