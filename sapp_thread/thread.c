@@ -498,6 +498,11 @@ static void energy_cb(otEnergyScanResult *r, void *arg)
 int sth_energy_scan(uint32_t mask, uint16_t ms, sth_energy_t *out, int max, uint32_t timeout_ms)
 {
     rows_t c = {.out = out, .max = out ? max : 0};
+    /* OpenThread puts its default in for 0 only on an active scan. An energy scan of 0 ms reads the RSSI
+     * once per channel, without waiting for the radio to measure there. */
+    if (!ms) {
+        ms = 300;
+    }
     if (!op_begin()) {
         return -1;
     }
