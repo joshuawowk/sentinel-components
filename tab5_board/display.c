@@ -19,6 +19,7 @@
 #include "esp_log.h"
 #include "board.h"
 #include "board_priv.h"
+#include "touch_io.h"
 
 static const char *TAG = "display";
 
@@ -477,6 +478,19 @@ esp_err_t board_display_test_pattern(int type)
 
 /* ---------------------------------------------------------------- touch */
 
+/*
+ * How long a touch transfer may take. ESP-IDF 6.1 has a field for it, and 0 there means "wait forever": a bus that
+ * hangs then stopped the UI task for good, with the screen lock held. ESP-IDF 5.4 has no such field and always waits.
+ */
+static void touch_io_timeout(esp_lcd_panel_io_i2c_config_t *cfg)
+{
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+    cfg->transaction_timeout_ms = TOUCH_XFER_MS;
+#else
+    (void)cfg;
+#endif
+}
+
 esp_err_t board_touch_init(void)
 {
     if (s_touch) {
@@ -493,6 +507,7 @@ esp_err_t board_touch_init(void)
         esp_lcd_panel_io_i2c_config_t io_cfg = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
         io_cfg.dev_addr = ADDR_GT911;
         io_cfg.scl_speed_hz = 400000;
+        touch_io_timeout(&io_cfg);
         ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(board_i2c(), &io_cfg, &io), TAG, "touch io");
         static esp_lcd_touch_io_gt911_config_t gt = {.dev_addr = ADDR_GT911};
         cfg.driver_data = &gt;
@@ -500,15 +515,48 @@ esp_err_t board_touch_init(void)
     } else {
         esp_lcd_panel_io_i2c_config_t io_cfg = ESP_LCD_TOUCH_IO_I2C_ST7123_CONFIG();
         io_cfg.scl_speed_hz = 400000;
+        touch_io_timeout(&io_cfg);
         ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(board_i2c(), &io_cfg, &io), TAG, "touch io");
+        touch_io_guard_st712x(io);
         ESP_RETURN_ON_ERROR(esp_lcd_touch_new_i2c_st7123(io, &cfg, &s_touch), TAG, "st7123 touch");
     }
     return ESP_OK;
 }
 
+/*
+ * One read of the controller; a failed one counts as "no contact". A controller that does not answer is then tried
+ * once a second, so the UI task does not spend its time waiting. The drivers log three lines for each failed read:
+ * from the third in a row they are quiet, until one works.
+ */
+static bool touch_read_data(void)
+{
+    static touch_health_t health;
+    if (!touch_health_due(&health, pdTICKS_TO_MS(xTaskGetTickCount()))) {
+        return false;
+    }
+    bool ok = esp_lcd_touch_read_data(s_touch) == ESP_OK;
+    touch_change_t change = touch_health_result(&health, ok, pdTICKS_TO_MS(xTaskGetTickCount()));
+    if (change != TOUCH_SAME) {
+        static const char *const tags[] = {"GT911", "ST7123", "lcd_panel.io.i2c"};      /* only touch uses the last one */
+        static esp_log_level_t was[3];
+        for (int i = 0; i < 3; i++) {
+            if (change == TOUCH_LOST) {
+                was[i] = esp_log_level_get(tags[i]);
+            }
+            esp_log_level_set(tags[i], change == TOUCH_LOST ? ESP_LOG_NONE : was[i]);
+        }
+        if (change == TOUCH_LOST) {
+            ESP_LOGE(TAG, "the touch controller does not answer; trying once a second");
+        } else {
+            ESP_LOGW(TAG, "the touch controller answers again");
+        }
+    }
+    return ok;
+}
+
 int board_touch_points(board_touch_pt_t *pts, int max)
 {
-    if (!s_touch || max < 1 || esp_lcd_touch_read_data(s_touch) != ESP_OK) {
+    if (!s_touch || max < 1 || !touch_read_data()) {
         return 0;
     }
     esp_lcd_touch_point_data_t pt[BOARD_TOUCH_MAX];

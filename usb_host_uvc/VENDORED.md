@@ -31,7 +31,24 @@ whenever a header's timestamp held 0xFF the JPEG decoders stopped at a bogus mar
   the state machine expecting a header next (it expected plain data, which appended the next
   header to the frame).
 
-Upstream: [espressif/esp-usb#651](https://github.com/espressif/esp-usb/issues/651) reports the same
+## A second patch: a camera that stops answering (marked "Sentinel patch")
+
+`uvc_host_usb_ctrl()` gave up on a control request after 5 s but left it in flight. Closing the device then hit
+`assert(num_ctrl_xfers_inflight == 0)` in `usbh_dev_close()` (espressif/usb 1.6.1), and when the request came back
+its semaphore was one ahead, so every later request ended before it had run. A client cannot end a request on
+endpoint 0 itself: `usb_host_endpoint_halt()` refuses that endpoint.
+
+- `uvc_host.c`: the driver keeps track of the request that timed out. Until it is back, other control requests fail
+  at once with `ESP_ERR_TIMEOUT`, and its semaphore is taken before the next one is sent.
+- `uvc_host.c`: closing the device waits up to 1 s for the request. After that the device stays open in the USB host
+  library, and the callback closes it when the request comes back: when the camera answers after all, or is unplugged.
+- `uvc_host_uninstall()` returns `ESP_ERR_NOT_FINISHED` while such a request is out.
+
+Tested by `tests/host/test_uvc_ctrl.c`. Not reported upstream.
+
+## Upstream
+
+The first patch: [espressif/esp-usb#651](https://github.com/espressif/esp-usb/issues/651) reports the same
 bug (a UGREEN card with 16384-byte payloads); our comment there adds the MS2130 and the edge cases
 that came up in review (a ZLP after a payload that counted out, resynchronising on a short
 transfer). Espressif acknowledged it on 2026-11-16.
