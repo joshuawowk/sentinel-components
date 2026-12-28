@@ -23,6 +23,8 @@ typedef struct {
     uint64_t wait_total_us;
     uint32_t timeouts;      /* the DMA never finished: the transfer failed with ESP_ERR_TIMEOUT */
     uint32_t stray;         /* lone DMA interrupts between transfers (logged as "unhandled" while off) */
+    uint32_t io_no_slot;    /* SDIO interrupts that came after the other slot was removed (ESP-IDF 6.x drops them;
+                             * while off they are dropped here too) */
 } sdmmc_fix_stats_t;
 
 void sdmmc_fix_get_stats(sdmmc_fix_stats_t *out);

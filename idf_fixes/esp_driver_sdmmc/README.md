@@ -37,6 +37,19 @@ Linux's driver for the same controller (dw_mmc) waits for both the DMA's complet
 interrupts) and `sdmmc_fix_set_on(false)`, which restores ESP-IDF's behaviour while still counting,
 for A/B tests on a device. Sentinel KVM shows them with its `sdfix` console command.
 
+## A second bug, ESP-IDF 6.x only: a dropped SDIO interrupt
+
+The controller has one interrupt handler for both slots, and in ESP-IDF 6.x it looks up the slot of the
+last transaction. When that slot has been removed since (the card was unmounted, or its mount failed, and
+nothing went to the C6 yet), the handler clears every pending interrupt and returns: the C6's SDIO
+interrupt is gone, and ESP-Hosted, which waits for it without a time limit, is not woken. 5.4.x wakes the
+waiter whatever the slot.
+
+The fix hands an SDIO interrupt on to the waiter there too, as the handler does otherwise. `io_no_slot`
+counts how often one arrived at that point, also while the fix is off. Found by reading the code for
+sentinel-components issue 158 (Wi-Fi dies when the card is mounted again and again); whether it is the
+cause of that is not shown yet. It reaches only apps that build this copy of the driver.
+
 ## How it is built
 
 `CMakeLists.txt` runs `patch_sdmmc.py` at configure time: it copies ESP-IDF's component from
