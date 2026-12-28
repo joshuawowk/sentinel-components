@@ -204,6 +204,8 @@ static void test_adapters(void)
     CHECK(rroute_adapters(&in, list, 4, out) == 3 && out[0].addr == 4 && out[1].addr == 2 && out[2].addr == 3);
     in.want_vid = 0x1a86;           /* the app's usb_id setting */
     in.want_pid = 0x55d3;
+    CHECK(rroute_adapters(&in, list, 4, out) == 3);     /* saved, but the route is Auto: every adapter */
+    in.setting = RADIO_ROUTE_USB;
     CHECK(rroute_adapters(&in, list, 4, out) == 1 && out[0].addr == 3);
     CHECK(rroute_adapters(&in, list, 0, out) == 0);
 }

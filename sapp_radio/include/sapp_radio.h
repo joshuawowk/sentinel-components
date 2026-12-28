@@ -146,7 +146,7 @@ typedef struct {
     int old_route;          /* the app's own earlier setting as a radio_route_t, if it saved one, else
                              * RADIO_ROUTE_NONE. Carried over once. */
     uint32_t baud;          /* link rate after the hello */
-    uint16_t usb_vid, usb_pid;  /* USB-A: which adapters may hold the C5 (RADIO_USB_ANY or 0, 0: any) */
+    uint16_t usb_vid, usb_pid;  /* the USB-A route only (not Auto): the adapter to use (RADIO_USB_ANY or 0, 0: any) */
 } radio_route_cfg_t;
 
 #define RADIO_ROUTE_CFG_DEFAULT() {                 \

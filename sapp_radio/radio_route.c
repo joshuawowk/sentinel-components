@@ -114,6 +114,8 @@ static bool by_pid(uint16_t vid, uint16_t pid)
 int rroute_adapters(const rroute_in_t *in, const rroute_adapter_t *list, int n, rroute_adapter_t *out)
 {
     int m = 0;
+    /* The id narrows the USB-A route; a saved one must not hide the C5 from Auto. */
+    const bool narrowed = in->setting == RADIO_ROUTE_USB;
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < n; i++) {
             /* One of each CP210x or CH34x: their drivers open the first with the product ID. */
@@ -122,7 +124,9 @@ int rroute_adapters(const rroute_in_t *in, const rroute_adapter_t *list, int n, 
                 again |= by_pid(list[i].vid, list[i].pid) && list[k].vid == list[i].vid && list[k].pid == list[i].pid;
             }
             bool flashed = in->flashed_vid && list[i].vid == in->flashed_vid && list[i].pid == in->flashed_pid;
-            if (!again && flashed == (pass == 0) && rshare_usb_match(in->want_vid, in->want_pid, list[i].vid, list[i].pid)) {
+            if (!again && flashed == (pass == 0) && rshare_usb_match(narrowed ? in->want_vid : RSHARE_USB_ANY,
+                                                                    narrowed ? in->want_pid : RSHARE_USB_ANY, list[i].vid,
+                                                                    list[i].pid)) {
                 out[m++] = list[i];
             }
         }
