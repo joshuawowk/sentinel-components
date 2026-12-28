@@ -187,8 +187,9 @@ static bool usb_ready(void)
             s_cl->baud = SRP_BOOT_BAUD;
             s_cl->rtscts = false;
         }
-        ESP_LOG_LEVEL_LOCAL(s_search && !s_up ? ESP_LOG_DEBUG : ESP_LOG_INFO, TAG, "C5 USB port open: %s (%s)",
-                            ports[i].id, ports[i].name);
+        if (!s_search || s_up) {        /* not at every look for the C5 */
+            ESP_LOGI(TAG, "C5 USB port open: %s (%s)", ports[i].id, ports[i].name);
+        }
         return true;
     }
     return false;
