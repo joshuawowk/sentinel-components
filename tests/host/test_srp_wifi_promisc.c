@@ -9,8 +9,10 @@ static void test_sizes(void)
 {
     CHECK(SRP_T_WIFI_PROMISC_CONFIG == 0x2A && SRP_T_WIFI_PROMISC_RX == 0x2B &&
           SRP_T_WIFI_PROMISC_STATS == 0x2C);
-    CHECK(SRP_WIFI_PROMISC_CONFIG_LEN == 10 && SRP_WIFI_PROMISC_RX_HDR_LEN == 17 &&
+    CHECK(SRP_WIFI_PROMISC_CONFIG_LEN == 10 && SRP_WIFI_PROMISC_RX_HDR_LEN == 18 &&
           SRP_WIFI_PROMISC_STATS_LEN == 14);
+    CHECK(SRP_WIFI_PROMISC_MCS_UNKNOWN == 0xFF && SRP_WIFI_PROMISC_CF_OFF == 0x02 &&
+          SRP_WIFI_PROMISC_RX_F_BAD_FCS == 0x01);
     /* the biggest event fits in one frame */
     CHECK(SRP_WIFI_PROMISC_RX_HDR_LEN + SRP_WIFI_PROMISC_SNAP_MAX <= SRP_MAX_PAYLOAD);
 }
@@ -52,6 +54,10 @@ static void test_config(void)
     srp_wifi_promisc_config_t all = {.channel = 6, .filter_mask = SRP_WIFI_PROMISC_F_ALL};
     CHECK(srp_wifi_promisc_config_put(b, sizeof(b), &all) == SRP_WIFI_PROMISC_CONFIG_LEN);
     CHECK(srp_wifi_promisc_config_get(b, SRP_WIFI_PROMISC_CONFIG_LEN, &q) && q.filter_mask == 0x7F);
+    /* the off switch and hop bit coexist in the flags byte */
+    srp_wifi_promisc_config_t off = {.channel = 6, .flags = SRP_WIFI_PROMISC_CF_OFF | SRP_WIFI_PROMISC_CF_HOP};
+    CHECK(srp_wifi_promisc_config_put(b, sizeof(b), &off) == SRP_WIFI_PROMISC_CONFIG_LEN && b[7] == 0x03);
+    CHECK(srp_wifi_promisc_config_get(b, SRP_WIFI_PROMISC_CONFIG_LEN, &q) && q.flags == 0x03);
 }
 
 static void test_rx(void)
@@ -62,24 +68,25 @@ static void test_rx(void)
     }
     srp_wifi_promisc_rx_t r = {.timestamp_us = 0xFEDCBA98u, .rssi = -73, .noise_floor = -96,
                                .channel = 36, .secondary = SRP_WIFI_PROMISC_SEC_BELOW, .rate = 11,
-                               .sig_mode = 4, .mcs = 7, .bandwidth = 1,
-                               .pkt_type = SRP_WIFI_PROMISC_PKT_DATA, .orig_len = 1200, .cap_len = 128,
+                               .sig_mode = 4, .mcs = SRP_WIFI_PROMISC_MCS_UNKNOWN, .bandwidth = 1,
+                               .pkt_type = SRP_WIFI_PROMISC_PKT_DATA,
+                               .flags = SRP_WIFI_PROMISC_RX_F_BAD_FCS, .orig_len = 1200, .cap_len = 128,
                                .bytes = frame};
     uint8_t b[SRP_WIFI_PROMISC_RX_HDR_LEN + SRP_WIFI_PROMISC_SNAP_MAX + 4];
     CHECK(srp_wifi_promisc_rx_put(b, sizeof(b), &r) == SRP_WIFI_PROMISC_RX_HDR_LEN + 128);
     CHECK(b[0] == 0x98 && b[1] == 0xBA && b[2] == 0xDC && b[3] == 0xFE);
     CHECK(b[4] == (uint8_t)-73 && b[5] == (uint8_t)-96 && b[6] == 36 && b[7] == 2);
-    CHECK(b[8] == 11 && b[9] == 4 && b[10] == 7 && b[11] == 1 && b[12] == 2);
-    CHECK(b[13] == 0xB0 && b[14] == 0x04);      /* orig_len 1200 */
-    CHECK(b[15] == 128 && b[16] == 0);          /* cap_len 128 */
+    CHECK(b[8] == 11 && b[9] == 4 && b[10] == 0xFF && b[11] == 1 && b[12] == 2 && b[13] == 1);
+    CHECK(b[14] == 0xB0 && b[15] == 0x04);      /* orig_len 1200 */
+    CHECK(b[16] == 128 && b[17] == 0);          /* cap_len 128 */
     CHECK(memcmp(b + SRP_WIFI_PROMISC_RX_HDR_LEN, frame, 128) == 0);
 
     srp_wifi_promisc_rx_t g;
     memset(&g, 0, sizeof(g));
     CHECK(srp_wifi_promisc_rx_get(b, SRP_WIFI_PROMISC_RX_HDR_LEN + 128, &g));
     CHECK(g.timestamp_us == 0xFEDCBA98u && g.rssi == -73 && g.noise_floor == -96 && g.channel == 36);
-    CHECK(g.secondary == 2 && g.rate == 11 && g.sig_mode == 4 && g.mcs == 7 && g.bandwidth == 1);
-    CHECK(g.pkt_type == 2 && g.orig_len == 1200 && g.cap_len == 128);
+    CHECK(g.secondary == 2 && g.rate == 11 && g.sig_mode == 4 && g.mcs == 0xFF && g.bandwidth == 1);
+    CHECK(g.pkt_type == 2 && g.flags == SRP_WIFI_PROMISC_RX_F_BAD_FCS && g.orig_len == 1200 && g.cap_len == 128);
     CHECK(g.bytes == b + SRP_WIFI_PROMISC_RX_HDR_LEN && memcmp(g.bytes, frame, 128) == 0);
     /* extra bytes at the end are ignored */
     CHECK(srp_wifi_promisc_rx_get(b, SRP_WIFI_PROMISC_RX_HDR_LEN + 128 + 3, &g) && g.cap_len == 128);
@@ -89,17 +96,22 @@ static void test_rx(void)
     CHECK(srp_wifi_promisc_rx_put(b, sizeof(b), &r) == SRP_WIFI_PROMISC_RX_HDR_LEN + 1);
     CHECK(srp_wifi_promisc_rx_get(b, SRP_WIFI_PROMISC_RX_HDR_LEN + 1, &g) && g.cap_len == 1 &&
           g.bytes[0] == frame[0]);
+    r.orig_len = SRP_WIFI_PROMISC_SNAP_MAX;     /* a full-length frame, all of it kept */
     r.cap_len = SRP_WIFI_PROMISC_SNAP_MAX;
     CHECK(srp_wifi_promisc_rx_put(b, sizeof(b), &r) == SRP_WIFI_PROMISC_RX_HDR_LEN + SRP_WIFI_PROMISC_SNAP_MAX);
     CHECK(srp_wifi_promisc_rx_get(b, SRP_WIFI_PROMISC_RX_HDR_LEN + SRP_WIFI_PROMISC_SNAP_MAX, &g) &&
           g.cap_len == SRP_WIFI_PROMISC_SNAP_MAX);
     CHECK(g.bytes[SRP_WIFI_PROMISC_SNAP_MAX - 1] == frame[SRP_WIFI_PROMISC_SNAP_MAX - 1]);
 
-    /* put refuses 0 bytes, over the hard cap, no pointer, and no room */
+    /* put refuses 0 bytes, over the hard cap, cap_len past orig_len, no pointer, and no room */
     r.cap_len = 0;
     CHECK(srp_wifi_promisc_rx_put(b, sizeof(b), &r) == 0);
     r.cap_len = SRP_WIFI_PROMISC_SNAP_MAX + 1;
     CHECK(srp_wifi_promisc_rx_put(b, sizeof(b), &r) == 0);
+    r.orig_len = 100;
+    r.cap_len = 101;                            /* more captured than the frame is long */
+    CHECK(srp_wifi_promisc_rx_put(b, sizeof(b), &r) == 0);
+    r.orig_len = 1200;
     r.cap_len = 128;
     CHECK(srp_wifi_promisc_rx_put(b, SRP_WIFI_PROMISC_RX_HDR_LEN + 127, &r) == 0);
     r.bytes = NULL;
@@ -112,9 +124,12 @@ static void test_rx(void)
     CHECK(!srp_wifi_promisc_rx_get(b, SRP_WIFI_PROMISC_RX_HDR_LEN - 1, &g));
     CHECK(!srp_wifi_promisc_rx_get(b, SRP_WIFI_PROMISC_RX_HDR_LEN + 127, &g));
     CHECK(!srp_wifi_promisc_rx_get(b, 0, &g));
-    b[15] = 0; b[16] = 0;                       /* cap_len 0 */
+    b[16] = 0; b[17] = 0;                       /* cap_len 0 */
     CHECK(!srp_wifi_promisc_rx_get(b, sizeof(b), &g));
-    srp_put16(b + 15, SRP_WIFI_PROMISC_SNAP_MAX + 1);
+    srp_put16(b + 16, SRP_WIFI_PROMISC_SNAP_MAX + 1);
+    CHECK(!srp_wifi_promisc_rx_get(b, sizeof(b), &g));
+    srp_put16(b + 14, 1200);                    /* orig_len 1200 */
+    srp_put16(b + 16, 1300);                    /* cap_len 1300 > orig_len: refused */
     CHECK(!srp_wifi_promisc_rx_get(b, sizeof(b), &g));
 }
 
@@ -136,14 +151,23 @@ static void test_stats(void)
 
 static void test_channels(void)
 {
+    static const uint8_t us5[] = {36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120,
+                                  124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165, 173, 177};
     for (unsigned ch = 0; ch < 256; ch++) {
-        bool want = (ch >= 1 && ch <= 14) || (ch >= 36 && ch <= 177);
+        bool want = (ch >= 1 && ch <= 11);
+        for (size_t i = 0; i < sizeof(us5); i++) {
+            want = want || ch == us5[i];
+        }
         CHECK(srp_wifi_promisc_channel_ok((uint8_t)ch) == want);
     }
-    CHECK(!srp_wifi_promisc_channel_ok(0) && !srp_wifi_promisc_channel_ok(15) &&
-          !srp_wifi_promisc_channel_ok(35) && !srp_wifi_promisc_channel_ok(178));
-    CHECK(srp_wifi_promisc_channel_ok(1) && srp_wifi_promisc_channel_ok(14) &&
-          srp_wifi_promisc_channel_ok(36) && srp_wifi_promisc_channel_ok(177));
+    /* 2.4 GHz 12-14 and 5 GHz 169 are refused (the US country); non-Wi-Fi numbers too */
+    CHECK(!srp_wifi_promisc_channel_ok(0) && !srp_wifi_promisc_channel_ok(12) &&
+          !srp_wifi_promisc_channel_ok(13) && !srp_wifi_promisc_channel_ok(14) &&
+          !srp_wifi_promisc_channel_ok(35) && !srp_wifi_promisc_channel_ok(37) &&
+          !srp_wifi_promisc_channel_ok(169) && !srp_wifi_promisc_channel_ok(178));
+    CHECK(srp_wifi_promisc_channel_ok(1) && srp_wifi_promisc_channel_ok(11) &&
+          srp_wifi_promisc_channel_ok(36) && srp_wifi_promisc_channel_ok(100) &&
+          srp_wifi_promisc_channel_ok(165) && srp_wifi_promisc_channel_ok(177));
 }
 
 /* --- the Tab5's typed calls, against a fake radio_call() --- */

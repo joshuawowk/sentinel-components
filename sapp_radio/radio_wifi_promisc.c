@@ -13,8 +13,14 @@ int radio_wifi_promisc_config(const srp_wifi_promisc_config_t *want, srp_wifi_pr
     uint8_t req[SRP_WIFI_PROMISC_CONFIG_LEN];
     uint8_t rsp[SRP_WIFI_PROMISC_CONFIG_LEN + 8];
     size_t n = 0;
-    if (!want || !srp_wifi_promisc_channel_ok(want->channel) || want->band > SRP_WIFI_PROMISC_BAND_5G ||
-        want->secondary > SRP_WIFI_PROMISC_SEC_BELOW || srp_wifi_promisc_config_put(req, sizeof(req), want) == 0) {
+    if (!want || srp_wifi_promisc_config_put(req, sizeof(req), want) == 0) {
+        return radio_refused_here();
+    }
+    /* The off switch quiets capture and ignores the channel/band; only a capturing CONFIG is
+     * validated here, so an app can turn capture off with any channel. */
+    if (!(want->flags & SRP_WIFI_PROMISC_CF_OFF) &&
+        (!srp_wifi_promisc_channel_ok(want->channel) || want->band > SRP_WIFI_PROMISC_BAND_5G ||
+         want->secondary > SRP_WIFI_PROMISC_SEC_BELOW)) {
         return radio_refused_here();
     }
     int rc = radio_call(SRP_T_WIFI_PROMISC_CONFIG, req, sizeof(req), rsp, sizeof(rsp), &n, CALL_TIMEOUT_MS);

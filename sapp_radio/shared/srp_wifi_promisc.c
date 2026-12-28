@@ -34,8 +34,8 @@ bool srp_wifi_promisc_config_get(const uint8_t *in, size_t len, srp_wifi_promisc
 
 size_t srp_wifi_promisc_rx_put(uint8_t *out, size_t cap, const srp_wifi_promisc_rx_t *r)
 {
-    if (r->cap_len == 0 || r->cap_len > SRP_WIFI_PROMISC_SNAP_MAX || !r->bytes ||
-        cap < (size_t)SRP_WIFI_PROMISC_RX_HDR_LEN + r->cap_len) {
+    if (r->cap_len == 0 || r->cap_len > SRP_WIFI_PROMISC_SNAP_MAX || r->cap_len > r->orig_len ||
+        !r->bytes || cap < (size_t)SRP_WIFI_PROMISC_RX_HDR_LEN + r->cap_len) {
         return 0;
     }
     srp_put32(out, r->timestamp_us);
@@ -48,8 +48,9 @@ size_t srp_wifi_promisc_rx_put(uint8_t *out, size_t cap, const srp_wifi_promisc_
     out[10] = r->mcs;
     out[11] = r->bandwidth;
     out[12] = r->pkt_type;
-    srp_put16(out + 13, r->orig_len);
-    srp_put16(out + 15, r->cap_len);
+    out[13] = r->flags;
+    srp_put16(out + 14, r->orig_len);
+    srp_put16(out + 16, r->cap_len);
     memcpy(out + SRP_WIFI_PROMISC_RX_HDR_LEN, r->bytes, r->cap_len);
     return (size_t)SRP_WIFI_PROMISC_RX_HDR_LEN + r->cap_len;
 }
@@ -59,8 +60,9 @@ bool srp_wifi_promisc_rx_get(const uint8_t *in, size_t len, srp_wifi_promisc_rx_
     if (len < SRP_WIFI_PROMISC_RX_HDR_LEN) {
         return false;
     }
-    uint16_t cap_len = srp_get16(in + 15);
-    if (cap_len == 0 || cap_len > SRP_WIFI_PROMISC_SNAP_MAX ||
+    uint16_t orig_len = srp_get16(in + 14);
+    uint16_t cap_len = srp_get16(in + 16);
+    if (cap_len == 0 || cap_len > SRP_WIFI_PROMISC_SNAP_MAX || cap_len > orig_len ||
         len < (size_t)SRP_WIFI_PROMISC_RX_HDR_LEN + cap_len) {
         return false;
     }
@@ -74,7 +76,8 @@ bool srp_wifi_promisc_rx_get(const uint8_t *in, size_t len, srp_wifi_promisc_rx_
     r->mcs = in[10];
     r->bandwidth = in[11];
     r->pkt_type = in[12];
-    r->orig_len = srp_get16(in + 13);
+    r->flags = in[13];
+    r->orig_len = orig_len;
     r->cap_len = cap_len;
     r->bytes = in + SRP_WIFI_PROMISC_RX_HDR_LEN;
     return true;
@@ -108,5 +111,19 @@ bool srp_wifi_promisc_stats_get(const uint8_t *in, size_t len, srp_wifi_promisc_
 
 bool srp_wifi_promisc_channel_ok(uint8_t channel)
 {
-    return (channel >= 1 && channel <= 14) || (channel >= 36 && channel <= 177);
+    /* 2.4 GHz: US allows 1-11. */
+    if (channel >= 1 && channel <= 11) {
+        return true;
+    }
+    /* 5 GHz US channels (20 MHz), UNII-1/2A/2C/3 and the UNII-4 pair the driver accepts. */
+    static const uint8_t us5[] = {
+        36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128,
+        132, 136, 140, 144, 149, 153, 157, 161, 165, 173, 177,
+    };
+    for (size_t i = 0; i < sizeof(us5); i++) {
+        if (channel == us5[i]) {
+            return true;
+        }
+    }
+    return false;
 }

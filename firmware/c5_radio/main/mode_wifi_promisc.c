@@ -1,15 +1,24 @@
 /*
  * The Wi-Fi promiscuous (monitor) radio mode of the C5 radio service (modes.h, message types in
  * srp_msg.h and srp_wifi_promisc.h). A separate mode from the Wi-Fi station mode (mode_wifi.c):
- * the C5 goes into monitor mode (unassociated), captures raw 802.11 frames on one channel or
- * while hopping, and sends each to the Tab5. SET_MODE stops whichever mode ran first.
+ * a receive-only Wi-Fi capture mode. The C5 goes into monitor mode (unassociated), captures raw
+ * 802.11 frames on one channel or while hopping, and sends each to the Tab5. SET_MODE stops
+ * whichever mode ran first.
  *
  * Who does what (as in mode_wifi.c):
- *   - The handlers run on the link task. They check, answer and return at once.
- *   - The driver's promiscuous receive callback copies each frame into its wire form and drops
- *     it on a bounded queue, counting what will not fit so it never waits on the link.
- *   - The mode task drains the queue, sends each frame with svc_event(), and advances the
- *     channel when hopping is on.
+ *   - The handlers run on the link task. They check, answer and return at once. Driver calls that
+ *     wait on the Wi-Fi task (set channel, filter, band, promiscuous) are made WITHOUT s_mx held,
+ *     because the receive callback runs on that Wi-Fi task and takes s_mx: holding the lock across
+ *     such a call would deadlock the C5.
+ *   - The driver's promiscuous receive callback copies each frame into its wire form and drops it
+ *     on a bounded queue, counting what will not fit so it never waits on the link.
+ *   - The mode task drains the queue, sends each frame with svc_event(), and advances the channel
+ *     when hopping is on. s_mx guards only the small shared state (the config, the queue handle,
+ *     the hop list), never a driver call.
+ *
+ * Capture does not start on SET_MODE: the mode comes up quiet and starts only when the Tab5 sends
+ * a CONFIG (as the 802.15.4 mode waits for RX on). A CONFIG with SRP_WIFI_PROMISC_CF_OFF, SET_MODE
+ * to another mode, or idle stops it, so a C5 does not flood the link after an app ends.
  */
 #include "sdkconfig.h"
 
@@ -46,13 +55,16 @@ typedef struct {
 } ditem_t;
 
 static svc_t *s_svc;
-static SemaphoreHandle_t s_mx;      /* guards the config, the queue handle and the hop list */
+static SemaphoreHandle_t s_mx;      /* guards the config, the queue handle and the hop list only */
 static SemaphoreHandle_t s_done;    /* the mode task gives it when it has finished */
 static QueueHandle_t s_dq;
 static TaskHandle_t s_task;
 static volatile bool s_quit;
 static bool s_once;                 /* what cannot be undone is set up */
-static bool s_wifi_inited, s_wifi_started, s_promisc_on;
+static bool s_wifi_inited, s_wifi_started, s_cb_set;
+static bool s_wedged;               /* the task did not end: start refuses until a restart */
+static volatile bool s_capturing;   /* promiscuous is enabled (events flow) */
+static volatile bool s_applying;    /* a CONFIG is applying driver settings: the task holds off hopping */
 
 static struct {                     /* under s_mx */
     uint8_t channel;
@@ -74,8 +86,10 @@ static struct {
     uint32_t rx_frames, rx_dropped;
 } s_stats;
 
-static const uint8_t k_ch_2g[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
-static const uint8_t k_ch_5g[] = {36, 40, 44, 48, 149, 153, 157, 161, 165};
+/* The channels the C5 can capture on under the US country (srp_wifi_promisc_channel_ok). */
+static const uint8_t k_ch_2g[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+static const uint8_t k_ch_5g[] = {36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120,
+                                  124, 128, 132, 136, 140, 144, 149, 153, 157, 161, 165, 173, 177};
 
 static uint32_t now_ms(void)
 {
@@ -140,7 +154,8 @@ static wifi_band_mode_t band_mode(uint8_t band)
     }
 }
 
-/* Put the radio on a channel. Call with s_mx held. */
+/* Put the radio on a channel. A driver call that waits on the Wi-Fi task: never call it with s_mx
+ * held (it would deadlock the receive callback, which takes s_mx). */
 static esp_err_t set_channel(uint8_t channel, uint8_t secondary)
 {
     wifi_second_chan_t sec = secondary == SRP_WIFI_PROMISC_SEC_ABOVE ? WIFI_SECOND_CHAN_ABOVE :
@@ -152,14 +167,16 @@ static esp_err_t set_channel(uint8_t channel, uint8_t secondary)
 /* --- the driver's promiscuous receive callback (Wi-Fi task context) --- */
 static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
 {
-    if (!buf) {
+    /* WIFI_PKT_MISC carries only the 64-byte header, no payload (its sig_len is not a byte count
+     * we may read), so skip it: copying sig_len bytes would over-read the C5's heap. */
+    if (!buf || type == WIFI_PKT_MISC) {
         return;
     }
     const wifi_promiscuous_pkt_t *pkt = buf;
     const wifi_pkt_rx_ctrl_t *rc = &pkt->rx_ctrl;
     uint16_t orig = (uint16_t)rc->sig_len;
     if (orig == 0) {
-        return;                     /* a MISC marker with no payload: nothing to send */
+        return;                     /* nothing to send */
     }
     if (low_heap()) {
         count_drop();
@@ -178,11 +195,11 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
     }
     uint8_t pkt_type = type == WIFI_PKT_MGMT ? SRP_WIFI_PROMISC_PKT_MGMT :
                        type == WIFI_PKT_CTRL ? SRP_WIFI_PROMISC_PKT_CTRL :
-                       type == WIFI_PKT_DATA ? SRP_WIFI_PROMISC_PKT_DATA :
-                                               SRP_WIFI_PROMISC_PKT_MISC;
-    /* The ESP32-C5's receive-control header does not carry the legacy sig_mode/MCS/cwb fields:
-     * sig_mode takes the reception format (wifi_rx_bb_format_t), mcs is 0, and bandwidth is a
-     * 20/40 MHz flag from the secondary channel (srp_wifi_promisc.h documents this). */
+                                               SRP_WIFI_PROMISC_PKT_DATA;
+    /* The ESP32-C5's receive-control header carries no legacy sig_mode/MCS/cwb: sig_mode takes the
+     * reception format (wifi_rx_bb_format_t), mcs is "unknown" (the MCS is in HT-/VHT-/HE-SIG,
+     * not decoded here), bandwidth is the receiver's current width, and flags marks a frame the
+     * radio reported as damaged (rx_state != 0; a bad FCS, delivered only with F_FCSFAIL set). */
     srp_wifi_promisc_rx_t r = {
         .timestamp_us = (uint32_t)rc->timestamp,
         .rssi = (int8_t)rc->rssi,
@@ -191,9 +208,10 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type)
         .secondary = (uint8_t)rc->second,
         .rate = (uint8_t)rc->rate,
         .sig_mode = (uint8_t)rc->cur_bb_format,
-        .mcs = 0,
+        .mcs = SRP_WIFI_PROMISC_MCS_UNKNOWN,
         .bandwidth = rc->second ? 1u : 0u,
         .pkt_type = pkt_type,
+        .flags = (uint8_t)(rc->rx_state ? SRP_WIFI_PROMISC_RX_F_BAD_FCS : 0),
         .orig_len = orig,
         .cap_len = cap,
         .bytes = pkt->payload,
@@ -222,19 +240,22 @@ static void mode_task(void *arg)
 {
     (void)arg;
     while (!s_quit) {
-        /* channel hopping */
+        /* channel hopping: pick the next channel under the lock, set it outside the lock */
+        uint8_t next_ch = 0;
+        bool do_hop = false;
+        uint32_t dwell = SRP_WIFI_PROMISC_HOP_DEFAULT;
         take();
-        bool hop = s_cfg.hop && s_hop_n > 1;
-        uint32_t dwell = s_cfg.hop_dwell_ms;
+        if (s_capturing && s_cfg.hop && !s_applying && s_hop_n > 1 &&
+            (int32_t)(now_ms() - s_hop_at) >= 0) {
+            s_hop_i = (uint8_t)((s_hop_i + 1) % s_hop_n);
+            next_ch = s_hop_list[s_hop_i];
+            s_cfg.channel = next_ch;
+            dwell = s_cfg.hop_dwell_ms;
+            do_hop = true;
+        }
         give();
-        if (hop && (int32_t)(now_ms() - s_hop_at) >= 0) {
-            take();
-            if (s_cfg.hop && s_hop_n > 0) {
-                s_hop_i = (uint8_t)((s_hop_i + 1) % s_hop_n);
-                s_cfg.channel = s_hop_list[s_hop_i];
-                set_channel(s_cfg.channel, SRP_WIFI_PROMISC_SEC_NONE);
-            }
-            give();
+        if (do_hop) {
+            set_channel(next_ch, SRP_WIFI_PROMISC_SEC_NONE);
             s_hop_at = now_ms() + (dwell ? dwell : SRP_WIFI_PROMISC_HOP_DEFAULT);
         }
 
@@ -242,13 +263,15 @@ static void mode_task(void *arg)
         if (xQueueReceive(s_dq, &d, pdMS_TO_TICKS(TURN_MS)) == pdTRUE) {
             int more = 8;
             do {
-                if (svc_event(s_svc, SRP_T_WIFI_PROMISC_RX, d.buf, d.len) == 0) {
+                /* On stop, drop what is left instead of flushing it to the link (it would delay
+                 * the next app's hello): free and quit quietly. */
+                if (!s_quit && svc_event(s_svc, SRP_T_WIFI_PROMISC_RX, d.buf, d.len) == 0) {
                     __atomic_add_fetch(&s_stats.rx_frames, 1, __ATOMIC_RELAXED);
-                } else {
+                } else if (!s_quit) {
                     count_drop();
                 }
                 free(d.buf);
-            } while (--more > 0 && xQueueReceive(s_dq, &d, 0) == pdTRUE);
+            } while (!s_quit && --more > 0 && xQueueReceive(s_dq, &d, 0) == pdTRUE);
         }
     }
     xSemaphoreGive(s_done);
@@ -263,6 +286,20 @@ static void mode_task(void *arg)
         }                                                   \
     } while (0)
 
+static size_t config_reply(uint8_t *rsp, size_t cap)
+{
+    take();
+    srp_wifi_promisc_config_t out = {
+        .channel = s_cfg.channel, .secondary = s_cfg.secondary, .band = s_cfg.band,
+        .filter_mask = s_cfg.filter_mask, .snaplen = s_snaplen,
+        .flags = (uint8_t)((s_cfg.hop ? SRP_WIFI_PROMISC_CF_HOP : 0) |
+                           (s_capturing ? 0 : SRP_WIFI_PROMISC_CF_OFF)),
+        .hop_dwell_ms = s_cfg.hop_dwell_ms,
+    };
+    give();
+    return srp_wifi_promisc_config_put(rsp, cap, &out);
+}
+
 static int h_config(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size_t *rsp_len)
 {
     NEED_MODE();
@@ -270,8 +307,23 @@ static int h_config(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, 
     if (!srp_wifi_promisc_config_get(req->payload, req->len, &c)) {
         return bad(s, "config is 10 bytes");
     }
+
+    /* The off switch: stop capturing and quiet the link; nothing else is validated or applied. */
+    if (c.flags & SRP_WIFI_PROMISC_CF_OFF) {
+        if (s_capturing) {
+            esp_wifi_set_promiscuous(false);        /* outside the lock */
+            s_capturing = false;
+        }
+        take();
+        s_cfg.hop = false;
+        give();
+        *rsp_len = config_reply(rsp, cap);
+        return *rsp_len ? SRP_OK : SRP_ERR_INTERNAL;
+    }
+
+    /* Validate everything before touching the driver, so a refused CONFIG changes nothing. */
     if (!srp_wifi_promisc_channel_ok(c.channel)) {
-        return bad(s, "channel 1-14 or 36-177");
+        return bad(s, "channel not allowed in this country (2.4 GHz 1-11, US 5 GHz channels)");
     }
     if (c.band > SRP_WIFI_PROMISC_BAND_5G) {
         return bad(s, "band 0 auto, 1 2.4, 2 5");
@@ -285,22 +337,15 @@ static int h_config(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, 
     }
     uint16_t mask = c.filter_mask ? (uint16_t)(c.filter_mask & SRP_WIFI_PROMISC_F_ALL)
                                   : (uint16_t)SRP_WIFI_PROMISC_F_MGMT;
+    bool hop = (c.flags & SRP_WIFI_PROMISC_CF_HOP) != 0;
     uint16_t dwell = c.hop_dwell_ms ? c.hop_dwell_ms : (uint16_t)SRP_WIFI_PROMISC_HOP_DEFAULT;
     if (dwell < HOP_MIN_MS) {
         dwell = HOP_MIN_MS;
     }
 
-    take();
-    s_cfg.channel = c.channel;
-    s_cfg.secondary = c.secondary;
-    s_cfg.band = c.band;
-    s_cfg.filter_mask = mask;
-    s_cfg.hop = (c.flags & SRP_WIFI_PROMISC_CF_HOP) != 0;
-    s_cfg.hop_dwell_ms = dwell;
-    s_snaplen = snap;
-    build_hop_list(c.band);
-    s_hop_at = now_ms() + dwell;
-
+    /* Apply to the driver OUTSIDE the lock (these calls wait on the Wi-Fi task). Pause hopping so
+     * the mode task does not set the channel from under us. Commit s_cfg only once all succeed. */
+    s_applying = true;
     wifi_promiscuous_filter_t filter = {.filter_mask = mask};
     esp_err_t e = esp_wifi_set_band_mode(band_mode(c.band));
     if (e == ESP_OK) {
@@ -309,17 +354,29 @@ static int h_config(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, 
     if (e == ESP_OK) {
         e = set_channel(c.channel, c.secondary);
     }
-    give();
+    if (e == ESP_OK && !s_capturing) {
+        e = esp_wifi_set_promiscuous(true);
+    }
     if (e != ESP_OK) {
+        s_applying = false;
         return fail(s, "the driver would not take the capture settings");
     }
 
-    srp_wifi_promisc_config_t out = {
-        .channel = c.channel, .secondary = c.secondary, .band = c.band, .filter_mask = mask,
-        .snaplen = snap, .flags = (uint8_t)(s_cfg.hop ? SRP_WIFI_PROMISC_CF_HOP : 0),
-        .hop_dwell_ms = dwell,
-    };
-    *rsp_len = srp_wifi_promisc_config_put(rsp, cap, &out);
+    take();
+    s_cfg.channel = c.channel;
+    s_cfg.secondary = c.secondary;
+    s_cfg.band = c.band;
+    s_cfg.filter_mask = mask;
+    s_cfg.hop = hop;
+    s_cfg.hop_dwell_ms = dwell;
+    s_snaplen = snap;
+    build_hop_list(c.band);
+    s_hop_at = now_ms() + dwell;
+    give();
+    s_capturing = true;
+    s_applying = false;
+
+    *rsp_len = config_reply(rsp, cap);
     return *rsp_len ? SRP_OK : SRP_ERR_INTERNAL;
 }
 
@@ -335,7 +392,7 @@ static int h_stats(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, s
         .rx_dropped = __atomic_load_n(&s_stats.rx_dropped, __ATOMIC_RELAXED),
         .filtered = 0,              /* the driver's hardware filter does the filtering */
         .channel = ch,
-        .receiving = 1,
+        .receiving = s_capturing ? 1u : 0u,
     };
     *rsp_len = srp_wifi_promisc_stats_put(rsp, cap, &st);
     return *rsp_len ? SRP_OK : SRP_ERR_INTERNAL;
@@ -343,22 +400,30 @@ static int h_stats(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, s
 
 /* --- the mode --- */
 
-/* Undo whatever start() got as far as; also what stop() does. Safe to call at any stage. */
+/* Undo whatever start() got as far as; also what stop() does. Safe to call at any stage. Quiets
+ * the link first (stop capturing, stop the task without flushing its backlog) so a mode change
+ * does not delay the next app. */
 static void teardown(void)
 {
-    if (s_promisc_on) {
+    if (s_capturing) {
         esp_wifi_set_promiscuous(false);
-        esp_wifi_set_promiscuous_rx_cb(NULL);
-        s_promisc_on = false;
+        s_capturing = false;
     }
+    if (s_cb_set) {
+        esp_wifi_set_promiscuous_rx_cb(NULL);
+        s_cb_set = false;
+    }
+    bool task_gone = true;
     if (s_task) {
         s_quit = true;
-        if (xSemaphoreTake(s_done, pdMS_TO_TICKS(STOP_WAIT_MS)) == pdTRUE) {
+        task_gone = xSemaphoreTake(s_done, pdMS_TO_TICKS(STOP_WAIT_MS)) == pdTRUE;
+        if (task_gone) {
             ESP_LOGI(TAG, "stopped: %u frames, %u dropped, task stack low mark %u bytes free",
                      (unsigned)s_stats.rx_frames, (unsigned)s_stats.rx_dropped,
                      (unsigned)uxTaskGetStackHighWaterMark(s_task));
         } else {
-            ESP_LOGE(TAG, "the mode task did not stop");
+            ESP_LOGE(TAG, "the capture task did not end");
+            s_wedged = true;        /* the task may still use the queue: leave it, refuse a restart */
         }
         s_task = NULL;
     }
@@ -370,22 +435,27 @@ static void teardown(void)
         esp_wifi_deinit();
         s_wifi_inited = false;
     }
-    take();
-    QueueHandle_t dq = s_dq;
-    s_dq = NULL;
-    give();
-    if (dq) {
-        ditem_t it;
-        while (xQueueReceive(dq, &it, 0) == pdTRUE) {
-            free(it.buf);
+    if (task_gone) {
+        take();
+        QueueHandle_t dq = s_dq;
+        s_dq = NULL;
+        give();
+        if (dq) {
+            ditem_t it;
+            while (xQueueReceive(dq, &it, 0) == pdTRUE) {
+                free(it.buf);
+            }
+            vQueueDelete(dq);
         }
-        vQueueDelete(dq);
     }
 }
 
 static int start(svc_t *s)
 {
     s_svc = s;
+    if (s_wedged) {
+        return fail(s, "capture task stuck; restart the C5");
+    }
     if (low_heap()) {
         return fail(s, "not enough memory for Wi-Fi");
     }
@@ -415,6 +485,8 @@ static int start(svc_t *s)
     s_cfg.hop_dwell_ms = SRP_WIFI_PROMISC_HOP_DEFAULT;
     s_snaplen = CONFIG_C5R_WIFI_PROMISC_SNAPLEN;
     build_hop_list(SRP_WIFI_PROMISC_BAND_AUTO);
+    s_capturing = false;
+    s_applying = false;
     s_quit = false;
     xSemaphoreTake(s_done, 0);
 
@@ -451,27 +523,19 @@ static int start(svc_t *s)
             s_wifi_started = true;
         }
     }
-    wifi_promiscuous_filter_t filter = {.filter_mask = SRP_WIFI_PROMISC_F_MGMT};
-    if (!why && (esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO) != ESP_OK ||
-                 esp_wifi_set_promiscuous_filter(&filter) != ESP_OK ||
-                 esp_wifi_set_promiscuous_rx_cb(promisc_cb) != ESP_OK)) {
+    /* Register the receive callback now, but do not enter promiscuous mode: capture stays off and
+     * the link stays quiet until the Tab5 sends a CONFIG. */
+    if (!why && esp_wifi_set_promiscuous_rx_cb(promisc_cb) != ESP_OK) {
         why = "the driver would not set up the capture";
-    }
-    if (!why && esp_wifi_set_promiscuous(true) != ESP_OK) {
-        why = "the driver would not enter monitor mode";
-    }
-    if (!why) {
-        s_promisc_on = true;
-        if (set_channel(s_cfg.channel, s_cfg.secondary) != ESP_OK) {
-            why = "the driver would not set the channel";
-        }
+    } else if (!why) {
+        s_cb_set = true;
     }
     if (why) {
         ESP_LOGE(TAG, "start failed: %s", why);
         teardown();
         return fail(s, why);
     }
-    ESP_LOGI(TAG, "promiscuous on, channel %u, snaplen %u", s_cfg.channel, (unsigned)s_snaplen);
+    ESP_LOGI(TAG, "ready (quiet until configured)");
     return SRP_OK;
 }
 
