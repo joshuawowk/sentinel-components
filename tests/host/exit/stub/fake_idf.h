@@ -82,6 +82,9 @@ extern uint32_t fake_lp_store[16];
 #define DRAM_ATTR
 #define IRAM_ATTR
 void rv_utils_intr_global_disable(void);
+void esp_rom_delay_us(uint32_t us);
+int esp_cpu_get_core_id(void);
+void esp_cpu_unstall(int core);
 void esp_rom_software_reset_system(void);
 struct fake_lp_aon {
     struct { int usb_otg11_48m_clk_en; } hp_usb_clkrst_ctrl0;

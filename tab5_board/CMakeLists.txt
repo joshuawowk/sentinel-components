@@ -1,9 +1,9 @@
-idf_component_register(SRCS "board.c" "display.c" "keyboard.c" "sd.c" "sd_bus.c" "sd_wake.c" "shutdown.c" "touch_io.c" "panel_tables.c"
+idf_component_register(SRCS "board.c" "display.c" "keyboard.c" "sd.c" "sd_bus.c" "sd_wake.c" "bus_quiet.c" "shutdown.c" "touch_io.c" "panel_tables.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "."
                        REQUIRES esp_driver_i2c
                        PRIV_REQUIRES esp_timer esp_lcd esp_driver_ppa esp_driver_gpio esp_driver_ledc esp_hw_support esp_mm
-                                     fatfs sdmmc esp_driver_sdmmc esp_driver_sdspi esp_driver_spi)
+                                     fatfs sdmmc esp_driver_sdmmc esp_driver_sdspi esp_driver_spi esp_system esp_rom riscv)
 # The SDMMC controller's transactions go through sd_bus.c, those of ESP-Hosted (the ESP32-C6) too.
 set(sd_wraps sdmmc_host_do_transaction)
 if(IDF_VERSION_MAJOR LESS 6)
@@ -12,3 +12,5 @@ endif()
 foreach(f ${sd_wraps})
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
 endforeach()
+# The DMA bus is quiet before every restart, and tested at every start (bus_quiet.c). Nothing else may refer to it.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-u board_bus_quiet" "-Wl,--wrap=esp_restart_noos" "-Wl,--wrap=esp_reset_reason")

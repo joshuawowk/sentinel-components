@@ -8,6 +8,7 @@
 #include "esp_partition.h"
 #include "esp_ota_ops.h"
 #include "esp_attr.h"
+#include "esp_cpu.h"
 #include "esp_rom_sys.h"
 #include "esp_system.h"
 #include "nvs_flash.h"
@@ -120,6 +121,7 @@ bool sapp_under_sentinel(void)
 void camera_exit_stop(void) __attribute__((weak));
 void gfx_exit_hold(void) __attribute__((weak));
 esp_err_t board_on_restart(void (*fn)(void)) __attribute__((weak));
+uint32_t board_bus_quiet(void) __attribute__((weak));
 
 /*
  * Before the first flash write of a way out (an exit function that saves settings, the handoff mailbox,
@@ -159,20 +161,23 @@ static void __attribute__((noreturn)) restart_quietly(void)
  *     reset opens again, and the launcher needs; and the main watchdog's that guards the ROM's start,
  *   - it clears the marker (LP_STORE15), so whatever the reset's reason, the launcher starts and the
  *     crash guard counts nothing,
- *   - it resets the USB controllers and the SD card host, whose resets live in the low-power domain and
- *     whose DMA would otherwise write into the launcher as it starts (a USB host left running, an SD write),
+ *   - it stops the DMA of the USB controllers, the SD card host and the rest of their bus, waits for its end and resets
+ *     them (board_bus_quiet()): it would otherwise write into the launcher as it starts, and a reset in the middle of
+ *     a transfer can leave that bus dead for all that follows,
  *   - it resets the digital core, not only the CPUs: the other peripherals and their DMA stop, as when the
  *     launcher starts an app. The low-power domain stays as it is.
  * In that order: whatever hangs after the marker is cleared, the next boot is the launcher. Registers only,
- * no flash, PSRAM or lock: the cache may be off, and the other core runs on until the core reset. It is not
- * stalled: the stall is a register of the low-power domain, which outlives the core reset, and an app that
- * leaves from core 1 would hand the ROM a core 0 that never starts. Should the core reset not come, the
+ * no flash, PSRAM or lock: the cache may be off, and the other core may be stopped anywhere. board_bus_quiet() stalls
+ * it, so that it starts no transfer; the stall is lifted just before the core reset, because it is a register of the
+ * low-power domain, which outlives that reset, and an app that leaves from core 1 would hand the ROM a core 0 that
+ * never starts. Should the core reset not come, the
  * interrupt watchdog (on in ESP-IDF's defaults) ends the app: its first stage panics on the other core (CPU
- * reset, reason 12, hint 5), the launcher starts and shows a crash; if that core is stuck too, its second
+ * reset, reason 12, hint 5), the launcher starts and shows a crash; if that core is stuck or stalled, its second
  * stage resets the digital core.
  * A panic comes through here too, on its way to the old reset: ESP-IDF has then left its reset hint
  * (bit 31 of LP_STORE6), and the marker must stay for the bootloader to count the crash. In IRAM for the
  * same reason.
+ * The old reset, of the CPUs only, gets a quiet bus too, in a panic as well.
  */
 static DRAM_ATTR bool s_leaving;
 
@@ -186,6 +191,9 @@ void __wrap_esp_restart_noos(void) __attribute__((noreturn));
 void IRAM_ATTR __wrap_esp_restart_noos(void)
 {
     if (!s_leaving || (REG_READ(LP_SYSTEM_REG_LP_STORE6_REG) & 0x80000000u)) {
+        if (board_bus_quiet) {
+            board_bus_quiet();
+        }
         __real_esp_restart_noos();
     }
     rv_utils_intr_global_disable();
@@ -195,9 +203,13 @@ void IRAM_ATTR __wrap_esp_restart_noos(void)
     HP_SYS_CLKRST.soc_clk_ctrl2.reg_timergrp0_apb_clk_en = 1;
     HP_SYS_CLKRST.peri_clk_ctrl20.reg_timergrp0_wdt_clk_en = 1;
     REG_WRITE(LP_SYSTEM_REG_LP_STORE15_REG, 0);
+    if (board_bus_quiet) {
+        board_bus_quiet();
+    }
     sapp_usb_hw_reset();
     LP_AON_CLKRST.hp_sdmmc_emac_rst_ctrl.rst_en_sdmmc = 1;
     LP_AON_CLKRST.hp_sdmmc_emac_rst_ctrl.rst_en_sdmmc = 0;
+    esp_cpu_unstall(!esp_cpu_get_core_id());
     esp_rom_software_reset_system();
     while (1) {
     }
