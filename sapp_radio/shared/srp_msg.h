@@ -121,6 +121,37 @@ enum {
  *   0x29 CONFIG     req: i8 max tx dBm (2-20, 0 for the C5's cap), u8 flags (1 allow power save),
  *                   char[2] ignored.
  *                   reply: the same as applied, with the country code in use.
+ *
+ * Wi-Fi promiscuous mode (SRP_MODE_WIFI_PROMISC), 0x2A-0x2C. Types, structs and codecs:
+ * srp_wifi_promisc.h. A separate mode from SRP_MODE_WIFI: a receive-only Wi-Fi capture
+ * (promiscuous/monitor) mode. The C5 goes into monitor mode (unassociated), captures raw 802.11
+ * frames on one channel (or hops channels), and sends each to the Tab5 as an event. It runs no
+ * connect/netif state machine; SET_MODE stops whichever mode was running first. Every request
+ * answers SRP_ERR_MODE unless the mode runs. The Tab5 does the 802.11 decoding. Capture does not
+ * start on SET_MODE: the mode comes up quiet and begins only when the Tab5 sends a CONFIG, so a
+ * freshly selected mode does not flood the link; a CONFIG with the off bit, or leaving the mode,
+ * stops it. Channels are limited to what the C5's fixed US country allows.
+ *
+ *   0x2A PROMISC_CONFIG req: u8 channel (2.4 GHz 1-11 or a US 5 GHz channel), u8 secondary (0
+ *                     none, 1 above, 2 below), u8 band (0 auto, 1 2.4 GHz, 2 5 GHz), u16
+ *                     filter_mask (SRP_WIFI_PROMISC_F_*; 0: management frames only), u16 snaplen
+ *                     (bytes kept per frame; 0: the C5's default, capped to 1500 and to what one
+ *                     frame can carry), u8 flags (bit 0: hop channels; bit 1: stop capturing and
+ *                     quiet the link), u16 hop_dwell_ms (per channel while hopping; 0: 250).
+ *                     reply: the same, as applied (flags bit 1 set when capture is off). A channel
+ *                     the country does not allow is refused with SRP_ERR_BAD_PAYLOAD; nothing is
+ *                     applied.
+ *   0x2B PROMISC_RX   event only, one per captured frame: u32 timestamp us (the C5's clock, wraps),
+ *                     i8 RSSI dBm, i8 noise floor dBm, u8 channel, u8 secondary, u8 rate (the PHY
+ *                     rate index the C5 reports), u8 sig_mode, u8 mcs (0xFF: the C5 does not report
+ *                     a per-frame MCS), u8 bandwidth (the receiver's width, not the frame's), u8
+ *                     pkt_type (0 mgmt, 1 ctrl, 2 data), u8 flags (bit 0: the radio flagged the
+ *                     frame as damaged/bad FCS), u16 orig_len (the frame's length on air, FCS
+ *                     included), u16 cap_len, then cap_len bytes of the 802.11 frame. cap_len is at
+ *                     most snaplen and at most orig_len; see srp_wifi_promisc.h for the metadata.
+ *   0x2C PROMISC_STATS req: empty. reply: u32 rx_frames (sent to the Tab5), u32 rx_dropped (queue
+ *                     full or low heap), u32 filtered (not used by the C5's hardware filter; 0),
+ *                     u8 channel, u8 receiving (1 while capture is on).
  */
 
 /*
@@ -344,6 +375,7 @@ typedef enum {
     SRP_MODE_ESPNOW = 5,
     SRP_MODE_FPV    = 6,        /* receive an ESP32 camera FPV air unit's video (srp_fpv.h) */
     SRP_MODE_ZIGBEE = 7,        /* the Zigbee stack, in its own C5 image (srp_zigbee.h) */
+    SRP_MODE_WIFI_PROMISC = 8,  /* Wi-Fi monitor mode: raw 802.11 frame capture (srp_wifi_promisc.h) */
 } srp_mode_t;
 
 #define SRP_BAUD_RTSCTS 0x01u
@@ -364,6 +396,7 @@ typedef enum {
 #define SRP_CAP_ZIGBEE  (1u << 12)  /* the Zigbee mode (firmware/c5_zigbee only) */
 #define SRP_CAP_MESH_MODELS (1u << 13)  /* with SRP_CAP_BLE_MESH: MESH_CFG MODEL_SUB_GET, MESH_MSG
                                          * HEALTH_FAULT_TEST / _CLEAR and HEALTH_CURRENT events (srp_ble.h) */
+#define SRP_CAP_WIFI_PROMISC (1u << 14) /* the Wi-Fi promiscuous (monitor) mode (srp_wifi_promisc.h) */
 
 typedef struct {
     uint8_t proto_major;
