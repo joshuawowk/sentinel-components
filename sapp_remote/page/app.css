@@ -31,17 +31,19 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent)}
 input[type=checkbox],input[type=radio],input[type=range],progress{accent-color:var(--accent)}
 input[type=checkbox],input[type=radio]{width:20px;height:20px;min-height:0;padding:0}
 input[type=range]{height:44px;margin:0;padding:0;border:0;background:none}
+input[type=file]{max-width:100%}
+input[type=file]::file-selector-button{margin-right:12px;padding:6px 12px;border:0;border-radius:8px;background:var(--card-hi);color:var(--text);font:inherit;cursor:pointer}
 .card{padding:20px 24px;border:1px solid var(--line);border-radius:16px;background:var(--card)}
 table{width:100%;border-collapse:collapse}
 th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left}
 th{color:var(--muted);font-weight:600}
 .num{text-align:right;font-variant-numeric:tabular-nums}
-.tag{display:inline-block;padding:1px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:12px;white-space:nowrap}
+.tag{display:inline-block;padding:1px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:16px;white-space:nowrap}
 .tag.on{border-color:var(--accent);color:var(--accent)}
 .note,.banner{padding:12px 16px;border:1px solid var(--accent);border-radius:12px;background:var(--card)}
 .note.warn,.banner.warn{border-color:var(--warn);color:var(--text)}
 .note.bad,.banner.bad{border-color:var(--bad);color:var(--text)}
-pre,code{border:1px solid var(--line);border-radius:8px;background:var(--rail);font:13px/1.4 ui-monospace,Menlo,Consolas,monospace}
+pre,code{border:1px solid var(--line);border-radius:8px;background:var(--rail);font:16px/1.4 ui-monospace,Menlo,Consolas,monospace}
 pre{padding:12px;overflow:auto}
 code{padding:1px 6px}
 pre code{padding:0;border:0}
@@ -52,13 +54,12 @@ progress::-moz-progress-bar{background:var(--accent)}
 .meter>*{display:block;height:100%;background:var(--accent)}
 form{display:flex;gap:12px;flex-wrap:wrap}
 input:not([type=checkbox]),select{width:100%;max-width:360px}
-input[type=file]::file-selector-button{margin-right:12px;padding:6px 12px;border:0;border-radius:8px;background:var(--card-hi);color:var(--text);font:inherit;cursor:pointer}
 .msg{color:var(--bad);min-height:1.5em}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0 0 16px}
 dt{color:var(--muted)}
 dd{margin:0;overflow-wrap:anywhere}
 .bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin:4px 0 12px}
-.bar input{flex:1}
+.bar input{flex:1 1 220px}
 li .b{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;align-items:start}
 .grid label{display:grid;grid-template-rows:24px 44px;gap:8px;color:var(--muted);line-height:24px}
@@ -67,10 +68,11 @@ li .b{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin-left:a
 pre{max-height:420px;white-space:pre-wrap;overflow-wrap:anywhere}
 ul{list-style:none;margin:0;padding:0}
 li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:12px 4px;border-bottom:1px solid var(--line)}
-li .t{flex:1 1 220px;min-width:0}
+li .t{flex:1 1 360px;min-width:0}
 li .n{font-weight:600}
-li .v{color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+li .v{color:var(--muted);font-size:16px;overflow-wrap:anywhere}
 .tag{margin-left:8px}
 .tag.up{border-color:var(--accent);color:var(--accent)}
 .in-app .lo,body:not(.in-app) .ao{display:none}
-#pages{margin-left:16px}
+.in-app #pages{display:inline-flex;align-items:center;min-height:44px;margin-left:16px}
+@media(max-width:480px){.bar>button,li .b>button{flex:1 1 auto}}
