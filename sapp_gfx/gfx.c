@@ -933,8 +933,10 @@ esp_err_t gfx_init(void)
     console_register("perf", "perf [reset|frames]: display refresh timing", cmd_perf);
     gfx_kbd_init(s_disp);
 
-    /* Not pinned: pinning the UI to core 1 made other Tab5 firmware visibly less smooth. */
-    s_ui_running = xTaskCreate(ui_task, "ui", 16384, NULL, 5, NULL) == pdPASS;
+    /* Pinned to core 0, where it ended up unpinned: gfx_init() runs there, and ESP-IDF ties a task to the core on
+     * which it first uses floating point. Known to apps now, so that they can keep their heavy tasks off it
+     * (issue 161). Not core 1: the UI there made other Tab5 firmware visibly less smooth. */
+    s_ui_running = xTaskCreatePinnedToCore(ui_task, "ui", 16384, NULL, 5, NULL, 0) == pdPASS;
     return s_ui_running ? ESP_OK : ESP_ERR_NO_MEM;
 }
 

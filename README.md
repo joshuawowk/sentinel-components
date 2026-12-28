@@ -61,6 +61,13 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   arrows and a button) calls `board_kbd_set_raw(true)` only while `gfx_pause(true)` holds and
   reads `board_kbd_get_key()`: every key's press and release by its place, which HID mode can't
   report (its release names no key).
+- **Give a core to every task that computes for long or has a deadline, and keep it off the UI's core.** sapp_gfx's `ui`
+  task runs on core 0 (since v0.34.0), so such a task goes on core 1: `xTaskCreatePinnedToCore(..., 1)`. A task made with
+  `xTaskCreate()` is tied to the core on which it first uses floating point, for good, and these pile up on core 0:
+  in one app the UI, the camera, the sound and a detector all sat there, the detector got no time at all and core 1
+  was 98 % idle. The console's `tasks` shows each task's core; built with `CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y`
+  (not a default: it adds a counter to every task and work to every task switch) it also shows each task's share of
+  one core over the last second.
 - **Every app's way out is Return to Sentinel** (Josh, 2026-12-09; it replaces the Exit button of
   2026-12-08, and the label "Return to launcher" of v0.29.0). On the app's first screen the last
   (right-most) button of the `gfx_topbar()` actions row is `gfx_return_button(actions, NULL, NULL)`:
