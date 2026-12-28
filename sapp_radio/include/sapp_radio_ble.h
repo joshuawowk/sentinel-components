@@ -57,7 +57,9 @@ int radio_ble_scan(bool on, uint8_t flags, uint16_t duration_s, int8_t min_rssi)
 int radio_ble_connect(uint8_t addr_type, const uint8_t addr[SRP_BLE_ADDR_LEN], uint16_t timeout_ms, uint16_t mtu);
 /* Drop the connection, or cancel the one being made. */
 int radio_ble_disconnect(void);
-/* Discover every service, characteristic and descriptor: one .attr event each, then "done". */
+/* Discover every service, characteristic and descriptor: one .attr event each, then "done". A
+ * characteristic belongs to the service whose handle range holds it. Don't go by the order of the
+ * events: older C5 images send all services first (BLE_DISCOVER in srp_ble.h). */
 int radio_ble_discover(void);
 int radio_ble_read(uint16_t handle);
 /* 1-512 bytes. flags SRP_BLE_WRITE_NO_RSP: write without response (up to the MTU - 3 bytes). */

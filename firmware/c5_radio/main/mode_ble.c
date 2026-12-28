@@ -540,10 +540,6 @@ static void next_chr(uint16_t conn)
         }
         s_chr_i++;
     }
-    if (s_disc_over) {
-        disc_done(SRP_BLE_STATUS_FULL);
-        return;
-    }
     s_svc_i++;
     next_service(conn);
 }
@@ -572,13 +568,18 @@ static int chr_cb(uint16_t conn, const struct ble_gatt_error *err, const struct 
     return 0;
 }
 
+/* Send the next service, then look for its characteristics: the order srp_ble.h gives. */
 static void next_service(uint16_t conn)
 {
     if (s_svc_i >= s_n_svcs) {
-        disc_done(0);
+        disc_done(s_disc_over ? SRP_BLE_STATUS_FULL : 0);
         return;
     }
     const svc_rec_t *sv = &s_big->svcs[s_svc_i];
+    if (!emit_attr(SRP_BLE_ATTR_SERVICE, sv->start, sv->end, 0, sv->uuid_len, sv->uuid)) {
+        disc_done(SRP_BLE_STATUS_FULL);
+        return;
+    }
     s_n_chrs = 0;
     s_chr_i = 0;
     int rc = ble_gattc_disc_all_chrs(conn, sv->start, sv->end, chr_cb, NULL);
@@ -603,18 +604,6 @@ static int svc_cb(uint16_t conn, const struct ble_gatt_error *err, const struct 
     }
     if (err->status != BLE_HS_EDONE) {
         disc_done(att_status(err->status));
-        return 0;
-    }
-    /* every service first, then each one's characteristics and descriptors */
-    for (int i = 0; i < s_n_svcs; i++) {
-        const svc_rec_t *r = &s_big->svcs[i];
-        if (!emit_attr(SRP_BLE_ATTR_SERVICE, r->start, r->end, 0, r->uuid_len, r->uuid)) {
-            disc_done(SRP_BLE_STATUS_FULL);
-            return 0;
-        }
-    }
-    if (s_disc_over) {
-        disc_done(SRP_BLE_STATUS_FULL);
         return 0;
     }
     s_svc_i = 0;
