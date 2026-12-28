@@ -38,6 +38,7 @@ static bool s_read_failed;                  /* for good: the card may still be s
 typedef struct {
     int slot;
     sdmmc_command_t *cmd;
+    bool written;                       /* the status that tells whether a write worked */
     uint32_t tries;
     esp_err_t why;                      /* the first error */
 } call_t;
@@ -46,6 +47,20 @@ static int64_t now_ms(void *ctx)
 {
     (void)ctx;
     return esp_timer_get_time() / 1000;
+}
+
+static int run(void *ctx)
+{
+    call_t *c = ctx;
+    esp_err_t err = SD_FAULT_SD(!c->written, c->cmd, sdspi_host_do_transaction(c->slot, c->cmd));
+    if (err == ESP_OK && c->cmd->opcode == MMC_SEND_STATUS && c->cmd->datalen == 0 &&
+        (SD_SPI_R1(c->cmd->response) & (SD_SPI_R1_CMD_CRC_ERR | SD_SPI_R1_ILLEGAL_CMD))) {
+        err = ESP_ERR_INVALID_CRC;      /* the question did not arrive whole; the driver leaves that in the answer */
+    }
+    if (c->tries++ == 0) {
+        c->why = err;
+    }
+    return err;
 }
 
 /* ---------------------------------------------------------------- writes */
@@ -98,12 +113,14 @@ static esp_err_t transmit(sd_spi_fn_t fn, spi_device_handle_t dev, spi_transacti
     }
 }
 
-/* The status after a write, read here so that an error it shows is met by writing the blocks again. ESP-IDF 6.1 reads it
- * twice and looks at the second answer only, but reading clears it. */
+/* The status after a write, read here so that an error it shows, or a damaged answer, is met by writing the blocks again.
+ * ESP-IDF 6.1 reads it twice and looks at the second answer only, but reading clears it. */
 static esp_err_t check_status(int slot)
 {
+    static const sd_retry_ops_t ops = {.run = run, .wait = pause_step, .now_ms = now_ms};
     sdmmc_command_t cmd = {.opcode = MMC_SEND_STATUS, .flags = SCF_CMD_AC | SCF_RSP_R1, .timeout_ms = 1000};
-    const esp_err_t err = sd_retry_spi_do(slot, &cmd);
+    call_t c = {.slot = slot, .cmd = &cmd, .written = true};
+    const esp_err_t err = sd_retry_status(&ops, &c, ESP_ERR_NO_MEM);
     return err ? err : SD_SPI_R2(cmd.response) ? ESP_FAIL : ESP_OK;
 }
 
@@ -140,7 +157,9 @@ static void write_stop(void *ctx)
     gpio_set_level(SD_CS, 1);
     burst(s_wr.dev, 0xFF, &last);       /* the card lets go of its data line with a clock */
     spi_device_release_bus(s_wr.dev);
-    check_status(c->slot);              /* what the broken block left there would fail a good repeat */
+    /* What the broken block left in the status would fail a good repeat. Read until an answer is whole. */
+    sdmmc_command_t cmd = {.opcode = MMC_SEND_STATUS, .flags = SCF_CMD_AC | SCF_RSP_R1, .timeout_ms = 1000};
+    sd_retry_spi_do(c->slot, &cmd);
 }
 
 static esp_err_t write_blocks(int slot, sdmmc_command_t *cmd)
@@ -166,20 +185,6 @@ static esp_err_t write_blocks(int slot, sdmmc_command_t *cmd)
 }
 
 /* ----------------------------------------------------------------- reads */
-
-static int run(void *ctx)
-{
-    call_t *c = ctx;
-    esp_err_t err = sdspi_host_do_transaction(c->slot, c->cmd);
-    if (err == ESP_OK && c->cmd->opcode == MMC_SEND_STATUS && c->cmd->datalen == 0 &&
-        (SD_SPI_R1(c->cmd->response) & (SD_SPI_R1_CMD_CRC_ERR | SD_SPI_R1_ILLEGAL_CMD))) {
-        err = ESP_ERR_INVALID_CRC;      /* the question did not arrive whole; the driver leaves that in the answer */
-    }
-    if (c->tries++ == 0) {
-        c->why = err;
-    }
-    return err;
-}
 
 static void stop(void *ctx)
 {

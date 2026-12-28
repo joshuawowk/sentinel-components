@@ -210,6 +210,65 @@ static void status(void)
     }
 }
 
+/* A card in SPI mode that tells of a failed write only in its status, which reading clears, and answers that arrive damaged. */
+typedef struct {
+    int bad_writes, damaged, no_mem;    /* so many writes fail; so many answers are damaged; so many questions get no memory */
+    bool error, stored;                 /* in the status; the blocks are on the card */
+    int writes, asked;
+    int64_t ms;
+} told_t;
+
+static int ask(void *ctx)
+{
+    told_t *c = ctx;
+    if (c->no_mem > 0) {
+        c->no_mem--;
+        return NO_MEM;                  /* not sent */
+    }
+    c->asked++;
+    const bool error = c->error;
+    c->error = false;
+    return c->damaged > 0 ? (c->damaged--, TIMEOUT) : error ? -1 : 0;
+}
+
+static void told_wait(void *ctx) { ((told_t *)ctx)->ms += SD_RETRY_STEP_MS; }
+static int64_t told_now(void *ctx) { return ((told_t *)ctx)->ms; }
+
+static int write_and_ask(void *ctx)
+{
+    static const sd_retry_ops_t q = {.run = ask, .wait = told_wait, .now_ms = told_now};
+    told_t *c = ctx;
+    c->writes++;
+    c->stored = c->bad_writes <= 0;
+    c->error = !c->stored;
+    c->bad_writes--;
+    return sd_retry_status(&q, c, NO_MEM);
+}
+
+static void told_stop(void *ctx) { ((told_t *)ctx)->error = false; }
+
+static void answers(void)
+{
+    static const sd_retry_ops_t w = {write_and_ask, told_stop, told_wait, told_now};
+    /* The write failed and the answer that says so is damaged: written again, not asked again. */
+    told_t c = {.bad_writes = 1, .damaged = 1};
+    CHECK_EQ(sd_retry_write(&w, &c, NO_MEM), 0);
+    CHECK(c.stored && c.writes == 2 && c.asked == 2);
+    c = (told_t){.bad_writes = 1};
+    CHECK_EQ(sd_retry_write(&w, &c, NO_MEM), 0);
+    CHECK(c.stored && c.writes == 2);
+    c = (told_t){.bad_writes = 100, .damaged = 100};
+    CHECK_EQ(sd_retry_write(&w, &c, NO_MEM), TIMEOUT);
+    CHECK_EQ(c.writes, SD_RETRY_TRIES);
+    /* No memory for the question: it waits, and a damaged answer after that still means writing again. */
+    c = (told_t){.bad_writes = 1, .damaged = 1, .no_mem = 2};
+    const int err = sd_retry_write(&w, &c, NO_MEM);
+    CHECK(SD_RETRY_MS ? err == 0 && c.stored && c.writes == 2 : err == NO_MEM && c.writes == 1);
+    c = (told_t){.no_mem = 1000000};
+    CHECK_EQ(sd_retry_write(&w, &c, NO_MEM), NO_MEM);
+    CHECK(c.writes == 1 && c.ms == SD_RETRY_MS);
+}
+
 #if SD_RETRY_MS == 0
 /* Before ESP-IDF 6: nothing waits for memory, but the card is still brought out of the transfer, and bus errors are repeated. */
 int main(void)
@@ -217,6 +276,7 @@ int main(void)
     writes();
     kept();
     status();
+    answers();
     card_t c = {.fails = 1, .first = NO_MEM};
     CHECK_EQ(go(&c, 18, 1024), NO_MEM);
     CHECK(c.runs == 1 && c.waits == 0 && c.stops == 1 && !c.sending);
@@ -240,6 +300,7 @@ int main(void)
     writes();
     kept();
     status();
+    answers();
     card_t c = {0};
     CHECK_EQ(go(&c, 18, 16384), 0);
     CHECK_EQ(c.runs, 1);

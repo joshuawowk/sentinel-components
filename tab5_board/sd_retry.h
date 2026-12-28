@@ -65,6 +65,20 @@ static inline int sd_retry(const sd_retry_ops_t *ops, void *ctx, uint32_t opcode
     return err == 0 ? 0 : first;
 }
 
+/* The status that tells whether a write worked (CMD13). Asked once: reading it clears the card's error bits, so after a
+ * damaged answer a second, clean one says nothing about the write. The caller then writes the blocks again. Only for want
+ * of memory is it asked again, as the question was not sent. Returns 0, or the last error. */
+static inline int sd_retry_status(const sd_retry_ops_t *ops, void *ctx, int no_mem)
+{
+    int err = ops->run(ctx);
+    const int64_t end = ops->now_ms(ctx) + SD_RETRY_MS;
+    while (err == no_mem && ops->now_ms(ctx) < end) {
+        ops->wait(ctx);
+        err = ops->run(ctx);
+    }
+    return err;
+}
+
 /* The same for a write: `stop` ends what the card still waits for (sd_write_end()). A write that ran out of memory
  * has waited for it already, transfer by transfer, and is not repeated, but the card is brought out of it too. The time
  * limit starts with the first bus error: that wait does not count. */

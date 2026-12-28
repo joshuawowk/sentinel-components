@@ -15,9 +15,9 @@ here first. The launcher consumes it through the sentinel-components submodule, 
 - **The SD card** (`sd_retry.c`, `sd_wraps.c`). A write that failed is always reported as failed: ESP-IDF 6.1 and 6.1.1 can
   report a failed multi-block write as done, in SD and in SPI mode, and no version looks at the errors in the card's status
   after a write in SD mode. This holds for every caller of `sdmmc_write_sectors()` in the app. A card in SPI mode is brought
-  out of a failed transfer, and the transfer is made again, up to three times. When internal memory is short, it waits for up
-  to 2 s, with ESP-IDF 6 and later only: before that, the driver loses memory with each try, so the call fails at once.
-  A call can take that much longer. It takes about 0.5 KB of internal memory (472 bytes in the Files app). Build releases with
+  out of a failed transfer, and the transfer is made again, up to three times. When internal memory is short, each transfer waits
+  for up to 2 s. If it stays short, a write fails after about 6 s, and the card is locked for about 4 s of them. This is with
+  ESP-IDF 6 and later: before that, the driver loses memory with each try, so the call fails at once. It takes about 0.5 KB of internal memory (472 bytes in the Files app). Build releases with
   ESP-IDF 6.1.1: 6.1.0 can crash in the SPI driver when memory is short.
 - `sd_wraps.c` is linked into every app that uses this component (`-u`), because its `--wrap` options hold for the whole app.
   `test_apps/wraps` checks that an app without a card links. `BOARD_SD_FAULTS` is for test builds: the app then has to

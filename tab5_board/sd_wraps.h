@@ -15,7 +15,8 @@ extern esp_err_t (*sd_spi_transmit)(sd_spi_fn_t fn, spi_device_handle_t dev, spi
 /* Faults for a test build (-D BOARD_SD_FAULTS); the app defines the two functions. They run the call, or fail it. */
 #ifdef BOARD_SD_FAULTS
 bool sd_fault_spi(esp_err_t *err);                                  /* one transfer of a write: true: not sent, *err instead */
-bool sd_fault_sd(sdmmc_command_t *cmd);                            /* after a command in SD mode: may set cmd->error */
+/* After a command in SD mode: may set cmd->error. After the status of a write in SPI mode: may change cmd->response. */
+bool sd_fault_sd(sdmmc_command_t *cmd);
 #define SD_FAULT_SPI(call) ({ esp_err_t e_; sd_fault_spi(&e_) ? e_ : (call); })
 #define SD_FAULT_SD(spi, cmd, call) ({ esp_err_t e_ = (call); if (!(spi) && e_ == ESP_OK) sd_fault_sd(cmd); e_; })
 #else
