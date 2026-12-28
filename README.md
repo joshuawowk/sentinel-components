@@ -181,6 +181,8 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
 - **Input:** a click is a tap as long as the press, a drag is a drag, the wheel scrolls (a short
   drag), keys go to the app as if typed on the A164 (`gfx_kbd_remote_key()`: the keyboard then
   counts as attached for a minute, so the focus outlines show and on-screen keyboards hide).
+  Keys go to the Tab5 only while the picture has the focus, which it gets when the page opens;
+  Ctrl+Alt on their own, or a click outside, release them and move the focus to the checkbox.
   Keys typed while a request is out go together in the next one (the Tab5 serves one request at
   a time). Input needs the header `X-Requested-With: sentinel-mirror`, so another site's page cannot send
   it with the browser's stored password. Five wrong passwords in a minute from one address
@@ -888,14 +890,25 @@ sensor's configuration (8 KB over I2C) and starts the accelerometer (+/-4 g) and
 
 ## Building and testing
 
-History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
-the apps release with today) and **v6.1** (where every repo is moving; see the launcher's
-`docs/research/idf-6.1.md`). An app on 6.1 needs `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`: the Tab5's
-P4 is revision v1.x.
+History preserved from the original `sentinel-apps` monorepo.
 
-CI builds every component into one Tab5 image (`test_apps/build_all`, the apps' shared settings)
-on both versions, builds the C5 radio service for the ESP32-C5 on v6.1, and runs the host unit
-tests (`tests/host`) on each pull request. Locally: `cd test_apps/build_all && idf.py build`;
+### Supported ESP-IDF versions
+
+Use **v6.1.1** for a new app. The supported versions are these; the launcher's
+`docs/research/idf-6.1.md` has the background of the move to 6.
+
+| ESP-IDF | What uses it |
+|---|---|
+| **6.1.1** | New app releases (on 2026-12-28 some apps still build with 6.1). CI builds every component (`test_apps/build_all`), the theme gallery, the card-less link check (`test_apps/wraps`) and the Thread host with it. The C5 `thread-rcp` images are built and released with it |
+| 6.1 | The C5 radio service and Zigbee images are built and released with it (CI builds them the same way), and CI builds the Thread host with it |
+| 5.4.1 | Apps that have not moved to 6. CI builds every component and `test_apps/wraps` with it. `sapp_thread`'s OpenThread host needs 6.1 or later |
+
+6.1.0 can crash in its SPI driver when internal memory is short ([tab5_board](tab5_board/README.md)),
+so release apps with 6.1.1. An app on ESP-IDF 6 needs `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`: the
+Tab5's P4 is revision v1.x.
+
+CI also runs the host unit tests (`tests/host`) on each pull request. Locally:
+`cd test_apps/build_all && idf.py build`;
 `cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-dir build/host`.
 
 Releases: tag `vX.Y.Z` on `main` and add its notes as `docs/releases/vX.Y.Z.md`, with the title on

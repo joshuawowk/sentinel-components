@@ -171,7 +171,7 @@ function renderStatus(s) {
   const w = s.wifi || {};
   rows.push(['Wi-Fi', w.state === 'connected' ? `${w.ssid}, ${w.ip}, ${w.rssi} dBm` : w.state]);
   const t = s.tailnet || {};
-  rows.push(['Tailnet', t.state === 'connected' ? `${t.name}, ${t.ip}` : t.state.replace('_', ' ')]);
+  rows.push(['Tailnet', t.state === 'connected' ? `${t.name}, ${t.ip}` : t.state.replace(/_/g, ' ')]);
   const sd = s.sd || {};
   rows.push(['SD card', sd.mounted ? `${Math.round(sd.size_mb / 1024)} GB card` : 'none']);
   const j = s.job || {};

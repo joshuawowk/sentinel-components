@@ -186,6 +186,9 @@ void board_sd_set_max_files(int n);
  * mount falls back to SPI (slower, but the same files).
  */
 bool board_sd_is_spi(void);
+/* Transfers of a card in SPI mode given up for want of memory since the start: reads, writes and status alike, after all tries.
+ * Compare it before and after file work that failed: FatFs reports every reason as the same disk error. */
+uint32_t board_sd_nomem_count(void);
 /* How often the SDMMC controller (card and ESP32-C6) had stopped and was brought back since the start: by its clock, by
  * a reset, or not at all (sd_bus.c). */
 typedef struct {

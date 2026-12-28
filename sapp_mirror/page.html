@@ -39,17 +39,19 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent)}
 input[type=checkbox],input[type=radio],input[type=range],progress{accent-color:var(--accent)}
 input[type=checkbox],input[type=radio]{width:20px;height:20px;min-height:0;padding:0}
 input[type=range]{height:44px;margin:0;padding:0;border:0;background:none}
+input[type=file]{max-width:100%}
+input[type=file]::file-selector-button{margin-right:12px;padding:6px 12px;border:0;border-radius:8px;background:var(--card-hi);color:var(--text);font:inherit;cursor:pointer}
 .card{padding:20px 24px;border:1px solid var(--line);border-radius:16px;background:var(--card)}
 table{width:100%;border-collapse:collapse}
 th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left}
 th{color:var(--muted);font-weight:600}
 .num{text-align:right;font-variant-numeric:tabular-nums}
-.tag{display:inline-block;padding:1px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:12px;white-space:nowrap}
+.tag{display:inline-block;padding:1px 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:16px;white-space:nowrap}
 .tag.on{border-color:var(--accent);color:var(--accent)}
 .note,.banner{padding:12px 16px;border:1px solid var(--accent);border-radius:12px;background:var(--card)}
 .note.warn,.banner.warn{border-color:var(--warn);color:var(--text)}
 .note.bad,.banner.bad{border-color:var(--bad);color:var(--text)}
-pre,code{border:1px solid var(--line);border-radius:8px;background:var(--rail);font:13px/1.4 ui-monospace,Menlo,Consolas,monospace}
+pre,code{border:1px solid var(--line);border-radius:8px;background:var(--rail);font:16px/1.4 ui-monospace,Menlo,Consolas,monospace}
 pre{padding:12px;overflow:auto}
 code{padding:1px 6px}
 pre code{padding:0;border:0}
@@ -62,21 +64,23 @@ html,body{height:100%}
 body{display:flex;flex-direction:column}
 header{flex-wrap:wrap;padding:8px 16px}
 header h1{flex:none}
-label{display:inline-flex;align-items:center;gap:8px}
+label{display:inline-flex;align-items:center;gap:8px;min-height:44px}
 #st{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
 #st.bad{color:var(--bad)}
 main{flex:1;min-height:0;position:relative;max-width:none;margin:0;padding:0}
 canvas{position:absolute;inset:0;margin:auto;max-width:calc(100% - 16px);max-height:calc(100% - 16px);touch-action:none;cursor:crosshair;background:var(--bg)}
+canvas:focus{outline:3px solid var(--text);outline-offset:2px}
 </style>
 </head>
 <body>
 <header>
   <h1 id="app">Sentinel screen</h1>
-  <label title="Keys typed here reach the Tab5 as if typed on its keyboard"><input type="checkbox" id="keys" checked> Keys go to the Tab5</label>
+  <label title="Keys typed on the picture reach the Tab5 as if typed on its keyboard"><input type="checkbox" id="keys" checked> Keys go to the Tab5</label>
+  <span class="muted">from the picture; Ctrl+Alt releases them</span>
   <button id="save" type="button">Save picture</button>
   <span id="st">connecting</span>
 </header>
-<main><canvas id="c" width="1280" height="720" tabindex="0" aria-label="The Tab5's screen"></canvas></main>
+<main><canvas id="c" width="1280" height="720" tabindex="0" aria-label="The Tab5's screen. Keys typed here go to the Tab5; Ctrl+Alt releases them."></canvas></main>
 <script>
 'use strict';
 const c = document.getElementById('c'), g = c.getContext('2d');
@@ -249,9 +253,23 @@ function usage(code) {
   if ((m = /^F([0-9]{1,2})$/.exec(code)) && +m[1] >= 1 && +m[1] <= 12) return 0x3A + (+m[1]) - 1;
   return NAMED[code] || 0;
 }
+/* Keys go to the Tab5 only while the picture has the focus. Ctrl+Alt pressed and released on their
+   own, or a click outside, hand the keyboard back to the page. With another key (also AltGr, which
+   some systems report as Ctrl+Alt) they are forwarded like any modifier. */
+let chord = false;
+document.addEventListener('keyup', e => {
+  if (chord && (e.key === 'Control' || e.key === 'Alt')) keys.focus();
+  chord = false;
+});
+window.addEventListener('blur', () => { chord = false; });
+document.addEventListener('mousedown', e => {
+  if (document.activeElement !== c || e.target === c || e.target.closest('label,input,button')) return;
+  e.preventDefault();
+  keys.focus();
+});
 document.addEventListener('keydown', e => {
-  const a = document.activeElement;
-  if (!keys.checked || rot < 0 || (a && a !== c && a !== document.body)) return;
+  chord = document.activeElement === c && (e.key === 'Control' || e.key === 'Alt') && e.ctrlKey && e.altKey;
+  if (!keys.checked || rot < 0 || document.activeElement !== c) return;
   const u = usage(e.code);
   if (!u) return;
   e.preventDefault();
@@ -270,6 +288,7 @@ document.getElementById('save').addEventListener('click', () => {
   }, 'image/png');
 });
 
+c.focus();
 loop();
 </script>
 </body>

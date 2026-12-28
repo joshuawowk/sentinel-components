@@ -33,7 +33,8 @@ static esp_err_t c6_call(const char *w)
 esp_err_t esp_wifi_disconnect(void) { return c6_call("disconnect"); }
 esp_err_t esp_wifi_stop(void) { return c6_call("stop"); }
 esp_err_t esp_wifi_connect(void) { return c6_call("connect"); }
-esp_err_t esp_wifi_set_config(int i, wifi_config_t *c) { (void)i; (void)c; return ESP_OK; }
+static wifi_config_t s_asked;
+esp_err_t esp_wifi_set_config(int i, wifi_config_t *c) { (void)i; s_asked = *c; return ESP_OK; }
 
 esp_err_t esp_unregister_shutdown_handler(shutdown_handler_t h)
 {
@@ -139,5 +140,12 @@ int main(void)
     s_np.want = s_np.c6_on = s_np.c6_up = s_np.x_ok = s_np.c6_ok = true;
     on_link_failure(NULL, NULL, 0, NULL);
     CHECK(strstr(s_steps, "c5-join") != NULL);
+
+    /* A join asks for the strongest access point, and for more than one try at it: one that was left without a
+     * goodbye refuses the first, and the C6 went on to a far one. */
+    fresh(NET_IDLE, false);
+    CHECK(join("net", "password") == ESP_OK && !strcmp(s_steps, "connect"));
+    CHECK(s_asked.sta.scan_method == WIFI_ALL_CHANNEL_SCAN && s_asked.sta.sort_method == WIFI_CONNECT_AP_BY_SIGNAL);
+    CHECK(s_asked.sta.failure_retry_cnt == 2);
     return DONE();
 }

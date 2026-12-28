@@ -254,7 +254,20 @@ static esp_err_t card_do(esp_err_t (*fn)(int, sdmmc_command_t *), int slot, sdmm
 }
 
 esp_err_t sd_card_do_sd(int slot, sdmmc_command_t *cmd) { return card_do(sdmmc_host_do_transaction, slot, cmd); }
-esp_err_t sd_card_do_spi(int slot, sdmmc_command_t *cmd) { return card_do(sd_retry_spi_do, slot, cmd); }
+
+static uint32_t s_nomem;                    /* the card's transactions one at a time, but a restart's beside them */
+
+uint32_t board_sd_nomem_count(void) { return __atomic_load_n(&s_nomem, __ATOMIC_RELAXED); }
+
+/* Counted here and not in sd_retry_spi_do(), which also asks for the status inside a write that then works. */
+esp_err_t sd_card_do_spi(int slot, sdmmc_command_t *cmd)
+{
+    const esp_err_t err = card_do(sd_retry_spi_do, slot, cmd);
+    if (err == ESP_ERR_NO_MEM) {
+        __atomic_fetch_add(&s_nomem, 1, __ATOMIC_RELAXED);
+    }
+    return err;
+}
 
 static void finish(void)
 {
