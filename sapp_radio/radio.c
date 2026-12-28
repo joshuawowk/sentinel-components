@@ -1394,6 +1394,11 @@ static void route_read(const radio_route_cfg_t *cfg, rroute_in_t *in)
     }
     if (cfg_get_shared(RADIO_SET_FLASHED, v, sizeof(v))) {
         rroute_usb_id(v, &in->flashed_vid, &in->flashed_pid);
+        char seen[sizeof(v)];
+        in->flashed_new = !cfg_get_str(RADIO_SET_SEEN, seen, sizeof(seen)) || strcmp(seen, v) != 0;
+        if (in->flashed_new && cfg_set_str(RADIO_SET_SEEN, v) != ESP_OK) {
+            ESP_LOGW(TAG, "%s not saved", RADIO_SET_SEEN);
+        }
     }
 }
 

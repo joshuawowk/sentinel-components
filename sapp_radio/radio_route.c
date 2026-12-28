@@ -72,7 +72,7 @@ int rroute_places(const rroute_in_t *in, radio_route_t out[RROUTE_PLACES])
         add_place(in, in->setting, out, &n);
         return n;
     }
-    if (in->flashed_vid) {
+    if (in->flashed_vid && in->flashed_new) {
         add_place(in, RADIO_ROUTE_USB, out, &n);
     }
     add_place(in, in->last, out, &n);
@@ -105,13 +105,24 @@ uint32_t rroute_usb_wait_ms(const rroute_in_t *in)
     return RROUTE_USB_WAIT_MS;
 }
 
+static bool by_pid(uint16_t vid, uint16_t pid)
+{
+    return (vid == 0x10c4 && (pid == 0xea60 || pid == 0xea70 || pid == 0xea71)) ||
+           (vid == 0x1a86 && (pid == 0x7522 || pid == 0x7523 || pid == 0x5523));
+}
+
 int rroute_adapters(const rroute_in_t *in, const rroute_adapter_t *list, int n, rroute_adapter_t *out)
 {
     int m = 0;
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < n; i++) {
+            /* One of each CP210x or CH34x: their drivers open the first with the product ID. */
+            bool again = false;
+            for (int k = 0; k < i; k++) {
+                again |= by_pid(list[i].vid, list[i].pid) && list[k].vid == list[i].vid && list[k].pid == list[i].pid;
+            }
             bool flashed = in->flashed_vid && list[i].vid == in->flashed_vid && list[i].pid == in->flashed_pid;
-            if (flashed == (pass == 0) && rshare_usb_match(in->want_vid, in->want_pid, list[i].vid, list[i].pid)) {
+            if (!again && flashed == (pass == 0) && rshare_usb_match(in->want_vid, in->want_pid, list[i].vid, list[i].pid)) {
                 out[m++] = list[i];
             }
         }

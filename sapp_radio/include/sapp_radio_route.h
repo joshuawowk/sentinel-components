@@ -22,6 +22,7 @@ typedef enum {
 /* Settings keys (sapp_settings.h). */
 #define RADIO_SET_ROUTE      "c5_route"     /* auto, usb, mbus or grove */
 #define RADIO_SET_LAST       "c5_last"      /* where the C5 last answered under Auto: usb, mbus or grove */
+#define RADIO_SET_SEEN       "c5_seen"      /* RADIO_SET_FLASHED as of the app's last start */
 #define RADIO_SET_FLASHED    "c5_flashed"   /* shared, from the launcher: "vvvv:pppp" of the USB-A adapter
                                              * it wrote or found the C5 on just before this start; not there: unknown */
 

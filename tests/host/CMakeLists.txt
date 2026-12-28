@@ -106,7 +106,7 @@ add_executable(test_radio_route test_radio_route.c ${RADIO}/radio_route.c ${RADI
 target_include_directories(test_radio_route PRIVATE ${RADIO} ${RADIO}/include ${RADIO}/shared)
 add_test(NAME test_radio_route COMMAND test_radio_route)
 # sapp_usbserial: usbserial.c itself over a stand-in for the USB host (stubs/usbser): a port the
-# app has open is left alone, and a bridge is opened by its address.
+# app has open is left alone.
 set(USBSER ${CMAKE_CURRENT_LIST_DIR}/../../sapp_usbserial)
 add_executable(test_usbser test_usbser.c)
 target_include_directories(test_usbser PRIVATE stubs/usbser stubs ${USBSER}/include)

@@ -28,7 +28,6 @@
 #include "sdkconfig.h"
 #include "usb/vcp_cp210x.h"
 #include "usb/vcp_ch34x.h"
-#include "esp_private/cdc_host_common.h"      /* the handle's functions, as the VCP drivers set them */
 #include "board.h"
 #include "sapp_usbserial.h"
 
@@ -38,7 +37,6 @@ static const char *TAG = "usbser";
 #define VID_SILABS 0x10C4
 #define VID_WCH 0x1A86
 #define FTDI_OUT 0x40       /* vendor request, device-bound */
-#define CP210X_OUT 0x41     /* vendor request, interface-bound; request 0, value 1: enable the interface */
 #define RX_BUF 32768
 
 typedef struct {
@@ -422,44 +420,6 @@ static esp_err_t set_line_locked(const usbser_line_t *l)
     return e;
 }
 
-static void close_dev(cdc_acm_dev_hdl_t h);
-
-/* A CP210x or CH34x by address. Their drivers only open the first device with a product ID, so for
- * another one (the second of two identical bridges) the driver's functions are taken from that open
- * and put on a handle opened by address. Sets s_hdl. */
-static esp_err_t vcp_open_at(const usbser_port_t *port, const cdc_acm_host_device_config_t *dc,
-                             const cdc_acm_host_open_config_t *oc)
-{
-    bool cp = !strcmp(port->chip, "CP210x");
-    esp_err_t e = cp ? cp210x_vcp_open(port->pid, 0, dc, &s_hdl) : ch34x_vcp_open(port->pid, 0, dc, &s_hdl);
-    if (e != ESP_OK) {
-        return e;
-    }
-    usb_device_info_t info;
-    if (usb_host_device_info(s_hdl->dev_hdl, &info) == ESP_OK && info.dev_addr == port->addr) {
-        return ESP_OK;
-    }
-    const cdc_acm_intf_t func = s_hdl->intf_func;
-    close_dev(s_hdl);
-    s_hdl = NULL;
-    e = cdc_acm_host_open(oc, &s_hdl);
-    if (e != ESP_OK) {
-        return e;
-    }
-    s_hdl->intf_func = func;
-    if (cp) {
-        e = cdc_acm_host_send_custom_request(s_hdl, CP210X_OUT, 0, 1, s_hdl->data.intf_desc->bInterfaceNumber, 0, NULL);
-        if (e != ESP_OK) {
-            close_dev(s_hdl);
-            s_hdl = NULL;
-            return e;
-        }
-    }
-    xStreamBufferReset(s_sb);       /* nothing of the other bridge's */
-    atomic_store(&s_gone, false);
-    return ESP_OK;
-}
-
 /* Opens `port`; s_lock held, no port open. */
 static esp_err_t open_locked(const usbser_port_t *port, const usbser_line_t *line, const usbser_cfg_t *cfg)
 {
@@ -474,10 +434,6 @@ static esp_err_t open_locked(const usbser_port_t *port, const usbser_line_t *lin
                                              .event_cb = event_cb,
                                              .data_cb = rx_cb,
                                              .user_arg = NULL};
-    const cdc_acm_host_open_config_t oc = {.vid = port->vid, .pid = port->pid, .interface_idx = 0, .dev_addr = port->addr,
-                                           .connection_timeout_ms = 2000, .out_buffer_size = out_sz,
-                                           .in_buffer_size = s_cfg.in_buffer_size,
-                                           .event_cb = event_cb, .data_cb = rx_cb, .user_arg = NULL};
     esp_err_t e;
     if (port->vid == VID_FTDI) {
 #if CONFIG_SAPP_USBSERIAL_FTDI
@@ -485,9 +441,15 @@ static esp_err_t open_locked(const usbser_port_t *port, const usbser_line_t *lin
 #else
         e = ESP_ERR_NOT_SUPPORTED;      /* left out of this build (Kconfig) */
 #endif
-    } else if (!strcmp(port->chip, "CP210x") || !strcmp(port->chip, "CH34x")) {
-        e = vcp_open_at(port, &dc, &oc);
+    } else if (!strcmp(port->chip, "CP210x")) {
+        e = cp210x_vcp_open(port->pid, 0, &dc, &s_hdl);      /* the first with this product ID */
+    } else if (!strcmp(port->chip, "CH34x")) {
+        e = ch34x_vcp_open(port->pid, 0, &dc, &s_hdl);
     } else {
+        const cdc_acm_host_open_config_t oc = {.vid = port->vid, .pid = port->pid, .interface_idx = 0, .dev_addr = port->addr,
+                                               .connection_timeout_ms = 2000, .out_buffer_size = out_sz,
+                                               .in_buffer_size = s_cfg.in_buffer_size,
+                                               .event_cb = event_cb, .data_cb = rx_cb, .user_arg = NULL};
         e = cdc_acm_host_open(&oc, &s_hdl);
     }
     if (e != ESP_OK) {

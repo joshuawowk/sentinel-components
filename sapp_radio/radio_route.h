@@ -42,6 +42,7 @@ typedef struct {
     bool grove_in_auto;             /* the app has no other use for the Grove port */
     uint16_t want_vid, want_pid;    /* USB-A: which adapters may hold the C5 (RADIO_USB_ANY) */
     uint16_t flashed_vid, flashed_pid;  /* RADIO_SET_FLASHED; 0: not known */
+    bool flashed_new;               /* it changed since the app's last start: USB-A goes first */
 } rroute_in_t;
 
 /* The places to try, in order; returns how many. A chosen route: that one. Auto: USB-A when the

@@ -115,8 +115,44 @@ static void test_last(void)
     /* the launcher found it on USB-A: that goes first */
     in.flashed_vid = 0x1a86;
     in.flashed_pid = 0x55d3;
+    in.flashed_new = true;
     CHECK(look(&in, RADIO_ROUTE_USB, &w, &tried) == RADIO_ROUTE_USB && w.n == 1);
     CHECK(look(&in, RADIO_ROUTE_GROVE, &w, &tried) == RADIO_ROUTE_GROVE && w.asked[1] == RADIO_ROUTE_GROVE);
+}
+
+/* The launcher's note puts USB-A first only when it changed since the last start. */
+static void test_flashed(void)
+{
+    rroute_in_t in = fresh();
+    in.last = RADIO_ROUTE_MBUS;
+    in.flashed_vid = 0x303a;
+    in.flashed_pid = 0x1001;
+    radio_route_t p[RROUTE_PLACES];
+    CHECK(rroute_places(&in, p) == 3 && p[0] == RADIO_ROUTE_MBUS);      /* a C5 on the M-Bus: no USB host */
+    world_t w;
+    unsigned tried;
+    CHECK(look(&in, RADIO_ROUTE_MBUS, &w, &tried) == RADIO_ROUTE_MBUS && w.n == 1);
+    in.flashed_new = true;
+    CHECK(rroute_places(&in, p) == 3 && p[0] == RADIO_ROUTE_USB && p[1] == RADIO_ROUTE_MBUS);
+    /* either way the named adapter leads within the USB-A look */
+    static const rroute_adapter_t list[] = {{2, 0x1a86, 0x55d3}, {3, 0x303a, 0x1001}};
+    rroute_adapter_t out[2];
+    for (int new = 0; new < 2; new++) {
+        in.flashed_new = new;
+        CHECK(rroute_adapters(&in, list, 2, out) == 2 && out[0].addr == 3);
+    }
+}
+
+/* Two identical CP210x or CH34x: only the first can be opened. Two CDC-ACM ones: both. */
+static void test_identical(void)
+{
+    static const rroute_adapter_t list[] = {{1, 0x10c4, 0xea60}, {2, 0x10c4, 0xea60}, {3, 0x1a86, 0x7523},
+                                            {4, 0x1a86, 0x7523}, {5, 0x303a, 0x1001}, {6, 0x303a, 0x1001},
+                                            {7, 0x1a86, 0x55d3}, {8, 0x1a86, 0x55d3}};
+    rroute_adapter_t out[8];
+    rroute_in_t in = fresh();
+    CHECK(rroute_adapters(&in, list, 8, out) == 6 && out[0].addr == 1 && out[1].addr == 3 && out[2].addr == 5 &&
+          out[5].addr == 8);
 }
 
 static void test_no_usb_no_mbus(void)
@@ -144,6 +180,8 @@ static void test_usb_wait(void)
     in.last = RADIO_ROUTE_GROVE;
     CHECK(rroute_usb_wait_ms(&in) == 0);
     in.flashed_vid = 0x303a;
+    CHECK(rroute_usb_wait_ms(&in) == 0);                       /* seen before: the wire it answered on */
+    in.flashed_new = true;
     CHECK(rroute_usb_wait_ms(&in) == RROUTE_USB_WAIT_MS);
     in.flashed_vid = 0;
     in.setting = RADIO_ROUTE_USB;
@@ -405,5 +443,7 @@ int main(void)
     test_shared_pins();
     test_quiet();
     test_hellos();
+    test_flashed();
+    test_identical();
     return DONE();
 }

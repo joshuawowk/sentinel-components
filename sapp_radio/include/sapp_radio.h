@@ -37,8 +37,10 @@
  * Auto (the default), USB-A, M-Bus or Grove; an app offers it in its Settings and saves it with
  * radio_route_set(). A route the app saved under its own earlier setting is carried over once
  * (radio_route_cfg_t.old_route). sapp_radio holds the pins of the two wired routes.
- * Auto looks on the link task for a C5 that answers the hello: first on USB-A if the launcher found
- * it there (shared RADIO_SET_FLASHED), else where it last answered (RADIO_SET_LAST); then every
+ * Auto looks on the link task for a C5 that answers the hello: first where it last answered
+ * (RADIO_SET_LAST), or on USB-A when the launcher's note of where it wrote the C5's image (shared
+ * RADIO_SET_FLASHED) changed since the app's last start; the adapter it names leads within USB-A.
+ * Then every
  * adapter on USB-A that may hold a C5, then M-Bus, then Grove. Grove is part of it only for an app
  * that says so (radio_route_cfg_t.grove), as trying it drives G53; M-Bus is left out by an app that
  * uses those pins for something else (no_mbus). A shared setting of such a place is not followed
@@ -55,6 +57,11 @@
  * buffer; the host library's own memory comes on top) come when the search first gets to USB-A, and
  * then stay, as sapp_usbserial has no way to stop: not when the C5 answers at the first look on the
  * wiring it last answered on.
+ * USB host: usbser_start() shares a host library that is already installed. The search starts it at
+ * no fixed time, so an app that installs its own must do so before radio_init_route(), or take
+ * ESP_ERR_INVALID_STATE from usb_host_install() as installed (sapp_usbkbd does).
+ * USB-A adapters: every CDC-ACM one (the C5's own USB, 303a:1001; CH343) is asked, and the first
+ * CP210x or CH34x of each product ID; a second identical one is not.
  * sapp_usbserial opens one port per app: the search never takes a port the app has open, and an app
  * that opens one while the search is on USB-A gets it, the search then leaving it alone.
  *

@@ -79,7 +79,6 @@ typedef struct { uint8_t bDeviceClass; uint16_t idVendor, idProduct; } usb_devic
 typedef struct { uint16_t wTotalLength; } usb_config_desc_t;
 typedef struct { uint8_t bLength; uint16_t wData[32]; } usb_str_desc_t;
 typedef struct { uint8_t dev_addr; const usb_str_desc_t *str_desc_product; } usb_device_info_t;
-typedef struct { uint8_t bInterfaceNumber; } usb_intf_desc_t;
 #define USB_CLASS_HUB 9
 typedef struct { bool skip_phy_setup; int intr_flags; } usb_host_config_t;
 enum { USB_HOST_CLIENT_EVENT_NEW_DEV };
@@ -103,11 +102,8 @@ esp_err_t usb_host_device_addr_list_fill(int cap, uint8_t *list, int *n);
 /* CDC-ACM driver */
 typedef struct cdc_dev_s *cdc_acm_dev_hdl_t;
 typedef struct { uint32_t dwDTERate; uint8_t bCharFormat, bParityType, bDataBits; } cdc_acm_line_coding_t;
-typedef struct { int kind; } cdc_acm_intf_t;                /* which driver's functions */
 struct cdc_dev_s {
-    cdc_acm_intf_t intf_func;
     usb_device_handle_t dev_hdl;
-    struct { const usb_intf_desc_t *intf_desc; } data;
 };
 enum { CDC_ACM_HOST_SERIAL_STATE, CDC_ACM_HOST_DEVICE_DISCONNECTED };
 typedef struct {
@@ -132,6 +128,6 @@ esp_err_t cdc_acm_host_send_custom_request(cdc_acm_dev_hdl_t h, uint8_t type, ui
                                            uint16_t index, uint16_t len, uint8_t *data);
 #define cdc_acm_host_send_break(h, ms) ((void)(h), (void)(ms), ESP_OK)
 
-/* VCP drivers: like the real ones, they open the first device with the product ID. */
+/* VCP drivers */
 esp_err_t cp210x_vcp_open(uint16_t pid, uint8_t intf, const cdc_acm_host_device_config_t *c, cdc_acm_dev_hdl_t *h);
 esp_err_t ch34x_vcp_open(uint16_t pid, uint8_t intf, const cdc_acm_host_device_config_t *c, cdc_acm_dev_hdl_t *h);
