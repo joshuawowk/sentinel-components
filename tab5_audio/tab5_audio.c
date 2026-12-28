@@ -188,7 +188,7 @@ esp_err_t audio_init(uint32_t sample_rate)
     ESP_RETURN_ON_ERROR(codecs_open(sample_rate), TAG, "open");
     s_rate = sample_rate;
     if (!s_handler) {
-        esp_register_shutdown_handler(audio_stop);
+        board_on_restart(audio_stop);
         s_handler = true;
     }
     s_ready = true;

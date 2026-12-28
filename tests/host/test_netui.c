@@ -374,6 +374,10 @@ static void test_join_closed_focus(void)
             lv_group_focus_obj(s_forget);       /* a tap does not move the focus */
             tap(row(1));
         } else {
+            if (how == 2) {
+                key(K_ENTER);                   /* after the tap on Cancel: only shows the ring (issue 151) */
+                CHECK(!s_dlg && !strcmp(row_ssid(focused()), "beta"));
+            }
             key(K_ENTER);
         }
         tick(NULL);
@@ -564,6 +568,7 @@ int main(void)
         s_resuming = false;
         s_focus_lost = false;
         s_t_present = s_connected = false;
+        ring_show(true);
         s_qh = s_qt = 0;
         s_nhist = 0;
         s_secret_us = 0;

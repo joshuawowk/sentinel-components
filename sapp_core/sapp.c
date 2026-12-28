@@ -116,9 +116,10 @@ bool sapp_under_sentinel(void)
     return run && run->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 && !fac;
 }
 
-/* In tab5_camera and sapp_gfx. Weak: NULL in an app without that component, and sapp_core needs neither. */
+/* In tab5_camera, sapp_gfx and tab5_board. Weak: NULL in an app without that component, and sapp_core needs none. */
 void camera_exit_stop(void) __attribute__((weak));
 void gfx_exit_hold(void) __attribute__((weak));
+esp_err_t board_on_restart(void (*fn)(void)) __attribute__((weak));
 
 /*
  * Before the first flash write of a way out (an exit function that saves settings, the handoff mailbox,
@@ -174,6 +175,10 @@ static void __attribute__((noreturn)) restart_quietly(void)
  * same reason.
  */
 static DRAM_ATTR bool s_leaving;
+
+/* From the panic handler (crashlog.c), first of all. ESP-IDF's hint comes late in a panic, and not at all when the
+ * handler itself keeps failing: it then restarts with the other core stalled, which the old way lifts and ours does not. */
+void sapp_leaving_cancel(void) { s_leaving = false; }
 
 void __real_esp_restart_noos(void) __attribute__((noreturn));
 void __wrap_esp_restart_noos(void) __attribute__((noreturn));
@@ -314,7 +319,10 @@ esp_err_t sapp_init(const sapp_info_t *info)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "settings unavailable: %s", esp_err_to_name(err));
     }
-    esp_register_shutdown_handler(on_shutdown);
+    esp_err_t reg = board_on_restart ? board_on_restart(on_shutdown) : esp_register_shutdown_handler(on_shutdown);
+    if (reg != ESP_OK) {
+        ESP_LOGE(TAG, "no shutdown handler (%s): USB-C may not be the console after a restart", esp_err_to_name(reg));
+    }
     cmds_core_register();
     console_start();
     const esp_app_desc_t *d = esp_app_get_description();

@@ -93,7 +93,7 @@ void vTaskDelay(TickType_t t) { (void)t; step("delay"); }
 
 #define MARKER 0x53454E54u
 #define HINT_PANIC 0x80040004u
-static bool s_sentinel, s_panic, s_usb_host;
+static bool s_sentinel, s_panic, s_nested, s_usb_host;
 static const esp_partition_t VIEW = {ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, 0x100000, "app"};
 const esp_partition_t *esp_ota_get_running_partition(void) { return s_sentinel ? &VIEW : NULL; }
 
@@ -103,6 +103,9 @@ void esp_restart(void)
     step("restart");
     if (s_panic) {
         fake_lp_store[6] = HINT_PANIC;
+    }
+    if (s_nested) {                     /* the handler failed too: it restarts before ESP-IDF left the hint */
+        sapp_leaving_cancel();
     }
     __wrap_esp_restart_noos();
 }
@@ -183,7 +186,12 @@ int main(void)
     LEAVE(sapp_return_to_launcher());
     STEPS(CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
     CHECK(fake_lp_store[15] == MARKER);
-    s_panic = s_sentinel = false;
+    s_panic = false;
+    s_nested = true;
+    LEAVE(sapp_return_to_launcher());
+    STEPS(CAM "late app-saves erase-otadata " UI "delay restart cpu-reset");
+    CHECK(fake_lp_store[15] == MARKER);
+    s_nested = s_sentinel = false;
 
     /* The mailbox is written before the exit functions run. The second stop finds nothing to do. */
     LEAVE(sapp_handoff("sentinel-kvm", "x"));

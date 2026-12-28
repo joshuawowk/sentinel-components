@@ -192,6 +192,14 @@ typedef struct {
     unsigned clock, reset, failed;
 } board_sdmmc_repairs_t;
 void board_sdmmc_repairs(board_sdmmc_repairs_t *out);
+/*
+ * Call `fn` from esp_restart(), as esp_register_shutdown_handler() does, without using up another of ESP-IDF's five
+ * places: all functions given here share one (shutdown.c). The newest is called first; a function given twice is called
+ * once, at its first place. Handlers that the app or ESP-IDF registers itself after the first call here (usually
+ * sapp_init()'s) run before all of these. A panic calls none. Fails, with an error in the log, when ESP-IDF has no place
+ * left (tried again at the next call) or more than eight are given.
+ */
+esp_err_t board_on_restart(void (*fn)(void));
 void board_sd_unmount(void);
 bool board_sd_mounted(void);
 uint64_t board_sd_size_bytes(void);

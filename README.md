@@ -50,7 +50,10 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   in view. A text field gets it only when there is no such control, and Return to Sentinel, where another Enter would
   leave the app, only when it is alone. The same when the focus sat on Return to Sentinel (Esc in a field puts it
   there) and a tap switches the page within 0.6 s. A
-  button that disables itself keeps the focus, and a rebuilt list keeps its place (`gfx.h`). A field with a "Show password" control is marked with `gfx_kbd_mark_secret()`, so the
+  button that disables itself keeps the focus, and a rebuilt list keeps its place (`gfx.h`).
+  A touch hides the focus ring, and the next Enter or Space only shows it again; pressed once more it acts (since
+  v0.33.0). So a script that sends `tap` and then `kbd key 0x28` for a button sends the key twice, or Tab first; the
+  same for its first key on a Tab5 with no keyboard, and after a minute without keys. Text fields take Enter at once. A field with a "Show password" control is marked with `gfx_kbd_mark_secret()`, so the
   console's `kbd` never prints it.
   A terminal that needs every key (Ctrl chords, Tab, Esc, function keys) registers its view with
   `gfx_kbd_set_raw()` and hands one key back as its way out, which then presses the control
@@ -81,6 +84,10 @@ for the ESP32-C5 ([C5 radio service](#c5-radio-service)).
   (sentinel-bootloader issue 194). The USB controllers and the SD card host are reset too: their DMA outlives a
   core reset. USB-C stays connected. The launcher's boot log shows `3/warm/launcher`. The way out no
   longer resets the low-power domain: an app that starts the LP core or holds LP pins stops them in an exit function.
+- **ESP-IDF has five shutdown handlers in all** (`esp_register_shutdown_handler()`), and with none left Wi-Fi's start
+  aborts the app. These components share one, `board_on_restart()` (`board.h`); timekeeping and Wi-Fi take two. An app
+  with functions of its own gives them to `board_on_restart()` too, or uses `sapp_on_exit()`, which takes no place.
+  One that still writes to the SD card is given after the first `board_sd_mount()`, so that it runs before the card is held.
 - **tab5_board holds both I2C controllers**: controller 0 is the system bus (GPIO31/32) and
   controller 1 the keyboard connector (GPIO0/1), claimed in `board_init()`. An app never opens an
   I2C bus with `i2c_port = -1` or `1`; I2C on Port.A (or anywhere else) is bit-banged. Before
@@ -506,6 +513,15 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
 - The launcher's companion radio firmware manager (ClickUp CLKUP-3772) builds `sapp_usbserial`
   and two files of `sapp_espflash` (`flash_port.c`, the loader port, and `resetseq.c`) with only
   esp-serial-flasher's ESP32-C5 stub, to stay small; the field probes are meant to share it. `CONFIG_SAPP_USBSERIAL_FTDI=n` leaves the FTDI driver out (1.4 KB).
+
+## Wi-Fi receive memory
+
+Data that an app has not read yet waits in internal RAM, up to one TCP window for each open connection: ESP-Hosted
+copies each packet with a plain `malloc()`, which stays internal below `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` (4096).
+Four video streams with a 32 KB window held 133 KB, with 63 KB of internal RAM left (CCTV Monitor, 2026-12-13, issue
+133). An app that keeps several connections open sets a 16 KB window, as CCTV Monitor does since its v0.3.3:
+`CONFIG_LWIP_TCP_WND_DEFAULT=16384` and `CONFIG_LWIP_TCP_RECVMBOX_SIZE=16`. The 65534 in `test_apps/` suits one fast
+download at a time.
 
 ## SD card and Wi-Fi on one controller
 

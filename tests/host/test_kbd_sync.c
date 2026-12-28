@@ -1681,6 +1681,15 @@ static void tap_at(int x, int y)
     lv_indev_read(s_ptr_indev);
 }
 
+/* Enter that acts: after a touch the first one only shows the ring (issue 151). */
+static void enter(void)
+{
+    if (s_ring_hidden) {
+        key(K_ENTER);
+    }
+    key(K_ENTER);
+}
+
 /* The issue as filed. Enter does not leave, one Esc does. To a page with a button, and to one with only text. */
 static void test_return_tab_tap(void)
 {
@@ -1690,7 +1699,7 @@ static void test_return_tab_tap(void)
         CHECK(s_t.tabs == 1);
         tick(NULL);
         CHECK(focused() != NULL && focused() != s_t.ret && !is_textarea(focused()));
-        key(K_ENTER);
+        enter();
         tick(NULL);
         CHECK(s_t.returns == 0);
         key(K_ESC);
@@ -1705,7 +1714,7 @@ static void test_return_tab_tap_enter_at_once(void)
 {
     tabs_esc();
     tap(s_t.tab[1]);
-    key(K_ENTER);
+    enter();
     CHECK(s_t.returns == 0);
 }
 
@@ -1723,7 +1732,7 @@ static void test_return_by_hand_tab_tap(void)
     tap(s_t.tab[1]);
     tick(NULL);
     CHECK(focused() != s_t.ret);
-    key(K_ENTER);
+    enter();
     CHECK(s_t.returns == 0);
 }
 
@@ -1825,7 +1834,7 @@ static void test_return_sentry_field(void)
         }
         tick(NULL);
         CHECK(focused() != s_t.ret && focused() != s_t.f);
-        key(K_ENTER);
+        enter();
         CHECK(s_t.returns == 0);
         key(K_ESC);
         CHECK(s_t.returns == 1);
@@ -1896,7 +1905,7 @@ static void test_return_dropdown(void)
     CHECK(!lv_obj_has_flag(s_t.pg[1], LV_OBJ_FLAG_HIDDEN));
     tick(NULL);
     CHECK(focused() != s_t.ret);
-    key(K_ENTER);
+    enter();
     CHECK(s_t.returns == 0);
 }
 
@@ -1948,12 +1957,12 @@ static void test_return_dialog_from_code(void)
     lv_obj_t *d = open_dialog();
     gfx_kbd_focus(lv_obj_get_child(d, 1));
     tick(NULL);
-    key(K_ENTER);
+    enter();
     tabs_show(1);
     lv_obj_delete(d);
     tick(NULL);
     CHECK(focused() != s_t.ret);
-    key(K_ENTER);
+    enter();
     CHECK(s_t.returns == 0);
 }
 
@@ -1970,7 +1979,7 @@ static void test_return_code_switch(void)
     tabs_show(1);
     tick(NULL);
     CHECK(focused() != s_t.ret);
-    key(K_ENTER);
+    enter();
     CHECK(s_t.returns == 0);
     lv_obj_clean(lv_screen_active());
     sync_group();
@@ -2076,7 +2085,7 @@ static void test_return_swipe(void)
     CHECK(!lv_obj_has_flag(s_t.pg[1], LV_OBJ_FLAG_HIDDEN));
     tick(NULL);
     CHECK(focused() != s_t.ret);
-    key(K_ENTER);
+    enter();
     CHECK(s_t.returns == 0);
 }
 
@@ -2133,7 +2142,7 @@ static void test_return_cancel_deletes_field(void)
         CHECK(!s_esc_field);
         tick(NULL);
         CHECK(focused() && focused() != s_t.ret);
-        key(K_ENTER);
+        enter();
         CHECK(s_t.returns == 0);
         key(K_ESC);
         CHECK(s_t.returns == 1);
@@ -2288,7 +2297,7 @@ static void test_return_keys_over_tabs(void)
         CHECK(lv_obj_has_state(s_t.tab[1], LV_STATE_CHECKED));
         tick(NULL);
         CHECK(focused() && focused() != s_t.ret && focused() != pad && focused() != s_t.f);
-        key(K_ENTER);
+        enter();
         CHECK(s_t.returns == 0);
         key(K_ESC);
         CHECK(s_t.returns == 1);
@@ -2365,6 +2374,322 @@ static void test_return_touch_only(void)
     CHECK(s_t.returns == 1);
 }
 
+/* ---- issue 151: a key never acts on a control that no ring marks */
+
+static const char *kbd_status(void)
+{
+    char cmd[] = "kbd";
+    char *argv[] = {cmd};
+    s_console[0] = 0;
+    cmd_kbd(1, argv);
+    return s_console;
+}
+static bool ring_on(void) { return strstr(kbd_status(), "outline shown") != NULL; }
+
+/* Two buttons and a field; the focus is on b[0]. */
+static int s_m_clicks[2], s_m_ready;
+static void marked_page(lv_obj_t *b[2], lv_obj_t **ta)
+{
+    lv_obj_t *scr = lv_screen_active();
+    *ta = field(scr, 20, 20);
+    lv_obj_add_event_cb(*ta, count, LV_EVENT_READY, &s_m_ready);
+    s_m_clicks[0] = s_m_clicks[1] = s_m_ready = 0;
+    for (int i = 0; i < 2; i++) {
+        b[i] = button(scr, 20 + i * 300, 120);
+        lv_obj_add_event_cb(b[i], count, LV_EVENT_CLICKED, &s_m_clicks[i]);
+    }
+    attach();
+    gfx_kbd_focus(b[0]);
+    tick(NULL);
+}
+
+/* After a tap the first Enter or Space shows the ring, the next one presses. The tap itself presses what it hits. */
+static void test_marked_after_tap(void)
+{
+    static const uint8_t keys[] = {K_ENTER, K_KP_ENTER, K_SPACE};
+    for (size_t i = 0; i < sizeof(keys); i++) {
+        lv_obj_t *b[2], *ta;
+        marked_page(b, &ta);
+        key(keys[i]);
+        CHECK(s_m_clicks[0] == 1 && ring_on());             /* no tap: at once */
+        tap(b[1]);
+        tick(NULL);
+        CHECK(s_m_clicks[1] == 1 && focused() == b[0] && !ring_on());
+        key(keys[i]);
+        CHECK(s_m_clicks[0] == 1 && focused() == b[0] && ring_on());
+        key(keys[i]);
+        CHECK(s_m_clicks[0] == 2 && s_m_clicks[1] == 1);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* Keys that move the focus are not used up: they show the ring where they put it, and Enter acts there. */
+static void test_marked_by_moving(void)
+{
+    static const uint8_t keys[] = {K_TAB, K_RIGHT};
+    for (size_t i = 0; i < sizeof(keys); i++) {
+        lv_obj_t *b[2], *ta;
+        marked_page(b, &ta);
+        tap_at(900, 600);
+        key(keys[i]);
+        CHECK(focused() == b[1] && ring_on());
+        key(K_ENTER);
+        CHECK(s_m_clicks[1] == 1 && s_m_clicks[0] == 0);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* Space repeats while it is held: the press that showed the ring does not act a moment later. */
+static void test_marked_space_held(void)
+{
+    lv_obj_t *b[2], *ta;
+    marked_page(b, &ta);
+    tap_at(900, 600);
+    s_q[s_qt++ % 32] = (board_kbd_event_t){.keycode = K_SPACE};
+    for (int t = 0; t < 20; t++) {
+        lv_indev_read(s_indev);
+        lv_indev_read(s_indev);
+        s_now += 50000;
+    }
+    CHECK(s_m_clicks[0] == 0 && ring_on());
+    s_q[s_qt++ % 32] = (board_kbd_event_t){.keycode = 0};
+    lv_indev_read(s_indev);
+    s_now = 0;
+}
+
+/* Text fields: Enter is the field's after a tap into it, and after a tap beside it while typing. */
+static void test_marked_text_field(void)
+{
+    lv_obj_t *b[2], *ta;
+    marked_page(b, &ta);
+    tap(ta);
+    key(0x04);
+    key(K_ENTER);
+    CHECK(!strcmp(lv_textarea_get_text(ta), "a") && s_m_ready == 1);
+    tap(ta);
+    key(K_ENTER);
+    CHECK(s_m_ready == 2);
+    tap_at(900, 600);
+    key(K_ENTER);
+    CHECK(s_m_ready == 3 && s_m_clicks[0] == 0 && s_m_clicks[1] == 0);
+}
+
+/* A control that reads keys itself (a PIN pad, a terminal that hands Enter back) gets the first one, too. */
+static bool raw_hands_back(lv_obj_t *o, uint8_t usage, uint8_t mod, void *arg)
+{
+    (void)o; (void)usage; (void)mod; (void)arg;
+    return false;
+}
+static void test_marked_key_readers(void)
+{
+    for (int raw = 0; raw < 2; raw++) {
+        lv_obj_t *b[2], *ta;
+        int keys = 0;
+        marked_page(b, &ta);
+        if (raw) {
+            gfx_kbd_set_raw(b[0], raw_hands_back, NULL);
+        } else {
+            lv_obj_add_event_cb(b[0], count, LV_EVENT_KEY, &keys);
+        }
+        tick(NULL);
+        tap_at(900, 600);
+        key(K_ENTER);
+        CHECK(raw ? s_m_clicks[0] == 1 : keys == 1);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* A dialog opened with a tap on a default button of the app's: the first Enter shows the ring, the second answers.
+ * Opened with a key, the ring is there and one Enter answers. A dialog with a field: Enter is the field's OK at once. */
+static void test_marked_dialog(void)
+{
+    for (int touch = 0; touch < 2; touch++) {
+        lv_obj_t *b[2], *ta;
+        int ok = 0, ready = 0;
+        marked_page(b, &ta);
+        if (touch) {
+            tap(b[1]);
+        } else {
+            key(K_ENTER);
+        }
+        lv_obj_t *d = lv_obj_create(lv_layer_top());
+        lv_obj_set_size(d, 600, 300);
+        lv_obj_t *yes = button(d, 0, 100);
+        lv_obj_add_event_cb(yes, count, LV_EVENT_CLICKED, &ok);
+        gfx_kbd_focus(yes);
+        tick(NULL);
+        CHECK(focused() == yes);
+        key(K_ENTER);
+        CHECK(ok == !touch && ring_on());
+        key(K_ENTER);
+        CHECK(ok == 2 - touch);
+        lv_obj_delete(d);
+        tick(NULL);
+        if (touch) {
+            tap(b[1]);
+        }
+        d = open_dialog();
+        lv_obj_add_event_cb(lv_obj_get_child(d, 0), count, LV_EVENT_READY, &ready);
+        tick(NULL);
+        key(K_ENTER);
+        CHECK(ready == 1);
+        lv_obj_delete(d);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
+/* Esc is not used up: after a tap one press closes the dialog, and one leaves the page. */
+static void test_marked_esc(void)
+{
+    lv_obj_t *b[2], *ta;
+    int esc = 0;
+    marked_page(b, &ta);
+    gfx_kbd_mark_escape(b[1]);
+    lv_obj_add_event_cb(b[1], count, LV_EVENT_CLICKED, &esc);
+    tap_at(900, 600);
+    key(K_ESC);
+    CHECK(esc == 1);
+}
+
+/* Arrows that change a value (a slider, a roller) wait for the ring as well. */
+static void test_marked_values(void)
+{
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_t *sl = lv_slider_create(scr), *ro = lv_roller_create(scr);
+    lv_obj_set_pos(sl, 20, 20);
+    lv_obj_set_pos(ro, 20, 200);
+    lv_roller_set_options(ro, "a\nb\nc", LV_ROLLER_MODE_NORMAL);
+    lv_slider_set_value(sl, 50, LV_ANIM_OFF);
+    attach();
+    gfx_kbd_focus(sl);
+    tap_at(900, 600);
+    key(K_RIGHT);
+    CHECK(lv_slider_get_value(sl) == 50 && focused() == sl && ring_on());
+    key(K_RIGHT);
+    CHECK(lv_slider_get_value(sl) == 55);
+    gfx_kbd_focus(ro);
+    tap_at(900, 600);
+    key(K_DOWN);
+    CHECK(lv_roller_get_selected(ro) == 0 && focused() == ro);
+    key(K_DOWN);
+    CHECK(lv_roller_get_selected(ro) == 1);
+}
+
+/* A tap opened the focused dropdown: its list is in front, so Enter picks from it at once. Closed, it waits. */
+static void test_marked_dropdown(void)
+{
+    lv_obj_t *dd = lv_dropdown_create(lv_screen_active());
+    lv_dropdown_set_options(dd, "a\nb\nc");
+    attach();
+    gfx_kbd_focus(dd);
+    tick(NULL);
+    tap(dd);
+    CHECK(lv_dropdown_is_open(dd));
+    key(K_DOWN);
+    tap_at(900, 600);
+    CHECK(lv_dropdown_is_open(dd));
+    key(K_ENTER);
+    CHECK(!lv_dropdown_is_open(dd) && lv_dropdown_get_selected(dd) == 1);
+    tap_at(900, 600);
+    key(K_ENTER);
+    CHECK(!lv_dropdown_is_open(dd));
+    key(K_ENTER);
+    CHECK(lv_dropdown_is_open(dd));
+    lv_dropdown_close(dd);
+}
+
+/* A matrix: LVGL leaves the button that was tapped chosen, with no outline. The first Enter does not press it again. */
+static void test_marked_matrix(void)
+{
+    static const char *map[] = {"1", "2", "3", ""};
+    lv_obj_t *m = lv_buttonmatrix_create(lv_screen_active());
+    int n = 0;
+    lv_buttonmatrix_set_map(m, map);
+    lv_obj_add_event_cb(m, count, LV_EVENT_VALUE_CHANGED, &n);
+    attach();
+    gfx_kbd_focus(m);
+    tick(NULL);
+    tap(m);
+    CHECK(n == 1 && lv_buttonmatrix_get_selected_button(m) == 1);
+    key(K_ENTER);
+    CHECK(n == 1 && ring_on());
+    key(K_ENTER);
+    CHECK(n == 2 && lv_buttonmatrix_get_selected_button(m) == 1);
+}
+
+/* The touch scrolled the focused row away: the first Enter brings it back into view. */
+static void test_marked_scrolled_away(void)
+{
+    lv_obj_t *list = lv_obj_create(lv_screen_active());
+    int n = 0;
+    lv_obj_set_size(list, 600, 300);
+    for (int i = 0; i < 20; i++) {
+        button(list, 0, i * 80);
+    }
+    lv_obj_t *row = lv_obj_get_child(list, 0);
+    lv_obj_add_event_cb(row, count, LV_EVENT_CLICKED, &n);
+    attach();
+    gfx_kbd_focus(row);
+    tick(NULL);
+    tap_at(900, 600);
+    lv_obj_scroll_to_y(list, 800, LV_ANIM_OFF);
+    CHECK(!lv_obj_is_visible(row));
+    key(K_ENTER);
+    lv_anim_refr_now();
+    for (int i = 0; i < 100 && !lv_obj_is_visible(row); i++) {
+        lv_tick_inc(20);
+        lv_timer_handler();
+    }
+    CHECK(n == 0 && focused() == row && lv_obj_is_visible(row));
+}
+
+/* A full-screen view: a ring around it would be outside the screen, so Enter does not wait for one. */
+static void test_marked_full_screen_view(void)
+{
+    lv_obj_t *v = lv_obj_create(lv_screen_active());
+    int n = 0;
+    lv_obj_set_size(v, W, H);
+    lv_obj_add_event_cb(v, count, LV_EVENT_CLICKED, &n);
+    attach();
+    CHECK(focused() == v);
+    tap(v);
+    key(K_ENTER);
+    CHECK(n == 2);
+}
+
+/* No A164: a remote keyboard's ring is gone a minute after its last key. Its next Enter shows it, whether kbd.c's tick
+ * or the key comes first, and the one after it acts. An A164 shows the ring as it attaches, so one Enter is enough. */
+static void test_marked_remote(void)
+{
+    for (int tick_first = 0; tick_first < 2; tick_first++) {
+        lv_obj_t *b[2], *ta;
+        marked_page(b, &ta);
+        s_t_present = false;
+        tick(NULL);
+        CHECK(lv_group_get_obj_count(s_group) == 0);
+        s_remote_until = s_now + REMOTE_HOLD_US;
+        if (tick_first) {
+            tick(NULL);
+        }
+        key(K_ENTER);
+        CHECK(s_m_clicks[0] == 0 && focused() == b[0] && ring_on());
+        tick(NULL);
+        key(K_ENTER);
+        CHECK(s_m_clicks[0] == 1);
+        s_remote_until = 0;
+        tick(NULL);
+        attach();
+        key(K_ENTER);
+        CHECK(s_m_clicks[0] == 2);
+        lv_obj_clean(lv_screen_active());
+        sync_group();
+    }
+}
+
 int main(void)
 {
     lv_init();
@@ -2417,6 +2742,10 @@ int main(void)
                              test_return_swipe, test_return_cancel_deletes_field, test_return_touch_ends, test_return_dialog_ends,
                              test_return_switch_and_dialog, test_return_away_ends, test_return_keys_over_tabs, test_return_dialog_field_stays,
                              test_return_dialog_to_back, test_return_keyboard_away, test_return_touch_only,
+                             test_marked_after_tap, test_marked_by_moving, test_marked_space_held, test_marked_text_field,
+                             test_marked_key_readers, test_marked_dialog, test_marked_esc, test_marked_values,
+                             test_marked_dropdown, test_marked_matrix, test_marked_scrolled_away,
+                             test_marked_full_screen_view, test_marked_remote,
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         /* A fresh page for each case: the screen's children and the top layer go, the group is rebuilt. */

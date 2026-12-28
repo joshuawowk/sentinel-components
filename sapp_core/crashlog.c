@@ -126,6 +126,7 @@ void sapp_log_watch(sapp_log_watch_t cb)
 /* ------------------------------------------------------------- panic */
 
 void __real_esp_panic_handler(panic_info_t *info);
+void sapp_leaving_cancel(void);         /* sapp.c */
 
 static void append_hex(char *b, size_t *o, size_t cap, const char *label, uint32_t v)
 {
@@ -141,6 +142,7 @@ static void append_hex(char *b, size_t *o, size_t cap, const char *label, uint32
 /* Runs in the panic context: no allocation, no locks, no printf. */
 void __wrap_esp_panic_handler(panic_info_t *info)
 {
+    sapp_leaving_cancel();              /* a panic restarts the old way */
     char b[200];
     size_t o = 0, cap = sizeof(b) - 2;
     TaskHandle_t cur = xTaskGetCurrentTaskHandleForCore(info->core);
