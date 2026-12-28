@@ -51,6 +51,22 @@ static inline __attribute__((always_inline)) uint32_t bus_quiet_run(const bus_ma
     return busy;
 }
 
+/* ------------------------------------------- before a deep sleep
+ *
+ * Sentinel's bootloader stops an app after three crashes in a row, each within 30 s of the start before. It counts them in
+ * LP_STORE13 and 14 (sentinel-bootloader, sentinel_guard.h), and takes every watchdog reset for a crash. An app built with
+ * ESP-IDF 6.1 comes back from a deep sleep with one (see SLEEP_US in bus_quiet.c), so one that slept three times was stopped.
+ * An app that goes to sleep has not crashed: its count ends there, as it does at an esp_restart(). The launch marker
+ * (LP_STORE15), by which the same app starts again, is another register.
+ */
+
+/* Do these two registers hold the bootloader's count? Its magic, and its check over both. Anything else is not ours. */
+static inline __attribute__((always_inline)) bool bus_guard_valid(uint32_t stamp, uint32_t word)
+{
+    uint32_t count = word >> 16 & 0xFF;
+    return word >> 24 == 0x5C && (word & 0xFFFF) == ((stamp ^ stamp >> 16 ^ count * 0x9E37u) & 0xFFFF);
+}
+
 /* ------------------------------------------- at the start */
 
 /* In RTC memory, which that reset leaves alone. Random after a power-on. */
