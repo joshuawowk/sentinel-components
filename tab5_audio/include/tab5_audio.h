@@ -15,7 +15,7 @@
  * Tab5, 2026-12-04): put anything meant for the speaker in the left channel, or in both.
  *
  * I2S DMA survives the CPU-only reset that esp_restart() does on the P4 and can write into the
- * next image as it boots; audio_init() registers audio_stop() as a shutdown handler, so every
+ * next image as it boots; audio_init() makes audio_stop() a shutdown handler before it starts anything, so every
  * esp_restart() (sapp_restart, sapp_return_to_launcher) stops it first.
  *
  * Needs board_init() first: the codecs are on the system I2C bus (board_i2c()).
@@ -68,7 +68,8 @@ esp_err_t audio_set_mic_gain(float db);
 float audio_mic_gain(void);
 
 /* Stop both directions' DMA and mute. audio_init() again to restart. Waits up to 0.3 s for an audio_read() and an
- * audio_write() under way in other tasks; nothing has to be stopped before it. */
+ * audio_write() under way in other tasks: those need not be stopped before it. An audio_init() in another task meanwhile
+ * waits for the end of it, then starts the sound again. During a restart it returns ESP_ERR_INVALID_STATE instead. */
 void audio_stop(void);
 
 #ifdef __cplusplus

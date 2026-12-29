@@ -38,6 +38,7 @@ static uint32_t s_rate;
 static int s_volume;
 static float s_gain = 24.0f;
 static bool s_speaker, s_open, s_handler;
+static volatile bool s_leaving;     /* the restart has stopped the sound for good */
 static volatile bool s_ready;       /* false: nothing below touches the channels or the codecs */
 
 static const i2s_std_gpio_config_t *std_gpio(void)
@@ -167,16 +168,20 @@ static void codecs_close(void)
     }
 }
 
-esp_err_t audio_init(uint32_t sample_rate)
+/* The restart's: nothing starts the channels again behind it, or their DMA would write into the next image. */
+static void stop_for_restart(void)
 {
-    if (s_ready) {
-        return sample_rate == s_rate ? ESP_OK : audio_set_rate(sample_rate);
-    }
-    ESP_RETURN_ON_FALSE(sample_rate >= 8000 && sample_rate <= 48000, ESP_ERR_INVALID_ARG, TAG, "rate");
-    ESP_RETURN_ON_FALSE(board_i2c(), ESP_ERR_INVALID_STATE, TAG, "board_init() first");
-    if (!s_tx_lock) {
-        s_tx_lock = xSemaphoreCreateMutex();
-        s_rx_lock = xSemaphoreCreateMutex();
+    s_leaving = true;
+    audio_stop();
+}
+
+/* Both locks held: no audio_stop() is under way. */
+static esp_err_t start_locked(uint32_t sample_rate)
+{
+    ESP_RETURN_ON_FALSE(!s_leaving, ESP_ERR_INVALID_STATE, TAG, "the app is leaving");
+    if (!s_handler) {               /* before the first DMA: an exit while this runs, or after it failed, stops it too */
+        board_on_restart(stop_for_restart);
+        s_handler = true;
     }
     board_set_speaker_amp(false);
     s_speaker = false;
@@ -189,13 +194,35 @@ esp_err_t audio_init(uint32_t sample_rate)
     }
     ESP_RETURN_ON_ERROR(codecs_open(sample_rate), TAG, "open");
     s_rate = sample_rate;
-    if (!s_handler) {
-        board_on_restart(audio_stop);
-        s_handler = true;
+    if (s_leaving) {                /* the restart did not wait for this start: stop here what it could not */
+        codecs_close();
+        i2s_channel_disable(s_tx);
+        i2s_channel_disable(s_rx);
+        return ESP_ERR_INVALID_STATE;
     }
     s_ready = true;
     ESP_LOGI(TAG, "ES8388 + ES7210 at %u Hz", (unsigned)sample_rate);
     return ESP_OK;
+}
+
+esp_err_t audio_init(uint32_t sample_rate)
+{
+    if (s_ready) {
+        return sample_rate == s_rate ? ESP_OK : audio_set_rate(sample_rate);
+    }
+    ESP_RETURN_ON_FALSE(sample_rate >= 8000 && sample_rate <= 48000, ESP_ERR_INVALID_ARG, TAG, "rate");
+    ESP_RETURN_ON_FALSE(board_i2c(), ESP_ERR_INVALID_STATE, TAG, "board_init() first");
+    if (!s_tx_lock) {
+        s_tx_lock = xSemaphoreCreateMutex();
+        s_rx_lock = xSemaphoreCreateMutex();
+    }
+    xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+    xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+    bool other = s_ready;           /* another task's audio_init() was faster */
+    esp_err_t err = other ? ESP_OK : start_locked(sample_rate);
+    xSemaphoreGive(s_rx_lock);
+    xSemaphoreGive(s_tx_lock);
+    return other ? audio_set_rate(sample_rate) : err;
 }
 
 bool audio_ready(void) { return s_ready; }
@@ -322,7 +349,6 @@ void audio_stop(void)
     /* First: from here on audio_read() and audio_write() leave the channels alone. i2s_channel_disable() makes a read
      * fail at once and then waits, without a limit, for the semaphore each read takes: a loop around audio_read() in a
      * task of a higher priority took it again every time, and the app never left (issue 185). */
-    bool was_ready = s_ready;
     s_ready = false;
     board_set_speaker_amp(false);
     s_speaker = false;
@@ -334,9 +360,8 @@ void audio_stop(void)
     if (!tx || !rx) {
         ESP_LOGW(TAG, "a %s is still under way; stopping anyway", tx ? "read" : "write");
     }
-    if (was_ready) {
-        codecs_close();
-    }
+    s_ready = false;                /* once more: an audio_init() under way has ended meanwhile */
+    codecs_close();
     /* esp_codec_dev_close() leaves the channels enabled; stop their DMA. */
     i2s_channel_disable(s_tx);
     i2s_channel_disable(s_rx);
