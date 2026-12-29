@@ -148,6 +148,12 @@ target_include_directories(test_net_leave PRIVATE ${CMAKE_CURRENT_LIST_DIR}/net/
                            ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_compile_options(test_net_leave PRIVATE -Wno-format-truncation)   # uint32_t is unsigned long on the P4
 add_test(NAME test_net_leave COMMAND test_net_leave)
+# USB Ethernet (eth_usb.c, included) with made-up ECM and NCM adapters over a model of the USB host library: the
+# receive hook, raw sending, the counters and the link's times.
+add_executable(test_eth_usb test_eth_usb.c ${NET}/eth_proto.c)
+target_include_directories(test_eth_usb PRIVATE ${CMAKE_CURRENT_LIST_DIR}/eth/stub ${NET} ${NET}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_eth_usb COMMAND test_eth_usb)
 add_executable(test_radio_share test_radio_share.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)
 target_include_directories(test_radio_share PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
 add_test(NAME test_radio_share COMMAND test_radio_share)

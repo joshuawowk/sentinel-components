@@ -82,7 +82,9 @@ typedef struct {
     uint32_t tx_drops;      /* every transfer busy, no link, or the adapter refused */
     uint32_t rx_bad;        /* too short or long, malformed NCM block, no memory */
     uint32_t recoveries;    /* halted endpoints cleared */
-    uint32_t link_changes;  /* link up/down transitions since start */
+    uint32_t link_changes;  /* link up/down transitions since start; an adapter unplugged with its link up is one */
+    int64_t link_changed_us;    /* esp_timer_get_time() at the last of them; 0 before the first */
+    bool link_assumed;      /* up only because this adapter never reported a link state: a pulled cable goes unseen */
 } net_eth_counters_t;
 void net_eth_counters(net_eth_counters_t *out);
 
