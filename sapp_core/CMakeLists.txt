@@ -1,4 +1,4 @@
-idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "authlock.c" "sdcfg.c" "app_info.c" "handoff.c" "shared/sn_shared.c" "shared/sn_handoff.c"
+idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "authlock.c" "sdcfg.c" "app_info.c" "handoff.c" "hwloop_trap.S" "shared/sn_shared.c" "shared/sn_handoff.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "shared"
                        REQUIRES esp_system
@@ -9,6 +9,28 @@ idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_l
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
 # The way back to the launcher ends in a core reset of the app's own (sapp.c).
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_restart_noos")
+
+# Hardware loops keep their turns over interrupts (hwloop_trap.S); off unless the app sets CONFIG_SAPP_HWLOOP_FIX.
+if(CONFIG_SAPP_HWLOOP_FIX)
+    # It relies on the inside of these two files. Another ESP-IDF: read hwloop_trap.S against them, run test_apps/hwloop_trap
+    # on a Tab5, then add the checksums here.
+    idf_build_get_property(idf_path IDF_PATH)
+    file(SHA256 "${idf_path}/components/freertos/FreeRTOS-Kernel/portable/riscv/portasm.S" portasm)
+    file(SHA256 "${idf_path}/components/riscv/vectors.S" vectors)
+    set(known_portasm db9b2e3b7e8d911336251932757798a7f8e2bfde340b30123d09293dcd2b7e92    # 6.1
+                      f22e46d455197efaac5173278fa2a2b878b8a36544b6732f5afe82cf3f814cc1)   # 6.1.1
+    set(known_vectors 2a00ac4bc0ce194e98922d76d1baffaa16e1d7f1790b1d674bba8029f5841dbe)   # both
+    if(NOT portasm IN_LIST known_portasm OR NOT vectors IN_LIST known_vectors)
+        message(FATAL_ERROR "CONFIG_SAPP_HWLOOP_FIX: not checked with this ESP-IDF (${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}."
+                            "${IDF_VERSION_PATCH}): its portasm.S or vectors.S differs from 6.1 and 6.1.1. See sapp_core/CMakeLists.txt.")
+    endif()
+    if(CONFIG_ESP32P4_REV_MIN_FULL LESS 300)
+        target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=_panic_handler" "-Wl,--wrap=rtos_int_exit" "-u __wrap_rtos_int_exit")
+    else()
+        message(WARNING "CONFIG_SAPP_HWLOOP_FIX does nothing in a build for ESP32-P4 v3.0 and later: not tested on v3.x, so nobody "
+                        "knows whether hardware loops lose turns there. test_apps/hwloop_trap shows it.")
+    endif()
+endif()
 
 # Sentinel app information (app_info.c): the asset defaults to "<project name>.bin" (a string
 # literal is needed, so it is chosen here), and the linker must keep the struct although
