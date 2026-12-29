@@ -38,6 +38,8 @@ bool net_rpc_last(uint32_t ms)
     return !s_c6_busy;
 }
 
+bool net_rpc_busy(void) { return s_c6_busy; }
+
 esp_err_t esp_wifi_disconnect(void) { return c6_call("disconnect"); }
 esp_err_t esp_wifi_stop(void) { return c6_call("stop"); }
 esp_err_t esp_wifi_connect(void) { return c6_call("connect"); }

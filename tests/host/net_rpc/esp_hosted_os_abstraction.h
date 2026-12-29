@@ -2,6 +2,8 @@
 #pragma once
 #include <stdint.h>
 typedef struct {
+    int (*_h_queue_item)(void *q, void *item, int timeout);
+    void *(*_h_create_queue)(uint32_t n, uint32_t size);
     int (*_h_dequeue_item)(void *q, void *item, int timeout);
     void (*_h_free)(void *p);
 } hosted_osi_funcs_t;

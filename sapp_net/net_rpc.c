@@ -6,14 +6,18 @@
  * reads one kind of answer as another, and crashes when that has a pointer in it. An answer that comes after its task
  * gave up stays in the queue, and from then on every question gets the answer to the one before.
  *
- * So the two functions around a question are wrapped at link time (CMakeLists.txt): the next question goes out when the
- * one before has its answer, and answers with another number are dropped. The managed component stays unmodified.
- * Questions with a callback don't use that queue and pass as they are.
+ * The queue holds three; after three such answers in a row the library's receiving task waits for room for ever, and Wi-Fi
+ * is dead until a restart.
+ *
+ * So the functions around a question are wrapped at link time (CMakeLists.txt), and the library's function for that queue is
+ * replaced in its table: the next question goes out when the one before has its answer or was given up, and only the answer to
+ * the question under way gets into the queue. The managed component stays unmodified. Questions with a callback don't use that
+ * queue and pass as they are.
  *
  * Tasks get their turn in the order they asked. A mutex would not do: a task of higher priority that asks on and on
- * takes it again each time before the others run, and with a C6 that no longer answers they would wait without end.
- * The C6 itself works on one question at a time (its pserial_task), so little is lost. The library gives a question 5 s, the
- * start of Wi-Fi 10, an update of the C6 15 and a scan 30.
+ * takes it again each time before the others run. The C6 itself works on one question at a time (its pserial_task), so
+ * little is lost. The library gives a question 5 s, the start of Wi-Fi 10, an update of the C6 15 and a scan 30; who waits
+ * longer than 5 s for the turn is told that the question failed, as the library did after that time.
  */
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -25,8 +29,12 @@
 
 static const char *TAG = "net_rpc";
 
+#define TURN_MS 5000
+
+int __real_rpc_core_init(void);
 int __real_rpc_send_req(ctrl_cmd_t *req);
 ctrl_cmd_t *__real_rpc_wait_and_parse_sync_resp(ctrl_cmd_t *req);
+int __wrap_rpc_core_init(void);
 int __wrap_rpc_send_req(ctrl_cmd_t *req);
 ctrl_cmd_t *__wrap_rpc_wait_and_parse_sync_resp(ctrl_cmd_t *req);
 
@@ -40,32 +48,73 @@ static waiter_t *s_first;               /* who waits, in the order they came */
 static bool s_busy;                     /* somebody has the turn */
 static TaskHandle_t s_last;             /* the app leaves: only this task may still ask */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-static int (*s_dequeue)(void *q, void *item, int timeout);
-static volatile TaskHandle_t s_waits;   /* the task that waits for an answer, and its question's number */
-static volatile uint32_t s_uid;
+static TickType_t s_since;              /* ... since then */
 
-/* In the library's place for taking an answer. Ours is in the queue before we are woken, so this does not wait long. */
-static int take_ours(void *q, void *item, int timeout)
+static void *(*s_create)(uint32_t n, uint32_t size);
+static int (*s_queue)(void *q, void *item, int timeout);
+static void *s_answers;                 /* the library's queue */
+static ctrl_cmd_t *volatile s_req;      /* the question about to leave */
+static volatile uint32_t s_uid;         /* the number of the one under way, 0 for none, and the kind of its answer */
+static volatile int s_kind;
+
+/* What hangs on an answer; the library frees the answer itself. */
+static void free_parts(ctrl_cmd_t *c)
 {
-    int r = s_dequeue(q, item, timeout);
-    if (xTaskGetCurrentTaskHandle() != s_waits) {
-        return r;                       /* some other queue of the library, in another task */
+    if (c->app_free_buff_func && c->app_free_buff_hdl) {
+        c->app_free_buff_func(c->app_free_buff_hdl);
     }
-    while (r == 0) {
-        esp_queue_elem_t *e = item;
-        ctrl_cmd_t *c = e->buf;
-        if (!c || !e->buf_len || c->uid == s_uid) {
-            break;
-        }
-        ESP_LOGW(TAG, "dropped a late answer (0x%x)", (unsigned)c->msg_id);
-        if (c->app_free_buff_func && c->app_free_buff_hdl) {
-            c->app_free_buff_func(c->app_free_buff_hdl);
-        }
-        g_h.funcs->_h_free(c);
-        e->buf = NULL;
-        e->buf_len = 0;
-        r = s_dequeue(q, item, timeout);
+#if H_PEER_DATA_TRANSFER
+    if (c->msg_id == RPC_ID__Resp_CustomRpc && c->u.custom_rpc.free_func && c->u.custom_rpc.data) {
+        c->u.custom_rpc.free_func(c->u.custom_rpc.data);
     }
+#endif
+}
+
+/* In the library's place for all its queues. */
+static int queue_item(void *q, void *item, int timeout)
+{
+    if (s_req && *(ctrl_cmd_t **)item == s_req) {
+        s_kind = s_req->msg_id - RPC_ID__Req_Base + RPC_ID__Resp_Base;
+        s_uid = s_req->uid;             /* it leaves now: before anything can answer */
+        s_req = NULL;
+    } else if (q == s_answers) {
+        ctrl_cmd_t *c = ((esp_queue_elem_t *)item)->buf;
+        if (!c->uid && c->msg_id == s_kind) {
+            c->uid = s_uid;             /* could not be sent. The library forgets the number, and its task would wait in vain */
+        }
+        if (!s_uid || c->uid != s_uid) {
+            ESP_LOGW(TAG, "dropped a late answer (0x%x)", (unsigned)c->msg_id);
+            free_parts(c);
+            return -1;                  /* the library frees the rest */
+        }
+        /* Its task takes the first one. What is still in there came just when its own task gave up. */
+        for (esp_queue_elem_t old; g_h.funcs->_h_dequeue_item(q, &old, 0) == 0;) {
+            free_parts(old.buf);
+            g_h.funcs->_h_free(old.buf);
+        }
+    }
+    return s_queue(q, item, timeout);
+}
+
+static void *create_queue(uint32_t n, uint32_t size)
+{
+    void *q = s_create(n, size);
+    if (size == sizeof(esp_queue_elem_t)) {
+        s_answers = q;                  /* the last of that size: rpc_core_init() */
+    }
+    return q;
+}
+
+int __wrap_rpc_core_init(void)
+{
+    if (!s_queue) {
+        s_queue = g_h.funcs->_h_queue_item;
+        g_h.funcs->_h_queue_item = queue_item;
+    }
+    s_create = g_h.funcs->_h_create_queue;
+    g_h.funcs->_h_create_queue = create_queue;
+    int r = __real_rpc_core_init();
+    g_h.funcs->_h_create_queue = s_create;
     return r;
 }
 
@@ -75,13 +124,10 @@ static bool turn_take(TickType_t ticks)
     waiter_t w = {0};
     w.sem = xSemaphoreCreateBinaryStatic(&w.mem);
     portENTER_CRITICAL(&s_mux);
-    if (!s_dequeue) {
-        s_dequeue = g_h.funcs->_h_dequeue_item;
-        g_h.funcs->_h_dequeue_item = take_ours;
-    }
     bool mine = !s_busy;
     if (mine) {
         s_busy = true;
+        s_since = xTaskGetTickCount();
     } else {
         waiter_t **p = &s_first;
         while (*p) {
@@ -116,6 +162,7 @@ static void turn_give(void)
     if (w) {
         s_first = w->next;
         w->turn = true;
+        s_since = xTaskGetTickCount();
         sem = w->sem;
     } else {
         s_busy = false;
@@ -138,22 +185,35 @@ bool net_rpc_last(uint32_t ms)
     return true;
 }
 
+bool net_rpc_busy(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    bool b = s_busy && xTaskGetTickCount() - s_since > pdMS_TO_TICKS(150);
+    portEXIT_CRITICAL(&s_mux);
+    return b;
+}
+
 int __wrap_rpc_send_req(ctrl_cmd_t *req)
 {
     if (!req || req->rpc_rsp_cb) {
         return __real_rpc_send_req(req);
     }
-    turn_take(portMAX_DELAY);
-    if (s_last && s_last != xTaskGetCurrentTaskHandle()) {
-        turn_give();
+    bool turn = turn_take(pdMS_TO_TICKS(TURN_MS));
+    if (!turn || (s_last && s_last != xTaskGetCurrentTaskHandle())) {
+        if (turn) {
+            turn_give();
+        }
         if (req->app_free_buff_func && req->app_free_buff_hdl) {        /* as the library does when it can't send */
             req->app_free_buff_func(req->app_free_buff_hdl);
         }
         g_h.funcs->_h_free(req);
         return FAILURE;
     }
+    s_req = req;
     int r = __real_rpc_send_req(req);   /* on failure it has freed req, and nobody waits */
     if (r != SUCCESS) {
+        s_req = NULL;
+        s_uid = 0;
         turn_give();
     }
     return r;
@@ -161,10 +221,8 @@ int __wrap_rpc_send_req(ctrl_cmd_t *req)
 
 ctrl_cmd_t *__wrap_rpc_wait_and_parse_sync_resp(ctrl_cmd_t *req)
 {
-    s_uid = req->uid;
-    s_waits = xTaskGetCurrentTaskHandle();
     ctrl_cmd_t *resp = __real_rpc_wait_and_parse_sync_resp(req);
-    s_waits = NULL;
+    s_uid = 0;
     turn_give();
     return resp;
 }

@@ -1496,6 +1496,15 @@ bool net_wifi_link(net_wifi_link_t *out)
 {
     memset(out, 0, sizeof(*out));
     net_radio_t r = net_wifi_radio();
+    static net_wifi_link_t s_seen;      /* the C6's, as last read */
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    if (r == NET_RADIO_C6 && net_rpc_busy()) {
+        /* A settings page asks from the UI's task, which must not stand still for a scan or for a C6 that hangs. */
+        taskENTER_CRITICAL(&mux);
+        *out = s_seen;
+        taskEXIT_CRITICAL(&mux);
+        return out->name && s_state == NET_CONNECTED && !strcmp(out->ssid, s_ssid);
+    }
     if (r == NET_RADIO_C6) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
@@ -1528,5 +1537,10 @@ bool net_wifi_link(net_wifi_link_t *out)
     out->radio = r;
     strlcpy(out->ssid, s_ssid, sizeof(out->ssid));
     out->phy_kbps = phy_kbps(out->wifi_gen, out->bandwidth);
+    if (r == NET_RADIO_C6) {
+        taskENTER_CRITICAL(&mux);
+        s_seen = *out;
+        taskEXIT_CRITICAL(&mux);
+    }
     return true;
 }

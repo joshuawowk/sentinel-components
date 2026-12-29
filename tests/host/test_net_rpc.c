@@ -15,6 +15,8 @@
 #include "net_rpc.h"
 #include "t.h"
 
+int __wrap_rpc_core_init(void);
+int __real_rpc_core_init(void);
 int __wrap_rpc_send_req(ctrl_cmd_t *req);
 ctrl_cmd_t *__wrap_rpc_wait_and_parse_sync_resp(ctrl_cmd_t *req);
 int __real_rpc_send_req(ctrl_cmd_t *req);
@@ -25,13 +27,24 @@ static QueueHandle_t s_tx, s_rx;
 static struct { uint32_t uid; SemaphoreHandle_t sem; } s_tab[8];
 static uint32_t s_uid;
 static int s_freed, s_made, s_called, s_late_ms, s_fail;
+static volatile int s_long;             /* the next question may take this long */
 static volatile bool s_dead;           /* the C6 no longer answers */
 
-static int dequeue(void *q, void *item, int timeout) { (void)timeout; return xQueueReceive((QueueHandle_t)q, item, portMAX_DELAY) == pdTRUE ? 0 : -1; }
+static volatile bool s_unsent;          /* questions can't be sent */
+static int queue(void *q, void *item, int timeout) { (void)timeout; return xQueueSend((QueueHandle_t)q, item, portMAX_DELAY) == pdTRUE ? 0 : -1; }
+static void *create(uint32_t n, uint32_t size) { return xQueueCreate(n, size); }
+static int dequeue(void *q, void *item, int timeout) { return xQueueReceive((QueueHandle_t)q, item, timeout ? portMAX_DELAY : 0) == pdTRUE ? 0 : -1; }
 static void put_back(void *p) { taskENTER_CRITICAL(); free(p); s_freed++; taskEXIT_CRITICAL(); }
 static void *make(size_t n) { taskENTER_CRITICAL(); void *p = calloc(1, n); s_made++; taskEXIT_CRITICAL(); return p; }
-static hosted_osi_funcs_t s_funcs = {dequeue, put_back};
+static hosted_osi_funcs_t s_funcs = {queue, create, dequeue, put_back};
 struct hosted_config_t g_h = {&s_funcs};
+
+int __real_rpc_core_init(void)
+{
+    s_rx = g_h.funcs->_h_create_queue(RPC_RX_QUEUE_SIZE, sizeof(esp_queue_elem_t));
+    s_tx = g_h.funcs->_h_create_queue(16, sizeof(void *));
+    return 0;
+}
 
 int __real_rpc_send_req(ctrl_cmd_t *req)
 {
@@ -54,8 +67,7 @@ int __real_rpc_send_req(ctrl_cmd_t *req)
         }
         taskEXIT_CRITICAL();
     }
-    xQueueSend(s_tx, &req, portMAX_DELAY);
-    return SUCCESS;
+    return g_h.funcs->_h_queue_item(s_tx, &req, -1);
 }
 
 ctrl_cmd_t *__real_rpc_wait_and_parse_sync_resp(ctrl_cmd_t *req)
@@ -68,7 +80,9 @@ ctrl_cmd_t *__real_rpc_wait_and_parse_sync_resp(ctrl_cmd_t *req)
             at = i;
         }
     }
-    bool got = xSemaphoreTake(sem, 50) == pdTRUE;
+    int limit = s_long ? s_long : 50;
+    s_long = 0;
+    bool got = xSemaphoreTake(sem, limit) == pdTRUE;
     taskENTER_CRITICAL();
     s_tab[at].uid = 0;
     taskEXIT_CRITICAL();
@@ -92,9 +106,13 @@ static void c6(void *arg)               /* answers in order; a late one after it
         int late = s_late_ms ? s_late_ms : 1;
         s_late_ms = 0;
         ctrl_cmd_t *a = make(sizeof(*a));
-        a->uid = req->uid;
+        a->uid = s_unsent ? 0 : req->uid;           /* the library forgets it for an answer that it makes itself */
         a->value = req->value;
-        a->msg_id = 0x200;
+        a->msg_id = (uint16_t)(req->msg_id - RPC_ID__Req_Base + RPC_ID__Resp_Base);
+        if (a->msg_id == RPC_ID__Resp_CustomRpc) {
+            a->u.custom_rpc.data = make(16);
+            a->u.custom_rpc.free_func = put_back;
+        }
         a->app_free_buff_hdl = make(8);
         a->app_free_buff_func = put_back;
         vTaskDelay(late);
@@ -103,11 +121,16 @@ static void c6(void *arg)               /* answers in order; a late one after it
             continue;
         }
         esp_queue_elem_t e = {a, sizeof(*a)};
-        xQueueSend(s_rx, &e, portMAX_DELAY);
+        uint32_t uid = a->uid;
+        if (g_h.funcs->_h_queue_item(s_rx, &e, -1)) {
+            put_back(a);
+            continue;
+        }
+        uid = uid ? uid : a->uid;
         taskENTER_CRITICAL();
         SemaphoreHandle_t sem = NULL;
         for (int i = 0; i < 8; i++) {
-            sem = s_tab[i].uid == a->uid ? s_tab[i].sem : sem;
+            sem = uid && s_tab[i].uid == uid ? s_tab[i].sem : sem;
         }
         taskEXIT_CRITICAL();
         if (sem) {
@@ -119,9 +142,11 @@ static void c6(void *arg)               /* answers in order; a late one after it
 /* ---- the test ---- */
 static bool s_bare;
 enum { NONE = -1, SENT_NOT = -2 };
+static uint16_t s_id = 300;
 static int ask(int value)
 {
     ctrl_cmd_t *req = make(sizeof(*req));
+    req->msg_id = s_id;
     req->value = value;
     if ((s_bare ? __real_rpc_send_req : __wrap_rpc_send_req)(req) != SUCCESS) {
         return SENT_NOT;
@@ -130,6 +155,9 @@ static int ask(int value)
     int v = a ? a->value : NONE;
     if (a) {
         put_back(a->app_free_buff_hdl);
+        if (a->u.custom_rpc.data) {
+            put_back(a->u.custom_rpc.data);
+        }
         put_back(a);
     }
     put_back(req);
@@ -197,6 +225,23 @@ static void test_turns(void)
     vTaskDelay(1000);
     printf("%s: with a dead C6 a question of 50 ms took %u ms\n", s_bare ? "without" : "with", s_took);
     CHECK(s_took >= 50 && s_took < 220);                /* at most the two before it, and the one under way */
+    /* Nobody waits for ever for the turn: one that takes long (a scan, up to 30 s) is in the way. */
+    s_on = false;
+    vTaskDelay(200);
+    s_long = 5600;
+    xTaskCreate(one, "scan", configMINIMAL_STACK_SIZE, NULL, 3, NULL);
+    vTaskDelay(20);
+    CHECK(!net_rpc_busy());
+    TickType_t t1 = xTaskGetTickCount();
+    CHECK(ask(4) == SENT_NOT && xTaskGetTickCount() - t1 >= 5000 && xTaskGetTickCount() - t1 < 5100);
+    CHECK(net_rpc_busy());
+    vTaskDelay(700);
+    CHECK(!net_rpc_busy() && s_made == s_freed);        /* the one given up is freed, and nobody waits */
+    s_on = true;
+    s_refused = 0;
+    xTaskCreate(busy, "busy", configMINIMAL_STACK_SIZE, NULL, 6, NULL);
+    xTaskCreate(busy, "busy", configMINIMAL_STACK_SIZE, NULL, 7, NULL);
+    vTaskDelay(60);
     /* The app leaves: a short wait, and the others are turned away. */
     TickType_t t = xTaskGetTickCount();
     bool free_ = net_rpc_last(20);
@@ -232,11 +277,34 @@ static void test(void *arg)
         after += ask(i) != i;
     }
     printf("%s: %d questions from four tasks, %d wrong answers; after a late answer %d of 10 wrong\n", s_bare ? "without" : "with", s_asked, s_wrong, after);
+    /* Five late answers in a row: more than the queue holds. */
+    for (int i = 0; i < 5; i++) {
+        s_late_ms = 70;
+        ask(100 + i);
+        vTaskDelay(40);
+    }
+    vTaskDelay(100);
+    int right = 0;
+    for (int i = 0; i < 10; i++) {
+        right += ask(200 + i) == 200 + i;
+    }
+    printf("%s: after five late answers in a row %d of 10 right\n", s_bare ? "without" : "with", right);
     if (s_bare) {
+        s_wrong = right ? 0 : s_wrong;
         fflush(NULL);
         _Exit(s_wrong && after ? 0 : 1);
     }
-    CHECK(s_wrong == 0 && s_asked == 1600 && late == NONE && after == 0);
+    CHECK(s_wrong == 0 && s_asked == 1600 && late == NONE && after == 0 && right == 10);
+    s_id = RPC_ID__Resp_CustomRpc - RPC_ID__Resp_Base + RPC_ID__Req_Base;       /* a late one with data of its own */
+    s_late_ms = 80;
+    CHECK(ask(15) == NONE);
+    vTaskDelay(100);
+    CHECK(ask(16) == 16);
+    s_id = 300;
+    s_unsent = true;                    /* the library makes an answer that says so: at once, not after the time limit */
+    TickType_t t0 = xTaskGetTickCount();
+    CHECK(ask(17) == 17 && xTaskGetTickCount() - t0 < 20);
+    s_unsent = false;
     s_fail = 1;                         /* a question that can't be sent: the next one is not locked out */
     CHECK(ask(20) == SENT_NOT);
     s_fail = 0;
@@ -259,8 +327,7 @@ int main(int argc, char **argv)
 {
     (void)argv;
     s_bare = argc > 1;
-    s_tx = xQueueCreate(16, sizeof(void *));
-    s_rx = xQueueCreate(16, sizeof(esp_queue_elem_t));
+    (s_bare ? __real_rpc_core_init : __wrap_rpc_core_init)();
     xTaskCreate(c6, "c6", configMINIMAL_STACK_SIZE, NULL, 12, NULL);        /* as in the library: above who asks */
     xTaskCreate(test, "test", configMINIMAL_STACK_SIZE, NULL, 8, NULL);
     vTaskStartScheduler();
