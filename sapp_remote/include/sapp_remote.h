@@ -101,9 +101,12 @@ void sapp_remote_set_busy(sapp_remote_busy_t fn);
  * comes before the question of sapp_remote_set_busy(). SAPP_REMOTE_UNKNOWN when the callback cannot tell (a lock's time ran
  * out): refused too with `refuse_unknown`, else as SAPP_REMOTE_MAY_LEAVE. An empty `text` gets a general sentence.
  *
- * Asked at every return and start, with a yes in it or without, and again about 0.6 s later, after the answer has gone out and
- * right before the app leaves: if it refuses only then, the app stays, though the client was told that it leaves. From then on
- * the app's exit functions run; an app that can still change its state there (arm itself) has to stop that itself, first.
+ * Asked at every return and start, with a yes in it or without, and again about 0.6 s later with `last` true, after the answer has
+ * gone out and right before the app leaves: if it refuses only then, the app stays, though the client was told that it leaves.
+ * With `last` and SAPP_REMOTE_MAY_LEAVE it leaves for good, so the app must stop in the same step, under the lock with which it
+ * looked, whatever could change its answer (arming itself). An exit function is too late for that: others run first, and the
+ * camera is stopped before all of them. Should the app not leave after all (no memory for the start), the next call has `last` false:
+ * take it back then.
  * The network console (sapp_net.h, netcon_start) asks too, before launcher, restart, handoff and crash. Not asked: USB's console,
  * the screen, touches from sapp_mirror (they meet the app's own screen), and what the app's own /app/ pages do.
  *
@@ -111,7 +114,7 @@ void sapp_remote_set_busy(sapp_remote_busy_t fn);
  * gfx_lock(). Set it before sapp_remote_start(), when it can already answer. NULL: none. Any task. Since v0.38.0.
  */
 typedef enum { SAPP_REMOTE_MAY_LEAVE = 0, SAPP_REMOTE_REFUSED = 1, SAPP_REMOTE_UNKNOWN = 2 } sapp_remote_leave_t;
-typedef sapp_remote_leave_t (*sapp_remote_refuse_t)(char *text, size_t cap);
+typedef sapp_remote_leave_t (*sapp_remote_refuse_t)(char *text, size_t cap, bool last);
 void sapp_remote_set_refuse(sapp_remote_refuse_t fn, bool refuse_unknown);
 
 /*

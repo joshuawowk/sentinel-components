@@ -106,8 +106,8 @@ esp_err_t sapp_handoff(const char *app, const char *arg)
     free(s_arg);                            /* the restart frees it */
     longjmp(s_end, 1);
 }
-static bool (*s_gate)(char *, size_t);
-void console_set_remote_gate(bool (*fn)(char *, size_t)) { s_gate = fn; }
+static bool (*s_gate)(char *, size_t, bool);
+void console_set_remote_gate(bool (*fn)(char *, size_t, bool)) { s_gate = fn; }
 
 /* ---------------------------------------------------------------- the app and its clients */
 
@@ -115,8 +115,11 @@ static sapp_remote_leave_t s_ans;           /* the app's answer now */
 static const char *s_text = "Room Sentry is armed. Disarm it on the Tab5 first.";
 static int s_asked, s_flip_after;           /* refuse from this many more questions on (0: never) */
 static bool s_busy_now, s_arm_in_busy;
-static sapp_remote_leave_t app_refuse(char *text, size_t cap)
+static bool s_blocked;                      /* arming: after a last question with yes */
+static int s_lasts;
+static sapp_remote_leave_t app_refuse(char *text, size_t cap, bool last)
 {
+    s_lasts += last;
     CHECK(!s_held && cap == 161);           /* not under sapp_remote's lock */
     s_asked++;
     if (s_flip_after && s_asked > s_flip_after) {
@@ -125,6 +128,7 @@ static sapp_remote_leave_t app_refuse(char *text, size_t cap)
     if (s_ans == SAPP_REMOTE_REFUSED) {
         snprintf(text, cap, "%s", s_text);
     }
+    s_blocked = last && s_ans == SAPP_REMOTE_MAY_LEAVE;
     return s_ans;
 }
 static bool app_busy(char *text, size_t cap)
@@ -183,7 +187,8 @@ static void restart_app(void)
     s_leaving = false;                      /* a new run of the app */
     s_ans = SAPP_REMOTE_MAY_LEAVE;
     s_busy_now = s_arm_in_busy = s_arm_meanwhile = s_no_task = s_handoff_fails = false;
-    s_asked = s_flip_after = 0;
+    s_asked = s_flip_after = s_lasts = 0;
+    s_blocked = false;
     sapp_remote_set_busy(NULL);
     sapp_remote_set_refuse(app_refuse, true);
 }
@@ -230,7 +235,8 @@ int main(void)
 
     /* Not refused: leaves; the app is asked at the request and once more before it leaves. */
     restart_app();
-    CHECK(ask(RET, NULL) == 202 && s_asked == 1 && !strcmp(run(), "return") && s_asked == 2);
+    CHECK(ask(RET, NULL) == 202 && s_asked == 1 && !s_lasts && !s_blocked);
+    CHECK(!strcmp(run(), "return") && s_asked == 2 && s_lasts == 1 && s_blocked);
     restart_app();
     CHECK(ask(START, "{\"name\":\"files\"}") == 202 && !strcmp(run(), "start files") && s_asked == 2);
     CHECK(ask(RET, NULL) == 409 && sentence("The app is already leaving.") && s_asked == 2);
@@ -277,7 +283,7 @@ int main(void)
     for (int w = 0; w < 2; w++) {
         restart_app();
         s_arm_meanwhile = true;
-        CHECK(ask(way[w][0], way[w][1]) == 202 && !strcmp(run(), "") && !s_leaving);
+        CHECK(ask(way[w][0], way[w][1]) == 202 && !strcmp(run(), "") && !s_leaving && s_lasts == 1 && !s_blocked);
         CHECK(ask(way[w][0], way[w][1]) == 409 && sentence(s_text));
         s_arm_meanwhile = false;
         s_ans = SAPP_REMOTE_MAY_LEAVE;
@@ -294,6 +300,7 @@ int main(void)
     restart_app();
     s_handoff_fails = true;
     CHECK(ask(START, "{\"name\":\"files\"}") == 202 && !strcmp(run(), "") && !s_leaving);
+    CHECK(s_lasts == 1 && s_asked == 3 && !s_blocked);          /* told that it did not leave */
     s_no_task = true;
     CHECK(ask(START, "{\"name\":\"files\"}") == 202 && !s_leaving && ask(RET, NULL) == 202 && !s_leaving);
 
@@ -323,11 +330,19 @@ int main(void)
     }
     CHECK(ask("/api/v1/restart", NULL) == 404 && ask("/api/v1/poweroff", NULL) == 404);
 
-    /* The network console asks the same question. */
+    /* The network console asks the same question, as the last one; a command that did not end the app gives it back. */
     char why[161] = "";
-    CHECK(s_gate && s_gate(why, sizeof(why)) && !strcmp(why, s_text));
+    CHECK(s_gate && s_gate(why, sizeof(why), true) && !strcmp(why, s_text) && !s_leaving && !s_blocked);
     s_ans = SAPP_REMOTE_MAY_LEAVE;
-    CHECK(!s_gate(why, sizeof(why)));
+    CHECK(!s_gate(why, sizeof(why), true) && s_leaving && s_blocked);
+    CHECK(ask(RET, NULL) == 409 && sentence("The app is already leaving.") && s_blocked);
+    CHECK(s_gate(why, sizeof(why), true) && !strcmp(why, "The app is already leaving.") && s_blocked);
+    CHECK(!s_gate(why, sizeof(why), false) && !s_leaving && !s_blocked);
+    CHECK(ask(RET, NULL) == 202 && !strcmp(run(), "return"));
+    s_leaving = false;
+    sapp_remote_set_refuse(NULL, true);
+    CHECK(!s_gate);
+    sapp_remote_set_refuse(app_refuse, true);
 
     /* Not signed in: not even the sentence. */
     s_ans = SAPP_REMOTE_REFUSED;

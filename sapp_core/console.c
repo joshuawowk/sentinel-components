@@ -292,9 +292,9 @@ static void cmd_help(int argc, char **argv)
 }
 
 /* An app that may refuse to be left from afar (sapp_remote_set_refuse()). Not in a header: sapp_remote declares it. */
-static bool (*volatile s_remote_gate)(char *text, size_t cap);
+static bool (*volatile s_remote_gate)(char *text, size_t cap, bool leaving);
 
-void console_set_remote_gate(bool (*fn)(char *text, size_t cap))
+void console_set_remote_gate(bool (*fn)(char *text, size_t cap, bool leaving))
 {
     s_remote_gate = fn;
 }
@@ -353,11 +353,15 @@ static void dispatch(console_tp_t *tp, char *line)
         if (!strcmp(s_cmds[i].name, argv[0])) {
             tp->commands++;
             char why[161] = "";
-            if (tp->peer_known && ends_app(argc, argv) && s_remote_gate && s_remote_gate(why, sizeof(why))) {
+            bool (*gate)(char *, size_t, bool) = tp->peer_known && ends_app(argc, argv) ? s_remote_gate : NULL;
+            if (gate && gate(why, sizeof(why), true)) {
                 console_err("%s", why);
                 return;
             }
             s_cmds[i].fn(argc, argv);
+            if (gate) {
+                gate(why, sizeof(why), false);  /* still here: it did not end the app */
+            }
             return;
         }
     }

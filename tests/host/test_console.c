@@ -343,8 +343,14 @@ static void test_other_transport(void)
 /* The network console and an app that refuses to be left from afar (sapp_remote_set_refuse()). */
 static int s_ended;
 static bool s_refuses;
+static int s_claims;                        /* leaving claimed, less given back */
 static void cmd_end(int argc, char **argv) { (void)argc; (void)argv; s_ended++; console_ok("bye"); }
-static bool gate(char *text, size_t cap) { snprintf(text, cap, "Armed: 100%% no."); return s_refuses; }
+static bool gate(char *text, size_t cap, bool leaving)
+{
+    s_claims += leaving ? !s_refuses : -1;
+    snprintf(text, cap, "Armed: 100%% no.");
+    return leaving && s_refuses;
+}
 
 static void test_remote_gate(void)
 {
@@ -362,6 +368,7 @@ static void test_remote_gate(void)
             fresh();
             s_ended = 0;
             CHECK(run_on(&net, ends[i]) == 0);
+            CHECK(s_claims == 0);           /* given back after a command that returned */
             CHECK(s_ended == (g < 2) && count("\n@err Armed: 100% no.\n") == (g == 2));
             fresh();
             run(ends[i]);                   /* USB: the cable is in the hand of who asks */

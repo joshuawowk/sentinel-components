@@ -534,19 +534,27 @@ static void leave_release(void)
 
 _Static_assert(SAPP_REMOTE_MAY_LEAVE == 0 && SAPP_REMOTE_REFUSED == 1, "ra_refused() takes them as numbers");
 
-/* The app says no, with a sentence in `text`. */
-static bool refused(char *text, size_t cap)
+/* The app says no, with a sentence in `text`. `last`: a yes is the end of it, see sapp_remote_set_refuse(). Leaving is claimed. */
+static bool refused(char *text, size_t cap, bool last)
 {
     lock();
     sapp_remote_refuse_t fn = s_refuse;
     bool unknown = s_refuse_unknown;
     unlock();
     char t[RA_TEXT_MAX + 1] = "";
-    if (!fn || !ra_refused(fn(t, sizeof(t)), unknown, t)) {
+    if (!fn || !ra_refused(fn(t, sizeof(t), last), unknown, t)) {
         return false;
     }
     strlcpy(text, t, cap);
     return true;
+}
+
+/* The last look said yes, but the app did not leave: it is told so by a question that is not the last. */
+static void not_leaving(void)
+{
+    char text[RA_TEXT_MAX + 1];
+    refused(text, sizeof(text), false);
+    leave_release();
 }
 
 /* The answer has gone out and nothing has stopped yet: the last look, as the app may have changed its mind meanwhile. True: it
@@ -554,12 +562,30 @@ static bool refused(char *text, size_t cap)
 static bool stays(void)
 {
     char text[RA_TEXT_MAX + 1];
-    if (!refused(text, sizeof(text))) {
+    if (!refused(text, sizeof(text), true)) {
         return false;
     }
     leave_release();
     audit(NULL, "stayed: the app refused after all");
     return true;
+}
+
+/* The network console, before a command that ends the app (`leaving`), and after one that did not. */
+static bool console_gate(char *text, size_t cap, bool leaving)
+{
+    if (!leaving) {
+        not_leaving();
+        return false;
+    }
+    if (!leave_claim()) {
+        strlcpy(text, "The app is already leaving.", cap);
+        return true;
+    }
+    if (refused(text, cap, true)) {
+        leave_release();
+        return true;
+    }
+    return false;
 }
 
 static void return_task(void *arg)
@@ -580,7 +606,7 @@ static bool held_back(httpd_req_t *req, const auth_t *a, const char *body, int l
     sapp_remote_busy_t fn = s_busy;
     unlock();
     char j[RA_JSON_MAX], text[RA_TEXT_MAX + 1];
-    if (refused(text, sizeof(text))) {
+    if (refused(text, sizeof(text), false)) {
         audit(a->ip, "return or start refused by the app");
         ra_refusal_json(text, j);
     } else if (!ra_ask(fn, body, len, j)) {
@@ -624,7 +650,7 @@ static void start_task(void *arg)
     if (!stays()) {
         esp_err_t e = sapp_handoff(s->name, NULL);  /* returns only when it failed */
         ESP_LOGE(TAG, "handoff to %s: %s", s->name, esp_err_to_name(e));
-        leave_release();
+        not_leaving();
     }
     free(s);
     vTaskDelete(NULL);
@@ -1010,7 +1036,7 @@ void sapp_remote_set_busy(sapp_remote_busy_t fn)
     unlock();
 }
 
-void console_set_remote_gate(bool (*fn)(char *text, size_t cap));       /* sapp_core/console.c */
+void console_set_remote_gate(bool (*fn)(char *text, size_t cap, bool leaving));       /* sapp_core/console.c */
 
 void sapp_remote_set_refuse(sapp_remote_refuse_t fn, bool refuse_unknown)
 {
@@ -1021,7 +1047,7 @@ void sapp_remote_set_refuse(sapp_remote_refuse_t fn, bool refuse_unknown)
     s_refuse = fn;
     s_refuse_unknown = refuse_unknown;
     unlock();
-    console_set_remote_gate(refused);
+    console_set_remote_gate(fn ? console_gate : NULL);
 }
 
 void sapp_remote_set_handler(sapp_remote_handler_t fn)
