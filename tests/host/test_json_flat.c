@@ -16,6 +16,25 @@ int main(void)
     CHECK(jf_bool(S("{\"token\":false}"), "token") == 0);
     CHECK(jf_bool(S("{\"token\":\"true\"}"), "token") == -1);
     CHECK(jf_bool(S("{}"), "token") == -1);
+    /* Numbers: JSON's grammar only; a string of digits is not a number. */
+    double d = 0;
+    CHECK(jf_number(S("{\"lat\":41.8236,\"lon\":-71.4222}"), "lon", &d) && d == -71.4222);
+    CHECK(jf_number(S("{\"a\": 0 }"), "a", &d) && d == 0);
+    CHECK(jf_number(S("{\"a\":-0.5e2}"), "a", &d) && d == -50);
+    CHECK(jf_number(S("{\"a\":1E+3,\"b\":true}"), "a", &d) && d == 1000);
+    CHECK(jf_number(S("{\"t\":1796428800}"), "t", &d) && d == 1796428800.0);
+    CHECK(!jf_number(S("{\"a\":\"5\"}"), "a", &d));
+    CHECK(!jf_number(S("{\"a\":01}"), "a", &d));
+    CHECK(!jf_number(S("{\"a\":1.}"), "a", &d));
+    CHECK(!jf_number(S("{\"a\":.5}"), "a", &d));
+    CHECK(!jf_number(S("{\"a\":+5}"), "a", &d));
+    CHECK(!jf_number(S("{\"a\":1e}"), "a", &d));
+    CHECK(!jf_number(S("{\"a\":1.2.3}"), "a", &d));
+    CHECK(!jf_number(S("{\"a\":true}"), "a", &d));
+    CHECK(!jf_number(S("{\"a\":null}"), "a", &d));
+    CHECK(!jf_number(S("{\"b\":5}"), "a", &d));
+    CHECK(!jf_number(S("{\"a\":5,\"a\":6}"), "a", &d));
+    CHECK(!jf_number(S("{\"a\":1234567890123456789012345678901234567890}"), "a", &d));
     /* Other values around it are skipped, nested ones too. */
     CHECK(jf_string(S("{\"a\":[1,-2.5e3,{\"b\":null}],\"c\":{\"d\":[]},\"name\":\"x\"}"), "name", v, sizeof(v)) &&
           !strcmp(v, "x"));

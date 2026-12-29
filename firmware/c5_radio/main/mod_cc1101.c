@@ -215,6 +215,8 @@ typedef struct {
         struct {
             srp_cc_tx_t tx;
             uint8_t data[255];
+            srp_cc_cfg_t cfg;       /* the configuration h_tx checked, not a newer CONFIG */
+            uint8_t region;         /* the region h_tx checked it under */
         } tx;
     } u;
 } job_t;
@@ -597,13 +599,12 @@ static void job_pulses(const srp_cc_pulses_req_t *rq)
     give();
 }
 
-static void job_tx(const srp_cc_tx_t *t)
+static void job_tx(const srp_cc_tx_t *t, const srp_cc_cfg_t *checked, uint8_t region)
 {
-    srp_cc_cfg_t c;
+    srp_cc_cfg_t c = *checked;
     srp_cc_regs_t r;
-    current_cfg(&c, &r, SRP_CC_JOB_PACKETS);
+    srp_cc_build(&c, SRP_CC_JOB_PACKETS, &r, NULL);     /* checked when it was accepted */
     uint16_t times = t->repeat ? t->repeat : 1;
-    uint8_t region = s_svc->region;
     uint32_t air1 = srp_cc_air_ms(&c, t->len);
     uint32_t t0 = now_ms(), t_on = 0, t_off = 0;
     uint16_t sent = 0;
@@ -612,7 +613,9 @@ static void job_tx(const srp_cc_tx_t *t)
     apply(&r);
     give();
     rf_switch(true, false);
-    for (uint16_t k = 0; k < times && !superseded(); k++) {
+    /* The region the job was checked under must still hold: a change (a new app, the user)
+     * ends it before the next packet. */
+    for (uint16_t k = 0; k < times && !superseded() && s_svc->region == region; k++) {
         /* US/Canada: stop at 1 s whatever the plan said */
         if (region == SRP_REGION_US_CA && sent &&
             now_ms() - t_on + air1 + TX_OVERHEAD_MS > SRP_CC_USCA_MAX_MS) {
@@ -688,7 +691,7 @@ static void task(void *arg)
         case SRP_T_CC_PULSES:  job_pulses(&j.u.pulses); break;
         case SRP_T_CC_TX:
             j.u.tx.tx.data = j.u.tx.data;
-            job_tx(&j.u.tx.tx);
+            job_tx(&j.u.tx.tx, &j.u.tx.cfg, j.u.tx.region);
             break;
         default:
             take();
@@ -855,6 +858,8 @@ static int h_tx(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t cap, size
     }
     memcpy(j.u.tx.data, t->data, t->len);
     t->data = NULL;
+    j.u.tx.cfg = c;
+    j.u.tx.region = s->region;
     post(&j);
     *rsp_len = 0;
     return SRP_OK;

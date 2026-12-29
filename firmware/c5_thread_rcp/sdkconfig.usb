@@ -1,0 +1,14 @@
+# The usb image (c5-thread-rcp-usb.bin), added after sdkconfig.defaults:
+#   idf.py -B build-usb -D SDKCONFIG=build-usb/sdkconfig \
+#       -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.usb" build
+# Spinel over the C5's own USB-Serial-JTAG port, for a C5 attached to the host by its native USB
+# port (USB vendor id 303A), which is what the launcher's c5fw takes its usb image for. In ESP-IDF
+# 6.1 the USB RCP transport needs the console's secondary output on USB-Serial-JTAG and no OpenThread
+# console on it, so the primary console is the UART's default, with every log level at none: nothing
+# but Spinel is written to the USB port, and nothing on UART0 once the image runs.
+CONFIG_OPENTHREAD_RCP_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y
+CONFIG_OPENTHREAD_UART_PIN_MANUAL=n
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+CONFIG_LOG_DEFAULT_LEVEL_NONE=y

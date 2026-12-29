@@ -10,4 +10,19 @@ menu "Sentinel app networking"
             happen. Console command `wtrace`. Wraps esp_netif and esp_hosted functions
             at link time; costs a little CPU per packet. Not for releases.
 
+    config SAPP_NET_C5
+        bool "Use the ESP32-C5 as a second Wi-Fi radio (2.4 and 5 GHz)"
+        default n
+        help
+            net_start() opens the link to a C5 attached to the Tab5 (any C5 adapter on the
+            USB-A port; the UART wiring with the setting c5_wifi uart; c5_wifi off: never)
+            and registers its Wi-Fi bridge as the second Wi-Fi radio (sapp_net.h, "Two
+            Wi-Fi radios"), with no app code. The app must also list sapp_radio and
+            sapp_usbserial in its component dirs, and needs
+            CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096. Leave it off in apps that use the
+            C5 or a USB serial adapter for anything else, and in apps that install the USB
+            host library themselves: sapp_net starts it here. The C5 carries Wi-Fi only while
+            it runs Sentinel's radio service and the app has not claimed it (sapp_radio.h,
+            "Sharing the C5 with sapp_net").
+
 endmenu

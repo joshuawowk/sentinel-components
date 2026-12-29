@@ -23,8 +23,12 @@
  *                    (firmware/c5_radio, sdkconfig.bench). The link picks the first USB serial port
  *                    with the configured VID:PID (the ESP chip's own 303a:1001), keeps DTR and RTS
  *                    released (on that port RTS resets the C5 and DTR with RTS enters its download
- *                    mode), and opens it again when it is plugged back in or the C5 restarts. There
- *                    is no rate to set, so `baud` and the rate change are unused. sapp_usbserial
+ *                    mode), and opens it again when it is plugged back in or the C5 restarts. The
+ *                    C5's own USB has no rate, so `baud` and the rate change are unused there. A
+ *                    USB-UART bridge in front of the C5's UART0 (any other VID:PID, e.g. the
+ *                    Waveshare kit's CH343, 1a86:55d3, with the C5's default build) moves to
+ *                    `baud` like the UART: the C5 first, then the bridge's line coding, back to
+ *                    115200 on both if the check fails. sapp_usbserial
  *                    opens one port per app, so an app on this link cannot also use another USB
  *                    serial adapter.
  * The link is chosen once, at radio_init(); apps that offer both keep the choice in their settings.
@@ -113,7 +117,7 @@ bool radio_ready(void);
 /* The C5's hello from the last connect, with the region and mode in force now (radio_set_mode()
  * updates the mode). False while no C5 answers. */
 bool radio_info(srp_hello_t *out);
-/* The link rate in use now (UART; 0 on the USB link). */
+/* The link rate in use now (UART or a USB-UART bridge; 0 on the C5's own USB). */
 uint32_t radio_baud(void);
 
 typedef void (*radio_event_cb_t)(void *ctx, const srp_frame_t *f);
@@ -124,8 +128,39 @@ int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t 
                uint32_t timeout_ms);
 int radio_status(srp_status_t *out);
 int radio_set_mode(uint8_t mode);
-/* Text of the C5's error reply to the last call that failed with one ("" when it had none). */
+/* Text for the last call's positive (refused) result: the C5's own error reply, or "not sent: a value
+ * is out of range" for a request the Tab5 refused before sending. "" after a call that succeeded or
+ * failed with a negative code. */
 const char *radio_err_text(void);
+
+/*
+ * Sharing the C5 with sapp_net. An app built with CONFIG_SAPP_NET_C5 lets sapp_net use the C5 as
+ * its second Wi-Fi radio (sapp_net.h, "Two Wi-Fi radios"): sapp_net opens the link with
+ * radio_init_shared() when the app has not opened it, and feeds the Wi-Fi bridge the C5's events
+ * while the app sets no radio_on_event() callback. The C5 stays sapp_net's until the app claims
+ * it: radio_init(), radio_set_mode() (also the console's `radio mode`) or radio_on_event() with a
+ * callback. A claim lasts until the app exits; sapp_net then stops using the C5 at once (its
+ * radio_on_claim() callback) and the bridge makes no more radio calls. An app's radio_init() on a
+ * link sapp_net opened keeps that link and returns ESP_OK when it asks for the same kind (USB with
+ * a matching VID:PID, or the same UART); for another link it returns ESP_ERR_INVALID_STATE.
+ * sapp_net carries Wi-Fi over the C5 only while radio_wifi_usable(): the C5 answers as Sentinel's
+ * radio service with the Wi-Fi mode (a C5 holding JanOS or a Thread RCP image does not answer).
+ */
+#define RADIO_USB_ANY 0xffff    /* usb_vid and usb_pid: any C5 adapter (303a:1001, 1a86:*, 10c4:*) */
+/* Open the link for sapp_net. ESP_ERR_INVALID_STATE when the app has opened or claimed it. */
+esp_err_t radio_init_shared(const radio_cfg_t *cfg);
+bool radio_shared(void);        /* sapp_net opened the link and the app has not claimed the C5 */
+bool radio_share_lost(void);    /* sapp_net opened the link and the app has claimed the C5 since */
+bool radio_claimed(void);       /* the app has claimed the C5 (any of the calls above) */
+/* sapp_net may carry Wi-Fi over the C5 now: radio_shared(), and the C5's hello names the Wi-Fi mode. */
+bool radio_wifi_usable(void);
+/* The C5 answered its hello on this link (*caps: its SRP_CAP_* bits). Unlike radio_info() it never
+ * waits for a radio call in progress, so a UI may call it every second. */
+bool radio_caps(uint32_t *caps);
+/* The link is open: on USB, a C5 adapter is attached and its port open (it may not answer). */
+bool radio_link_open(void);
+/* Called once, on the claiming task, when the app claims a C5 that sapp_net opened. */
+void radio_on_claim(void (*cb)(void *ctx), void *ctx);
 
 /* The region in force on the C5 (srp_region_t), SRP_REGION_NONE before the first connect. */
 uint8_t radio_region(void);

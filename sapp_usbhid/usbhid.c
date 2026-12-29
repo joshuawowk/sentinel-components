@@ -198,6 +198,7 @@ static void on_usb_event(tinyusb_event_t *ev, void *arg)
         break;
     case TINYUSB_EVENT_DETACHED:
         s_mounted = false;
+        hid_release_all();          /* nothing stays held for when the target comes back */
         ESP_LOGI(TAG, "target let go of the device");
         break;
 #ifdef CONFIG_TINYUSB_SUSPEND_CALLBACK
@@ -462,7 +463,9 @@ static void hid_task(void *arg)
             if (ev.type == EV_TYPE || ev.type == EV_KEYS) {
                 free(ev.text);
             }
-            if (ev.type == EV_KEY || ev.type == EV_RELEASE_ALL) {
+            if (ev.type == EV_ABS || ev.type == EV_REL) {
+                s_buttons = (uint8_t)ev.a;      /* a release while away must not stay held */
+            } else if (ev.type == EV_KEY || ev.type == EV_RELEASE_ALL) {
                 /* keep the book-keeping right for when the target comes back */
                 if (ev.type == EV_RELEASE_ALL) {
                     hk_clear(&s_kbd);
@@ -706,7 +709,10 @@ static uint16_t hexcfg(const char *key, uint16_t def)
     if (!cfg_get_str(key, b, sizeof(b)) || !b[0]) {
         return def;
     }
-    return (uint16_t)strtoul(b, NULL, 0);
+    /* Always hex, "0x" optional: "0303" is 0x0303, not octal. */
+    char *end;
+    unsigned long v = strtoul(b, &end, 16);
+    return (*end || end == b || v > 0xFFFF) ? def : (uint16_t)v;
 }
 
 static esp_err_t do_enter_hid(void)

@@ -11,7 +11,11 @@
 #include "board.h"
 #include "sapp_console.h"
 #include "gfx.h"
+#include "gfx_theme.h"
 #include "gfx_kbd.h"
+#include "gfx_lock.h"
+#include "gfx_priv.h"
+#include "vid_geom.h"
 
 static const char *TAG = "gfx";
 
@@ -20,14 +24,16 @@ static const char *TAG = "gfx";
  * Normally they are in PSRAM. While something scrolls - every frame redraws most
  * of the screen - the UI switches to internal-RAM bands: the accelerator reads
  * those 2.5x faster (47 vs 19 Mpixel/s) and LVGL renders into them faster too.
- * They are not kept: 82 KiB of internal RAM is more than the largest block an
+ * They are not kept: 80 KiB of internal RAM is more than the largest block an
  * install or a download needs (64 KiB) can spare, and those run behind dialogs,
  * never during a scroll.
  */
 #define BAND_LINES_PSRAM    40
-#define BAND_LINES_INTERNAL 16
+#define BAND_LINES_INTERNAL CONFIG_SAPP_GFX_BAND_LINES      /* 0: never */
+/* The accelerator does not take a turned band this thin (board_framebuffer_put_part), so the CPU would rotate
+ * every chunk: slower than the PSRAM bands. */
+_Static_assert(BAND_LINES_INTERNAL == 0 || BAND_LINES_INTERNAL >= 16, "CONFIG_SAPP_GFX_BAND_LINES is 0 or 16 to 40");
 
-static SemaphoreHandle_t s_lock;
 static lv_display_t *s_disp;
 static lv_indev_t *s_indev;
 static int s_rot = 1;
@@ -46,6 +52,7 @@ static int s_put_geom[5];               /* the copy in flight: w h rotation x y 
 static struct {
     volatile bool active;
     bool seen_down;             /* gfx_inject_points() reported a contact */
+    bool lv_down;               /* LVGL's touch read reported the press: only then may the release come */
     bool end_seen;              /* ... at the end positions */
     int nf;
     int x0[2], y0[2], x1[2], y1[2];
@@ -68,21 +75,20 @@ static void inj_finger(int i, int64_t t, int *x, int *y)
     }
 }
 
-/* The lock exists before anything can ask for it: the console starts before the display
- * does, and stays up when the panel is not found. */
-static StaticSemaphore_t s_lock_buf;
 static bool s_ui_running;               /* the UI task exists: injected input will be consumed */
 
-void gfx_early_init(void)
+bool gfx_ready(void) { return s_disp != NULL && s_ui_running; }
+
+/* The UI task draws and flushes only under the lock. A caller that is the UI task, or holds the lock, has it
+ * already; one that another holder waits for gives up, and the restart goes on as it did without this. */
+#define EXIT_HOLD_MS 500
+void gfx_exit_hold(void)
 {
-    if (!s_lock) {
-        s_lock = xSemaphoreCreateRecursiveMutexStatic(&s_lock_buf);
+    if (gfx_ready() && !gfx_priv_lock_last(EXIT_HOLD_MS)) {
+        ESP_LOGW(TAG, "the UI is still busy; restarting anyway");
     }
 }
 
-bool gfx_ready(void) { return s_disp != NULL && s_ui_running; }
-void gfx_lock(void) { xSemaphoreTakeRecursive(s_lock, portMAX_DELAY); }
-void gfx_unlock(void) { xSemaphoreGiveRecursive(s_lock); }
 int gfx_rotation(void) { return s_rot; }
 uint32_t gfx_idle_ms(void) { return s_disp ? lv_display_get_inactive_time(s_disp) : 0; }
 
@@ -175,18 +181,56 @@ static void add_area(lv_area_t *list, int *n, const lv_area_t *a)
     }
 }
 
+/* The parts of a outside hole (see vid_rect_minus): 0 to 4 of them. */
+static int area_minus(const lv_area_t *a, const lv_area_t *hole, lv_area_t out[4])
+{
+    vid_rect_t ra = {a->x1, a->y1, a->x2, a->y2}, rh = {hole->x1, hole->y1, hole->x2, hole->y2}, p[4];
+    int n = vid_rect_minus(&ra, &rh, p);
+    for (int i = 0; i < n; i++) {
+        out[i] = (lv_area_t){p[i].x1, p[i].y1, p[i].x2, p[i].y2};
+    }
+    return n;
+}
+
 /* LV_EVENT_RENDER_START: the areas this refresh will draw are now final. Drop the
- * stale areas they cover; the rest is copied before the first write (back_buffer_ready). */
+ * stale areas they cover; the rest is copied before the first write (back_buffer_ready).
+ * While the video window shows pictures nothing LVGL draws inside it is shown (flush_cb leaves
+ * it out): areas wholly inside it are not rendered at all, areas that leave one rectangle
+ * outside it are cut down to that, and the window is never anyone's stale area - every picture
+ * fills it, and a buffer LVGL swaps gets the latest picture's (vid_lvgl_done). */
 static void plan_sync_cb(lv_event_t *e)
 {
     (void)e;
+    vid_render_start();
+    lv_area_t win;
+    bool clip = vid_clip(&win);
+    lv_area_t parts[4];
+    if (clip) {
+        for (uint32_t j = 0; j < s_disp->inv_p; j++) {
+            if (s_disp->inv_area_joined[j]) {
+                continue;
+            }
+            int n = area_minus(&s_disp->inv_areas[j], &win, parts);
+            if (n == 0) {
+                s_disp->inv_area_joined[j] = 1;     /* LVGL skips joined areas */
+            } else if (n == 1) {
+                s_disp->inv_areas[j] = parts[0];
+            }
+        }
+    }
     int b = board_framebuffer_back_index();
     s_ndrawn = 0;
     for (uint32_t j = 0; j < s_disp->inv_p; j++) {
         if (!s_disp->inv_area_joined[j]) {
-            lv_area_t a = s_disp->inv_areas[j];
-            lv_display_rotate_area(s_disp, &a);
-            add_area(s_drawn, &s_ndrawn, &a);
+            int n = 1;
+            parts[0] = s_disp->inv_areas[j];
+            if (clip) {
+                n = area_minus(&s_disp->inv_areas[j], &win, parts);
+            }
+            for (int i = 0; i < n; i++) {
+                lv_display_rotate_area(s_disp, &parts[i]);
+                add_area(s_drawn, &s_ndrawn, &parts[i]);
+            }
         }
     }
     int k = 0;
@@ -233,6 +277,14 @@ static void back_buffer_ready(void)
     s_perf_cur.sync_us += us_since(t1);
 }
 
+static void put_wait(void);
+
+void gfx_priv_back_ready(void)
+{
+    put_wait();
+    back_buffer_ready();
+}
+
 /* A background copy has finished (interrupt context). */
 static void put_done(void *arg)
 {
@@ -274,6 +326,46 @@ static void flush_wait_cb(lv_display_t *disp)
     lv_display_flush_ready(disp);
 }
 
+/*
+ * Copies `part` of a rendered chunk (`area`, w pixels wide, at px) into the back buffer: by the
+ * accelerator when it takes the shape, else rotated by the CPU. With `may_leave` an accelerator
+ * copy is left running (flush_wait_cb collects it) and true is returned.
+ */
+static bool put_part(const uint8_t *px, int32_t w, const lv_area_t *area, const lv_area_t *part,
+                     lv_display_rotation_t rot, bool may_leave)
+{
+    lv_area_t dst = *part;
+    lv_display_rotate_area(s_disp, &dst);
+    int32_t sx = part->x1 - area->x1, sy = part->y1 - area->y1;
+    int32_t pw = lv_area_get_width(part), ph = lv_area_get_height(part);
+    s_put_busy = true;
+    s_put_geom[0] = (int)pw, s_put_geom[1] = (int)ph, s_put_geom[2] = (int)rot, s_put_geom[3] = (int)dst.x1;
+    s_put_geom[4] = (int)dst.y1;
+    if (!s_ppa_failed &&
+        board_framebuffer_put_part((const uint16_t *)px, w, sx, sy, pw, ph, rot, dst.x1, dst.y1, put_done, NULL)) {
+        if (may_leave) {
+            return true;
+        }
+        put_wait();
+        return false;
+    }
+    s_put_busy = false;
+    s_perf_cur.cpu_chunks++;
+    const uint8_t *src = px + ((size_t)sy * (size_t)w + (size_t)sx) * 2;
+    uint16_t *out = board_framebuffer_back() + (size_t)dst.y1 * BOARD_LCD_W + dst.x1;
+    if (rot == LV_DISPLAY_ROTATION_0) {
+        for (int32_t y = 0; y < ph; y++) {
+            memcpy(out + (size_t)y * BOARD_LCD_W, src + (size_t)y * w * 2, (size_t)pw * 2);
+        }
+    } else {
+        lv_draw_sw_rotate(src, out, pw, ph, w * 2, BOARD_LCD_W * 2, rot, LV_COLOR_FORMAT_RGB565);
+    }
+    int64_t tc = esp_timer_get_time();
+    board_framebuffer_commit(dst.y1, dst.y2 + 1);
+    s_perf_cur.commit_us += us_since(tc);
+    return false;
+}
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
 {
     /* LVGL has collected the previous chunk's copy already (flush_wait_cb); make sure,
@@ -283,44 +375,32 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
     back_buffer_ready();
     int64_t t0 = esp_timer_get_time();
     lv_display_rotation_t rot = lv_display_get_rotation(disp);
-    lv_area_t dst = *area;
-    lv_display_rotate_area(disp, &dst);
     int32_t w = lv_area_get_width(area), h = lv_area_get_height(area);
     s_perf_cur.chunks++;
     s_perf_cur.px += (uint32_t)(w * h);
     bool last = lv_display_flush_is_last(disp);
 
+    /* The parts outside the video window, while it shows pictures (usually all of the chunk). */
+    lv_area_t parts[4], win;
+    int n = 1;
+    parts[0] = *area;
+    if (vid_clip(&win)) {
+        n = area_minus(area, &win, parts);
+    }
     /* Copied in the background while LVGL renders the next chunk into the other draw
      * buffer; flush_wait_cb() collects it. The last must be in place before the swap. */
-    s_put_busy = true;
-    s_put_geom[0] = (int)w, s_put_geom[1] = (int)h, s_put_geom[2] = (int)rot, s_put_geom[3] = (int)dst.x1;
-    s_put_geom[4] = (int)dst.y1;
-    if (!s_ppa_failed && board_framebuffer_put((const uint16_t *)px, w, h, rot, dst.x1, dst.y1, put_done, NULL)) {
-        s_perf_cur.flush_us += us_since(t0);
-        if (!last && s_two_buffers) {
+    for (int i = 0; i < n; i++) {
+        if (put_part(px, w, area, &parts[i], rot, i == n - 1 && !last && s_two_buffers)) {
+            s_perf_cur.flush_us += us_since(t0);
             return;
         }
-        put_wait();
-    } else {
-        s_put_busy = false;
-        s_perf_cur.cpu_chunks++;
-        uint16_t *out = board_framebuffer_back() + (size_t)dst.y1 * BOARD_LCD_W + dst.x1;
-        if (rot == LV_DISPLAY_ROTATION_0) {
-            for (int32_t y = 0; y < h; y++) {
-                memcpy(out + (size_t)y * BOARD_LCD_W, px + (size_t)y * w * 2, (size_t)w * 2);
-            }
-        } else {
-            lv_draw_sw_rotate(px, out, w, h, w * 2, BOARD_LCD_W * 2, rot, LV_COLOR_FORMAT_RGB565);
-        }
-        int64_t tc = esp_timer_get_time();
-        board_framebuffer_commit(dst.y1, dst.y2 + 1);
-        s_perf_cur.commit_us += us_since(tc);
-        s_perf_cur.flush_us += us_since(t0);
     }
+    s_perf_cur.flush_us += us_since(t0);
 
     if (last) {
         /* Every other buffer now lacks what this refresh drew. Show this one from
-         * the next frame boundary on. */
+         * the next frame boundary on - or, while the video window shows pictures, with
+         * the next picture, which goes into this same buffer. */
         int b = board_framebuffer_back_index();
         for (int i = 0; i < BOARD_FB_COUNT; i++) {
             for (int j = 0; i != b && j < s_ndrawn; j++) {
@@ -328,7 +408,9 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px)
             }
         }
         s_ndrawn = 0;
-        board_framebuffer_swap();
+        if (!vid_lvgl_done()) {
+            board_framebuffer_swap();
+        }
     }
     lv_display_flush_ready(disp);
 }
@@ -350,13 +432,17 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     if (s_inj.active) {
         /* LVGL's pointer is one finger: the first */
         int64_t t = esp_timer_get_time() - s_inj.start_us;
+        int64_t total = s_inj.hold_us + s_inj.dur_us;
         int x, y;
-        if (t >= s_inj.hold_us + s_inj.dur_us) {
+        if (t >= total && s_inj.lv_down) {
             s_inj.active = false;
-            inj_finger(0, s_inj.hold_us + s_inj.dur_us, &x, &y);
+            inj_finger(0, total, &x, &y);
             data->state = LV_INDEV_STATE_RELEASED;
         } else {
-            inj_finger(0, t, &x, &y);
+            /* The first read is always a press, even when the UI task was busy for longer than
+             * the whole gesture: a release with no press before it was a lost tap. */
+            s_inj.lv_down = true;
+            inj_finger(0, t < total ? t : total, &x, &y);
             data->state = LV_INDEV_STATE_PRESSED;
         }
         logical_to_native(x, y, &data->point.x, &data->point.y);
@@ -424,7 +510,7 @@ void gfx_inject_play(const gfx_finger_t *f, int n, int hold_ms, int move_ms, boo
     s_inj.hold_us = (int64_t)hold_ms * 1000;
     s_inj.dur_us = (int64_t)move_ms * 1000;
     s_inj.start_us = esp_timer_get_time();
-    s_inj.seen_down = s_inj.end_seen = false;
+    s_inj.seen_down = s_inj.end_seen = s_inj.lv_down = false;
     s_inj.active = true;
     if (!wait) {
         return;
@@ -497,7 +583,7 @@ static void bands_update(void)
         s_scroll_seen_us = now;
     }
     if (scrolling || s_live) {
-        if (!s_bands_internal[0] && !s_scroll_tried && s_two_buffers) {
+        if (BAND_LINES_INTERNAL > 0 && !s_bands_internal[0] && !s_scroll_tried && s_two_buffers) {
             s_scroll_tried = true;          /* once per scroll or live view: memory will not appear mid-gesture */
             size_t n = (size_t)GFX_W * BAND_LINES_INTERNAL * 2;
             void *a = heap_caps_aligned_alloc(64, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
@@ -545,6 +631,7 @@ static volatile bool s_paused;           /* gfx_pause(): someone else owns the p
 void gfx_pause(bool pause)
 {
     gfx_lock();
+    vid_pause(pause);
     s_paused = pause;
     if (!pause) {
         /* Whatever was drawn meanwhile is in none of LVGL's books: paint everything. */
@@ -552,6 +639,7 @@ void gfx_pause(bool pause)
             s_nstale[i] = 0;
         }
         s_repaint = true;
+        gfx_kbd_flush();                /* keys pressed meanwhile were not meant for the UI */
     }
     gfx_unlock();
 }
@@ -577,6 +665,7 @@ static void ui_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
+        vid_ui_tick();
         int64_t t1 = esp_timer_get_time();
         int64_t now = t1;
         if (s_indev && lv_indev_get_scroll_obj(s_indev)) {
@@ -771,6 +860,10 @@ static void cmd_perf(int argc, char **argv)
 
 esp_err_t gfx_init(void)
 {
+    if (!board_display_ready()) {
+        ESP_LOGE(TAG, "gfx_init() before board_display_init() (or it failed): not starting the UI");
+        return ESP_ERR_INVALID_STATE;
+    }
     gfx_early_init();
     lv_init();
     lv_tick_set_cb(tick_cb);
@@ -794,6 +887,11 @@ esp_err_t gfx_init(void)
     lv_display_add_event_cb(s_disp, perf_event_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(s_disp, perf_event_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_set_rotation(s_disp, (lv_display_rotation_t)s_rot);
+#if CONFIG_SAPP_GFX_THEME
+    /* Before the UI task draws and before any app builds a screen: lv_display_create() made the
+     * default screen with LVGL's light theme, and gfx_theme_apply() restyles it. */
+    gfx_theme_apply(s_disp);
+#endif
 
     s_indev = lv_indev_create();
     lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
@@ -803,8 +901,10 @@ esp_err_t gfx_init(void)
     console_register("perf", "perf [reset|frames]: display refresh timing", cmd_perf);
     gfx_kbd_init(s_disp);
 
-    /* Not pinned: pinning the UI to core 1 made other Tab5 firmware visibly less smooth. */
-    s_ui_running = xTaskCreate(ui_task, "ui", 16384, NULL, 5, NULL) == pdPASS;
+    /* Pinned to core 0, where it ended up unpinned: gfx_init() runs there, and ESP-IDF ties a task to the core on
+     * which it first uses floating point. Known to apps now, so that they can keep their heavy tasks off it
+     * (issue 161). Not core 1: the UI there made other Tab5 firmware visibly less smooth. */
+    s_ui_running = xTaskCreatePinnedToCore(ui_task, "ui", 16384, NULL, 5, NULL, 0) == pdPASS;
     return s_ui_running ? ESP_OK : ESP_ERR_NO_MEM;
 }
 

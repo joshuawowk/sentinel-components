@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "gfx_theme.h"
 #include "sapp_mirror.h"
 
 typedef struct {
@@ -105,6 +106,7 @@ lv_obj_t *mirror_panel_create(lv_obj_t *parent, bool show_fingerprint)
     lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(box, 6, 0);
+    lv_obj_set_style_text_color(box, lv_color_hex(GFX_C_TEXT), 0);
     lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *hd = lv_obj_create(box);
@@ -128,10 +130,7 @@ lv_obj_t *mirror_panel_create(lv_obj_t *parent, bool show_fingerprint)
         lv_label_set_text(p->fp, "");
         lv_obj_set_width(p->fp, LV_PCT(100));
         lv_label_set_long_mode(p->fp, LV_LABEL_LONG_WRAP);
-        lv_obj_set_style_text_opa(p->fp, LV_OPA_70, 0);
-#if LV_FONT_MONTSERRAT_14
-        lv_obj_set_style_text_font(p->fp, &lv_font_montserrat_14, 0);
-#endif
+        lv_obj_set_style_text_font(p->fp, GFX_F_SM, 0);
     }
     p->fp_on = -1;
     p->timer = lv_timer_create(refresh, 500, p);

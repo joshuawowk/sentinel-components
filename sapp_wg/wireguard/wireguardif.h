@@ -131,6 +131,10 @@ err_t wireguardif_connect(struct netif *netif, u8_t peer_index);
 err_t wireguardif_disconnect(struct netif *netif, u8_t peer_index);
 
 // Shutdown the WireGuard interface
+// Sentinel: the tunnel's device, NULL when netif is not the tunnel. It is not in netif->state.
+struct wireguard_device;
+struct wireguard_device *wireguardif_device(const struct netif *netif);
+
 void wireguardif_shutdown(struct netif *netif);
 
 // Finalize the WireGuard interface after the netif is removed

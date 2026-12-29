@@ -128,5 +128,17 @@ int main(void)
     backup_name(nm, sizeof(nm), mac, 2026, 1, 2, 3, 4, 5);
     CHECK(!strcmp(nm, "aabb0c0102ff-20260102-030405.bin"));
     CHECK(!strchr(nm, ':'));                                        /* FAT cannot hold colons */
+    /* ---- what the target says about itself ---- */
+    uint32_t use = 0;
+    CHECK(write_check(true, false, false, false, 4u << 20, 0, &use) == WCHK_OK && use == (4u << 20));
+    CHECK(write_check(true, true, false, false, 4u << 20, 0, &use) == WCHK_FLASH_ENC);
+    CHECK(write_check(true, false, true, false, 4u << 20, 0, &use) == WCHK_SECURE_BOOT);
+    CHECK(write_check(true, false, false, true, 0, 0, &use) == WCHK_SECURE_DL);
+    CHECK(write_check(true, true, true, true, 4u << 20, 0, &use) == WCHK_SECURE_DL);
+    CHECK(write_check(false, true, true, true, 4u << 20, 0, &use) == WCHK_OK);    /* not known: an ESP32 */
+    CHECK(write_check(true, false, false, false, 0, 0, &use) == WCHK_SIZE_UNKNOWN);
+    CHECK(write_check(false, false, false, false, 0, 0, &use) == WCHK_SIZE_UNKNOWN);
+    CHECK(write_check(true, false, false, false, 0, 2u << 20, &use) == WCHK_OK && use == (2u << 20));
+    CHECK(strcmp(wcheck_text(WCHK_FLASH_ENC), "?") != 0);
     DONE("test_imgrules");
 }

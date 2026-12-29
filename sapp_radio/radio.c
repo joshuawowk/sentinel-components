@@ -10,11 +10,15 @@
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "gfx.h"
+#include "gfx_theme.h"
 #include "lvgl.h"
 #include "radio_priv.h"
+#include "radio_share.h"
+#include "radio_wifi_priv.h"
 #include "radio_txlog.h"
 #include "sapp_console.h"
 #include "sapp_radio.h"
+#include "sapp_radio_wifi.h"
 #include "sapp_settings.h"
 #include "sapp_usbserial.h"
 #include "srp_client.h"
@@ -33,6 +37,7 @@ static radio_cfg_t s_cfg;
 static volatile bool s_up;
 static volatile bool s_restarted;   /* the C5 announced a start */
 static srp_hello_t s_hello;
+static volatile uint32_t s_caps;       /* s_hello.caps, read without the lock (radio_caps()) */
 static radio_event_cb_t s_cb;
 static void *s_cb_ctx;
 static char s_err[64];
@@ -46,6 +51,13 @@ static volatile uint8_t s_region;       /* in force on the C5, as last set or re
 static volatile uint32_t s_link_gen;    /* connects so far (radio_priv.h) */
 static bool s_banner_timer;
 static lv_obj_t *s_banner;              /* RADIO_LAB_BANNER, on LVGL's system layer */
+/* Sharing the C5 with sapp_net (radio_share.h). s_share changes under s_share_lock, which sapp_net's
+ * side also holds around each step that drives the C5 (radio_share_begin()), so an app's claim
+ * waits for that step and the app's own mode comes after it. */
+static rshare_t s_share;
+static SemaphoreHandle_t s_share_lock;
+static void (*s_claim_cb)(void *ctx);
+static void *s_claim_ctx;
 
 static bool take_lock(TickType_t wait)
 {
@@ -77,13 +89,29 @@ static bool on_usb(void)
     return s_cfg.link == RADIO_LINK_USB;
 }
 
+/* The C5's own USB-Serial-JTAG (303a:1001) has no line rate. A USB-UART bridge in front of the
+ * C5's UART0 (the Waveshare kit's CH343, say) does: there the link changes rate as on the UART,
+ * the bridge's line coding following the C5's. */
+static volatile bool s_usb_open;
+static usbser_port_t s_usb_port;
+
+static bool usb_is_jtag(void)
+{
+    /* With RADIO_USB_ANY the port found decides; before one is open, a bridge is assumed. */
+    uint16_t vid = s_usb_open ? s_usb_port.vid : s_cfg.usb_vid, pid = s_usb_open ? s_usb_port.pid : s_cfg.usb_pid;
+    return vid == 0x303a && pid == 0x1001;
+}
+
+static bool has_rate(void)
+{
+    return !on_usb() || !usb_is_jtag();
+}
+
 /* --- USB: the C5's USB-Serial-JTAG through sapp_usbserial --- */
 static StreamBufferHandle_t s_usb_rx;   /* written by the USB driver's task, read under s_lock */
-static volatile bool s_usb_open;
 static volatile bool s_usb_lost;        /* set by the driver; the reader closes the port */
 static uint32_t s_usb_next_try;
 static uint32_t s_usb_dropped;
-static usbser_port_t s_usb_port;
 
 static void usb_rx(const uint8_t *data, size_t len, void *arg)
 {
@@ -120,7 +148,7 @@ static bool usb_ready(void)
     usbser_port_t ports[USBSER_MAX_PORTS];
     int n = usbser_list(ports, USBSER_MAX_PORTS);
     for (int i = 0; i < n; i++) {
-        if (ports[i].vid != s_cfg.usb_vid || ports[i].pid != s_cfg.usb_pid) {
+        if (!rshare_usb_match(s_cfg.usb_vid, s_cfg.usb_pid, ports[i].vid, ports[i].pid)) {
             continue;
         }
         const usbser_cfg_t uc = {.rx = usb_rx, .lost = usb_lost, .dtr = false, .rts = false};
@@ -133,6 +161,14 @@ static bool usb_ready(void)
         }
         s_usb_port = ports[i];
         s_usb_open = true;
+        if (usb_is_jtag()) {
+            s_cfg.baud = SRP_BOOT_BAUD;     /* the C5's own USB has no rate */
+        }
+        if (s_cl && has_rate()) {
+            /* The bridge starts at the boot rate; the C5 may still be at the last one (connect() looks). */
+            s_cl->baud = SRP_BOOT_BAUD;
+            s_cl->rtscts = false;
+        }
         ESP_LOGI(TAG, "C5 USB port open: %s (%s)", ports[i].id, ports[i].name);
         return true;
     }
@@ -202,7 +238,15 @@ static int io_set_baud(void *ctx, uint32_t baud, bool rtscts)
 {
     (void)ctx;
     if (on_usb()) {
-        return 0;               /* no rate on USB: connect() and `radio rate` never ask */
+        if (usb_is_jtag()) {
+            return 0;           /* no rate on the C5's own USB: connect() and `radio rate` never ask */
+        }
+        /* A bridge: its line coding follows the C5's UART (no RTS/CTS on these). */
+        if (!usb_ready() || usbser_set_baud(baud) != ESP_OK) {
+            return -1;
+        }
+        xStreamBufferReset(s_usb_rx);
+        return 0;
     }
     uart_port_t port = s_cfg.uart_port;
     uart_wait_tx_done(port, pdMS_TO_TICKS(200));
@@ -228,6 +272,8 @@ static void on_event(void *ctx, const srp_frame_t *f)
     }
     if (s_cb) {
         s_cb(s_cb_ctx, f);
+    } else if (s_share.shared) {
+        radio_wifi_handle_event(f);     /* sapp_net's bridge, while the app takes no events */
     }
 }
 
@@ -278,9 +324,9 @@ static void banner_tick(lv_timer_t *t)
 #if LV_FONT_MONTSERRAT_16
         lv_obj_set_style_text_font(s_banner, &lv_font_montserrat_16, 0);
 #endif
-        lv_obj_set_style_text_color(s_banner, lv_color_white(), 0);
-        lv_obj_set_style_bg_color(s_banner, lv_color_hex(0xB3261E), 0);
-        lv_obj_set_style_bg_opa(s_banner, LV_OPA_90, 0);
+        lv_obj_set_style_text_color(s_banner, lv_color_hex(GFX_C_ACCENT_FG), 0);
+        lv_obj_set_style_bg_color(s_banner, lv_color_hex(GFX_C_BAD), 0);
+        lv_obj_set_style_bg_opa(s_banner, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(s_banner, 6, 0);
         lv_obj_set_style_pad_hor(s_banner, 10, 0);
         lv_obj_set_style_pad_ver(s_banner, 5, 0);
@@ -334,7 +380,7 @@ static int connect(void)
     int rc = srp_hello(s_cl, &h, on_usb() ? 300 : 150);
     /* where the C5 waits after a start or a quiet spell, then where the last app may have left it */
     const uint32_t rates[] = {SRP_BOOT_BAUD, s_cfg.baud};
-    for (size_t i = 0; i < 2 && rc != SRP_OK && !on_usb(); i++) {
+    for (size_t i = 0; i < 2 && rc != SRP_OK && has_rate(); i++) {
         if (rates[i] == s_cl->baud && i > 0) {
             continue;
         }
@@ -350,7 +396,7 @@ static int connect(void)
         return SRP_E_REPLY;
     }
     uint32_t want = s_cfg.baud < h.max_baud ? s_cfg.baud : h.max_baud;
-    if (!on_usb() && want != s_cl->baud) {
+    if (has_rate() && want != s_cl->baud) {
         rc = srp_set_baud(s_cl, want, flow_wired());
         if (rc != SRP_OK) {
             ESP_LOGW(TAG, "%u bit/s failed (%s); staying at %u bit/s", (unsigned)want, srp_err_str(rc),
@@ -361,6 +407,7 @@ static int connect(void)
         }
     }
     s_hello = h;
+    s_caps = h.caps;
     rc = apply_region(h.region);        /* every connect: the C5 keeps what the last app set */
     if (rc < 0) {
         return rc;
@@ -369,9 +416,10 @@ static int connect(void)
     s_restarted = false;
     s_link_gen++;
     s_up = true;
-    ESP_LOGI(TAG, "C5 radio service %s (protocol %u.%u) on %s, MAC %02x:%02x:%02x:%02x:%02x:%02x, region %s",
-             h.fw_version, h.proto_major, h.proto_minor, on_usb() ? "USB" : "the UART", h.mac[0], h.mac[1],
-             h.mac[2], h.mac[3], h.mac[4], h.mac[5], srp_region_str(s_region));
+    ESP_LOGI(TAG, "C5 radio service %s (protocol %u.%u) on %s, %u bit/s, MAC %02x:%02x:%02x:%02x:%02x:%02x, "
+             "region %s", h.fw_version, h.proto_major, h.proto_minor,
+             !on_usb() ? "the UART" : usb_is_jtag() ? "USB" : "a USB-UART bridge", (unsigned)radio_baud(), h.mac[0],
+             h.mac[1], h.mac[2], h.mac[3], h.mac[4], h.mac[5], srp_region_str(s_region));
     return SRP_OK;
 }
 
@@ -396,7 +444,7 @@ static void link_task(void *arg)
             } else {
                 srp_pump(s_cl, 20);
             }
-        } else if (!on_usb() && s_cl->baud != SRP_BOOT_BAUD && now - s_last_tx >= SRP_KEEPALIVE_MS) {
+        } else if (has_rate() && s_cl->baud != SRP_BOOT_BAUD && now - s_last_tx >= SRP_KEEPALIVE_MS) {
             if (srp_ping(s_cl, NULL, 0, 300) == SRP_OK) {
                 s_fails = 0;
             } else if (++s_fails >= FAILS_TO_DROP) {
@@ -435,11 +483,102 @@ bool radio_info(srp_hello_t *out)
 
 uint32_t radio_baud(void)
 {
-    return s_cl && !on_usb() ? s_cl->baud : 0;
+    return s_cl && has_rate() ? s_cl->baud : 0;
+}
+
+/* ------------------------------------------------------------ sharing the C5 with sapp_net */
+
+static void share_lock_init(void)
+{
+    if (!s_share_lock) {
+        SemaphoreHandle_t m = xSemaphoreCreateMutex();
+        if (m) {
+            s_share_lock = m;   /* made on the first radio call, from the app's start-up */
+        }
+    }
+}
+
+/* The app claims the C5 (radio_share.h). Waits for a step sapp_net is in the middle of. */
+static void claim(const char *why)
+{
+    share_lock_init();
+    if (s_share_lock) {
+        xSemaphoreTake(s_share_lock, portMAX_DELAY);
+    }
+    bool ends = rshare_claim(&s_share);
+    if (s_share_lock) {
+        xSemaphoreGive(s_share_lock);
+    }
+    if (ends) {
+        ESP_LOGI(TAG, "the app claims the C5 (%s): it is no longer a Wi-Fi radio for sapp_net", why);
+        if (s_claim_cb) {
+            s_claim_cb(s_claim_ctx);
+        }
+        radio_wifi_netif_wake();
+    }
+}
+
+bool radio_share_begin(void)
+{
+    if (!s_share_lock || xSemaphoreTake(s_share_lock, portMAX_DELAY) != pdTRUE) {
+        return false;
+    }
+    if (!rshare_net_may_use(&s_share)) {
+        xSemaphoreGive(s_share_lock);
+        return false;
+    }
+    return true;
+}
+
+void radio_share_end(void)
+{
+    xSemaphoreGive(s_share_lock);
+}
+
+bool radio_shared(void)
+{
+    return rshare_net_may_use(&s_share);
+}
+
+bool radio_share_lost(void)
+{
+    return rshare_lost(&s_share);
+}
+
+bool radio_claimed(void)
+{
+    return s_share.claimed;
+}
+
+bool radio_caps(uint32_t *caps)
+{
+    *caps = s_caps;
+    return s_up;
+}
+
+bool radio_wifi_usable(void)
+{
+    uint32_t caps;
+    bool hello = radio_caps(&caps);
+    return rshare_wifi_ok(&s_share, hello, caps);
+}
+
+bool radio_link_open(void)
+{
+    return s_cl && (!on_usb() || s_usb_open);
+}
+
+void radio_on_claim(void (*cb)(void *ctx), void *ctx)
+{
+    s_claim_ctx = ctx;
+    s_claim_cb = cb;
 }
 
 void radio_on_event(radio_event_cb_t cb, void *ctx)
 {
+    if (cb) {
+        claim("radio_on_event");
+    }
     s_cb_ctx = ctx;
     s_cb = cb;
 }
@@ -447,6 +586,16 @@ void radio_on_event(radio_event_cb_t cb, void *ctx)
 const char *radio_err_text(void)
 {
     return s_err;
+}
+
+int radio_refused_here(void)
+{
+    /* s_lock is NULL until radio_start(): an app may check its arguments before the radio is up. */
+    if (s_lock && take_lock(pdMS_TO_TICKS(20))) {
+        strlcpy(s_err, "not sent: a value is out of range", sizeof(s_err));
+        give_lock();
+    }
+    return SRP_ERR_BAD_PAYLOAD;
 }
 
 int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t rsp_cap, size_t *rsp_len,
@@ -464,6 +613,8 @@ int radio_call(uint8_t type, const void *req, size_t req_len, void *rsp, size_t 
     int rc = srp_call(s_cl, type, req, req_len, rsp, rsp_cap, rsp_len, timeout_ms);
     if (rc > 0) {
         strlcpy(s_err, s_cl->err_text, sizeof(s_err));
+    } else {
+        s_err[0] = 0;
     }
     if (rc == SRP_E_TIMEOUT && ++s_fails >= FAILS_TO_DROP) {
         ESP_LOGW(TAG, "C5 stopped answering");
@@ -488,6 +639,12 @@ int radio_status(srp_status_t *out)
 
 int radio_set_mode(uint8_t mode)
 {
+    claim("radio_set_mode");
+    return radio_set_mode_raw(mode);
+}
+
+int radio_set_mode_raw(uint8_t mode)
+{
     uint8_t now = 0;
     size_t n = 0;
     int rc = radio_call(SRP_T_SET_MODE, &mode, 1, &now, 1, &n, 2000);
@@ -507,11 +664,14 @@ int radio_set_mode(uint8_t mode)
 static void show_link(void)
 {
     if (on_usb()) {
-        if (s_usb_open) {
-            console_line("link: %s, USB %04x:%04x, %s (%s)%s", s_up ? "up" : "down", s_cfg.usb_vid, s_cfg.usb_pid,
-                         s_usb_port.id, s_usb_port.name, s_usb_dropped ? ", bytes dropped" : "");
+        char usb[RSHARE_USB_TEXT];
+        bool open = s_usb_open;
+        rshare_usb_text(s_cfg.usb_vid, s_cfg.usb_pid, open, s_usb_port.vid, s_usb_port.pid, usb);
+        if (open) {
+            console_line("link: %s, %s, %s (%s)%s", s_up ? "up" : "down", usb, s_usb_port.id, s_usb_port.name,
+                         s_usb_dropped ? ", bytes dropped" : "");
         } else {
-            console_line("link: down, USB %04x:%04x not plugged in", s_cfg.usb_vid, s_cfg.usb_pid);
+            console_line("link: down, %s", usb);
         }
     } else {
         console_line("link: %s, UART%d (TX %d, RX %d%s), %u bit/s", s_up ? "up" : "down", s_cfg.uart_port,
@@ -528,7 +688,7 @@ static void show_link(void)
 
 static int parse_mode(const char *name)
 {
-    for (int m = SRP_MODE_IDLE; m <= SRP_MODE_ESPNOW; m++) {
+    for (int m = SRP_MODE_IDLE; m <= SRP_MODE_WIFI_PROMISC; m++) {
         if (strcmp(name, srp_mode_str((uint8_t)m)) == 0) {
             return m;
         }
@@ -609,8 +769,8 @@ static void cmd_radio(int argc, char **argv)
     } else if (strcmp(sub, "rate") == 0 && argc > 2) {
         uint32_t baud = (uint32_t)strtoul(argv[2], NULL, 10);
         bool rtscts = argc > 3 && strcmp(argv[3], "rtscts") == 0;
-        if (on_usb()) {
-            console_err("radio rate: the USB link has no rate");
+        if (!has_rate()) {
+            console_err("radio rate: the C5's own USB has no rate");
             return;
         }
         if (baud < SRP_BOOT_BAUD) {
@@ -724,7 +884,10 @@ static esp_err_t start_usb(void)
         s_cfg.usb_vid = 0x303a;
         s_cfg.usb_pid = 0x1001;
     }
-    s_cfg.baud = SRP_BOOT_BAUD;
+    /* The C5's own USB has no rate; a USB-UART bridge moves to s_cfg.baud like the UART. */
+    if (usb_is_jtag() || s_cfg.baud < SRP_BOOT_BAUD) {
+        s_cfg.baud = SRP_BOOT_BAUD;
+    }
     s_cfg.rts_gpio = s_cfg.cts_gpio = -1;
     esp_err_t err = usbser_start();
     if (err != ESP_OK) {
@@ -743,7 +906,59 @@ static esp_err_t start_usb(void)
     return err;
 }
 
+static esp_err_t open_link(const radio_cfg_t *cfg);
+
 esp_err_t radio_init(const radio_cfg_t *cfg)
+{
+    radio_cfg_t def = RADIO_CFG_DEFAULT();
+    const radio_cfg_t *want = cfg ? cfg : &def;
+    bool shared = s_share.shared && !s_share.claimed;
+    claim("radio_init");
+    if (!s_cl) {
+        return open_link(want);
+    }
+    if (!shared) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* sapp_net opened the link: the app keeps it when it asks for the same kind. Before a USB port
+     * is open the app's own VID:PID narrows the search. */
+    if (want->link == RADIO_LINK_USB && s_cfg.link == RADIO_LINK_USB && !s_usb_open) {
+        if (take_lock(portMAX_DELAY)) {
+            s_cfg.usb_vid = want->usb_vid || want->usb_pid ? want->usb_vid : 0x303a;
+            s_cfg.usb_pid = want->usb_vid || want->usb_pid ? want->usb_pid : 0x1001;
+            give_lock();
+        }
+        return ESP_OK;
+    }
+    uint16_t ov = s_usb_open ? s_usb_port.vid : s_cfg.usb_vid, op = s_usb_open ? s_usb_port.pid : s_cfg.usb_pid;
+    if (rshare_same_link(want->link, want->usb_vid, want->usb_pid, want->uart_port, s_cfg.link, ov, op,
+                         s_cfg.uart_port)) {
+        return ESP_OK;
+    }
+    ESP_LOGE(TAG, "radio_init: sapp_net has the C5 open on another link; restart the app to use this one");
+    return ESP_ERR_INVALID_STATE;
+}
+
+esp_err_t radio_init_shared(const radio_cfg_t *cfg)
+{
+    share_lock_init();
+    if (!s_share_lock) {
+        return ESP_ERR_NO_MEM;
+    }
+    if (s_cl || s_share.claimed) {
+        return ESP_ERR_INVALID_STATE;   /* the app has the C5 */
+    }
+    radio_cfg_t def = RADIO_CFG_DEFAULT();
+    esp_err_t e = open_link(cfg ? cfg : &def);
+    if (e == ESP_OK) {
+        xSemaphoreTake(s_share_lock, portMAX_DELAY);
+        s_share.shared = true;
+        xSemaphoreGive(s_share_lock);
+    }
+    return e;
+}
+
+static esp_err_t open_link(const radio_cfg_t *cfg)
 {
     if (s_cl) {
         return ESP_ERR_INVALID_STATE;

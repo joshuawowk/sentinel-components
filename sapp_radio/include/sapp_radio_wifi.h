@@ -3,7 +3,8 @@
  * messages are in shared/srp_msg.h and shared/srp_wifi.h.
  *
  * The C5 must be in Wi-Fi mode first: radio_set_mode(SRP_MODE_WIFI). Every call returns SRP_OK,
- * a positive srp_err_t from the C5 (radio_err_text() has its reason), or a negative SRP_E_* code,
+ * a positive srp_err_t (from the C5, or SRP_ERR_BAD_PAYLOAD for an argument refused before sending;
+ * radio_err_text() has its reason), or a negative SRP_E_* code,
  * like radio_call(). A reply too short to decode is SRP_E_REPLY. Calls wait 500 ms for the reply,
  * radio_wifi_send() 200 ms.
  *

@@ -1,0 +1,14 @@
+CONFIG_IDF_TARGET="esp32c5"
+# The UART is the link to the Tab5: keep the log on the C5's USB port.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=10
+# esp-zigbee-lib: the coordinator-and-router library on the native 802.15.4 radio. The same prebuilt
+# library serves a router, which is the role the doctor joins as, and a coordinator.
+CONFIG_ZB_ENABLED=y
+CONFIG_ZB_ZCZR=y
+CONFIG_ZB_RADIO_NATIVE=y
+CONFIG_C5R_MODE_ZIGBEE=y

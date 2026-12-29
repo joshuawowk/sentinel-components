@@ -25,6 +25,7 @@
 #include "usb/usb_host.h"
 #include "usb/cdc_acm_host.h"
 #include "usb/vcp_ftdi.h"
+#include "sdkconfig.h"
 #include "usb/vcp_cp210x.h"
 #include "usb/vcp_ch34x.h"
 #include "board.h"
@@ -419,7 +420,11 @@ esp_err_t usbser_open(const usbser_port_t *port, const usbser_line_t *line, cons
                                              .user_arg = NULL};
     esp_err_t e;
     if (port->vid == VID_FTDI) {
+#if CONFIG_SAPP_USBSERIAL_FTDI
         e = ftdi_vcp_open(port->pid, 0, &dc, &s_hdl);
+#else
+        e = ESP_ERR_NOT_SUPPORTED;      /* left out of this build (Kconfig) */
+#endif
     } else if (!strcmp(port->chip, "CP210x")) {
         e = cp210x_vcp_open(port->pid, 0, &dc, &s_hdl);
     } else if (!strcmp(port->chip, "CH34x")) {

@@ -1,0 +1,29 @@
+menu "JPEG + NVS stress test (issue #83)"
+
+    config STRESS_RUN_JPEG
+        bool "Run the JPEG encode task"
+        default y
+
+    config STRESS_RUN_NVS
+        bool "Run the NVS write task"
+        default y
+
+    config STRESS_NVS_PERIOD_MS
+        int "Milliseconds between NVS writes"
+        default 20
+        range 1 10000
+
+    config STRESS_NVS_BLOB_BYTES
+        int "Bytes in each NVS blob (larger blobs erase and write more flash)"
+        default 512
+        range 4 3000
+
+    config STRESS_JPEG_WIDTH
+        int "Test picture width in pixels (multiple of 16)"
+        default 1280
+
+    config STRESS_JPEG_HEIGHT
+        int "Test picture height in pixels (multiple of 16)"
+        default 720
+
+endmenu

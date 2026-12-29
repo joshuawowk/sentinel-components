@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 #include "wg_core.h"
 #include "crypto.h"
 
@@ -482,8 +483,8 @@ int wgc_blank_secrets(char *text)
         char *nl = strchr(p, '\n');
         char *end = nl ? nl : p + strlen(p);
         char *s = p;
-        while (s < end && isspace((unsigned char)*s)) {
-            s++;
+        while (s < end && (isspace((unsigned char)*s) || *s == '#' || *s == ';')) {
+            s++;                        /* a line that is commented out may hold a key, too */
         }
         char *eq = memchr(s, '=', (size_t)(end - s));
         if (eq) {
@@ -505,4 +506,84 @@ int wgc_blank_secrets(char *text)
         p = nl ? nl + 1 : NULL;
     }
     return count;
+}
+
+bool wgc_overwrite(const char *path, const char *text, size_t n)
+{
+    FILE *f = fopen(path, "r+b");
+    if (!f) {
+        return false;
+    }
+    bool ok = fwrite(text, 1, n, f) == n && fflush(f) == 0 && fsync(fileno(f)) == 0;
+    return fclose(f) == 0 && ok;
+}
+
+size_t wgc_dns_query(const char *host, uint16_t id, uint8_t *out, size_t cap)
+{
+    size_t hl = strlen(host), at = 12;
+    if (!hl || cap < 12 + hl + 2 + 4) {
+        return 0;
+    }
+    memset(out, 0, 12);
+    out[0] = (uint8_t)(id >> 8);
+    out[1] = (uint8_t)id;
+    out[2] = 1;                         /* recursion desired */
+    out[5] = 1;                         /* one question */
+    for (const char *p = host; *p;) {
+        size_t l = strcspn(p, ".");
+        if (!l || l > 63) {
+            return 0;
+        }
+        out[at++] = (uint8_t)l;
+        memcpy(out + at, p, l);
+        at += l;
+        p += l;
+        p += *p == '.';
+    }
+    const uint8_t end[5] = {0, 0, 1, 0, 1};     /* the root, A, IN */
+    memcpy(out + at, end, 5);
+    return at + 5;
+}
+
+/* Behind the name at at; 0 when it runs out of the message. */
+static size_t dns_skip(const uint8_t *r, size_t n, size_t at)
+{
+    while (at < n && r[at]) {
+        if (r[at] >= 0xc0) {
+            return at + 2 <= n ? at + 2 : 0;
+        }
+        at += r[at] + 1u;
+    }
+    return at < n ? at + 1 : 0;
+}
+
+bool wgc_dns_answer(const uint8_t *r, size_t n, const uint8_t *q, size_t qn, uint32_t *ip)
+{
+    if (n < qn || qn < 17 || r[0] != q[0] || r[1] != q[1] || !(r[2] & 0x80) || (r[3] & 15) || r[4] || r[5] != 1) {
+        return false;
+    }
+    for (size_t i = 12; i < qn; i++) {
+        if (tolower(r[i]) != tolower(q[i])) {
+            return false;
+        }
+    }
+    size_t at = qn;
+    for (int left = r[6] << 8 | r[7]; left > 0; left--) {
+        at = dns_skip(r, n, at);
+        if (!at || at + 10 > n) {
+            return false;
+        }
+        size_t len = (size_t)(r[at + 8] << 8 | r[at + 9]);
+        bool a = !r[at] && r[at + 1] == 1 && !r[at + 2] && r[at + 3] == 1 && len == 4;
+        at += 10;
+        if (at + len > n) {
+            return false;
+        }
+        if (a) {
+            *ip = (uint32_t)r[at] << 24 | (uint32_t)r[at + 1] << 16 | (uint32_t)r[at + 2] << 8 | r[at + 3];
+            return true;
+        }
+        at += len;                      /* an alias: the address follows */
+    }
+    return false;
 }

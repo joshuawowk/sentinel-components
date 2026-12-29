@@ -19,6 +19,7 @@
 #include "esp_log.h"
 #include "board.h"
 #include "board_priv.h"
+#include "touch_io.h"
 
 static const char *TAG = "display";
 
@@ -47,6 +48,7 @@ uint16_t *board_framebuffer(void) { return s_fbs[s_front]; }
 uint16_t *board_framebuffer_back(void) { return s_fbs[s_back]; }
 int board_framebuffer_back_index(void) { return s_back; }
 int board_display_dma_core(void) { return s_dma_core; }
+bool board_display_ready(void) { return s_panel && s_frame_done; }
 
 const char *board_panel_name(void)
 {
@@ -390,6 +392,12 @@ static bool ppa_geometry_safe(int w, int h, int quarter_turns)
 bool board_framebuffer_put(const uint16_t *src, int w, int h, int quarter_turns, int x, int y,
                            void (*done)(void *arg), void *arg)
 {
+    return board_framebuffer_put_part(src, w, 0, 0, w, h, quarter_turns, x, y, done, arg);
+}
+
+bool board_framebuffer_put_part(const uint16_t *src, int src_w, int sx, int sy, int w, int h, int quarter_turns,
+                                int x, int y, void (*done)(void *arg), void *arg)
+{
     /* Small blocks (labels, icons) gain nothing from the accelerator, and keeping
      * them away means it only ever sees the band shapes a scrolling list produces. */
     if (!s_ppa || !s_fbs[0] || w * h < 4096 || !ppa_geometry_safe(w, h, quarter_turns)) {
@@ -401,8 +409,9 @@ bool board_framebuffer_put(const uint16_t *src, int w, int h, int quarter_turns,
     s_put_done = done;
     s_put_arg = arg;
     ppa_srm_oper_config_t op = {
-        .in = {.buffer = src, .pic_w = (uint32_t)w, .pic_h = (uint32_t)h, .block_w = (uint32_t)w,
-               .block_h = (uint32_t)h, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
+        .in = {.buffer = src, .pic_w = (uint32_t)src_w, .pic_h = (uint32_t)(sy + h), .block_w = (uint32_t)w,
+               .block_h = (uint32_t)h, .block_offset_x = (uint32_t)sx, .block_offset_y = (uint32_t)sy,
+               .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
         .out = {.buffer = board_framebuffer_back(), .buffer_size = BOARD_LCD_W * BOARD_LCD_H * 2,
                 .pic_w = BOARD_LCD_W, .pic_h = BOARD_LCD_H, .block_offset_x = (uint32_t)x,
                 .block_offset_y = (uint32_t)y, .srm_cm = PPA_SRM_COLOR_MODE_RGB565},
@@ -469,6 +478,19 @@ esp_err_t board_display_test_pattern(int type)
 
 /* ---------------------------------------------------------------- touch */
 
+/*
+ * How long a touch transfer may take. ESP-IDF 6.1 has a field for it, and 0 there means "wait forever": a bus that
+ * hangs then stopped the UI task for good, with the screen lock held. ESP-IDF 5.4 has no such field and always waits.
+ */
+static void touch_io_timeout(esp_lcd_panel_io_i2c_config_t *cfg)
+{
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 1, 0)
+    cfg->transaction_timeout_ms = TOUCH_XFER_MS;
+#else
+    (void)cfg;
+#endif
+}
+
 esp_err_t board_touch_init(void)
 {
     if (s_touch) {
@@ -485,6 +507,7 @@ esp_err_t board_touch_init(void)
         esp_lcd_panel_io_i2c_config_t io_cfg = ESP_LCD_TOUCH_IO_I2C_GT911_CONFIG();
         io_cfg.dev_addr = ADDR_GT911;
         io_cfg.scl_speed_hz = 400000;
+        touch_io_timeout(&io_cfg);
         ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(board_i2c(), &io_cfg, &io), TAG, "touch io");
         static esp_lcd_touch_io_gt911_config_t gt = {.dev_addr = ADDR_GT911};
         cfg.driver_data = &gt;
@@ -492,15 +515,48 @@ esp_err_t board_touch_init(void)
     } else {
         esp_lcd_panel_io_i2c_config_t io_cfg = ESP_LCD_TOUCH_IO_I2C_ST7123_CONFIG();
         io_cfg.scl_speed_hz = 400000;
+        touch_io_timeout(&io_cfg);
         ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_i2c(board_i2c(), &io_cfg, &io), TAG, "touch io");
+        touch_io_guard_st712x(io);
         ESP_RETURN_ON_ERROR(esp_lcd_touch_new_i2c_st7123(io, &cfg, &s_touch), TAG, "st7123 touch");
     }
     return ESP_OK;
 }
 
+/*
+ * One read of the controller; a failed one counts as "no contact". A controller that does not answer is then tried
+ * once a second, so the UI task does not spend its time waiting. The drivers log three lines for each failed read:
+ * from the third in a row they are quiet, until one works.
+ */
+static bool touch_read_data(void)
+{
+    static touch_health_t health;
+    if (!touch_health_due(&health, pdTICKS_TO_MS(xTaskGetTickCount()))) {
+        return false;
+    }
+    bool ok = esp_lcd_touch_read_data(s_touch) == ESP_OK;
+    touch_change_t change = touch_health_result(&health, ok, pdTICKS_TO_MS(xTaskGetTickCount()));
+    if (change != TOUCH_SAME) {
+        static const char *const tags[] = {"GT911", "ST7123", "lcd_panel.io.i2c"};      /* only touch uses the last one */
+        static esp_log_level_t was[3];
+        for (int i = 0; i < 3; i++) {
+            if (change == TOUCH_LOST) {
+                was[i] = esp_log_level_get(tags[i]);
+            }
+            esp_log_level_set(tags[i], change == TOUCH_LOST ? ESP_LOG_NONE : was[i]);
+        }
+        if (change == TOUCH_LOST) {
+            ESP_LOGE(TAG, "the touch controller does not answer; trying once a second");
+        } else {
+            ESP_LOGW(TAG, "the touch controller answers again");
+        }
+    }
+    return ok;
+}
+
 int board_touch_points(board_touch_pt_t *pts, int max)
 {
-    if (!s_touch || max < 1 || esp_lcd_touch_read_data(s_touch) != ESP_OK) {
+    if (!s_touch || max < 1 || !touch_read_data()) {
         return 0;
     }
     esp_lcd_touch_point_data_t pt[BOARD_TOUCH_MAX];

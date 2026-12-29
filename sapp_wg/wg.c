@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -124,14 +125,8 @@ static err_t do_teardown(struct tcpip_api_call_data *call)
     }
     netif_set_down(&s_nif);
     wireguardif_shutdown(&s_nif);
-    void *dev = s_nif.state;
-    s_nif.state = NULL;                 /* esp_netif must not see the device: see do_build() */
     netif_remove(&s_nif);
-    s_nif.state = dev;
-    if (s_nif.state) {
-        crypto_zero(s_nif.state, sizeof(struct wireguard_device));     /* the private key */
-    }
-    wireguardif_fini(&s_nif);
+    wireguardif_fini(&s_nif);           /* wipes the private key */
     s_added = false;
     return ERR_OK;
 }
@@ -156,16 +151,8 @@ static err_t do_build(struct tcpip_api_call_data *call)
         return ERR_IF;
     }
     s_added = true;
-    /*
-     * When an interface's IPv4 address changes, ESP-IDF's esp_netif takes netif->state for its
-     * own handle (unless PPP or a bridge is built in), but wireguardif keeps its device there:
-     * the address is set while state is out of the way, or esp_netif reads the device as its
-     * own and crashes.
-     */
-    void *dev = s_nif.state;
-    s_nif.state = NULL;
+    /* netif->state stays NULL: ESP-IDF takes it for its own handle (wireguard/PROVENANCE.md, 7). */
     netif_set_addr(&s_nif, &ip, &mask, &gw);
-    s_nif.state = dev;
     netif_set_up(&s_nif);
 
     struct wireguardif_peer p;
@@ -217,7 +204,7 @@ static err_t do_poll(struct tcpip_api_call_data *call)
     if (!s_added || s_peer == WIREGUARDIF_INVALID_INDEX) {
         return ERR_OK;
     }
-    struct wireguard_peer *p = peer_lookup_by_peer_index((struct wireguard_device *)s_nif.state, s_peer);
+    struct wireguard_peer *p = peer_lookup_by_peer_index(wireguardif_device(&s_nif), s_peer);
     if (!p) {
         return ERR_OK;
     }
@@ -333,6 +320,50 @@ static bool resolve(const char *host, uint32_t *out)
     *out = lwip_ntohl(((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr);
     freeaddrinfo(res);
     return true;
+}
+
+/*
+ * The same while the tunnel is there: the usual lookup would go into it when the DNS server is beyond the local network,
+ * and a server that moved would never be found. This one asks the active interface's DNS servers through that interface.
+ */
+static bool resolve_direct(const char *host, uint32_t *out)
+{
+    size_t hl = strlen(host);
+    esp_netif_t *h = net_active_netif();
+    struct ifreq ifr = {0};
+    char name[8] = "";
+    uint8_t q[WGC_DNS_QUERY_MAX], r[512];
+    size_t n = wgc_dns_query(host, (uint16_t)esp_random(), q, sizeof(q));
+    if (hl > 6 && !strcasecmp(host + hl - 6, ".local")) {
+        return resolve(host, out);          /* mDNS: no server */
+    }
+    if (!n || !h || esp_netif_get_netif_impl_name(h, name) != ESP_OK) {
+        return resolve(host, out);
+    }
+    strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+    for (int i = 0; i < 4; i++) {
+        esp_netif_dns_info_t d;
+        if (esp_netif_get_dns_info(h, i & 1 ? ESP_NETIF_DNS_BACKUP : ESP_NETIF_DNS_MAIN, &d) != ESP_OK ||
+            d.ip.type != ESP_IPADDR_TYPE_V4 || !d.ip.u_addr.ip4.addr) {
+            continue;
+        }
+        int s = socket(AF_INET, SOCK_DGRAM, 0);
+        if (s < 0) {
+            return false;
+        }
+        struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = lwip_htons(53), .sin_addr.s_addr = d.ip.u_addr.ip4.addr};
+        struct timeval tv = {.tv_sec = 2};
+        bool ok = setsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, &ifr, sizeof(ifr)) == 0 &&
+                  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0 &&
+                  connect(s, (struct sockaddr *)&to, sizeof(to)) == 0 && send(s, q, n, 0) == (ssize_t)n;
+        ssize_t got = ok ? recv(s, r, sizeof(r), 0) : -1;
+        close(s);
+        if (got > 0 && wgc_dns_answer(r, (size_t)got, q, n, out)) {
+            return true;
+        }
+    }
+    /* lwIP keeps one list of servers for all interfaces, and one may be IPv6: the usual way may still know. */
+    return resolve(host, out);
 }
 
 static void wg_task(void *arg)
@@ -465,7 +496,7 @@ static void wg_task(void *arg)
             !wgc_ip4(c.host, &tmp)) {
             resolved_at = now;
             uint32_t ep;
-            if (resolve(c.host, &ep) && ep != s_endpoint) {
+            if (resolve_direct(c.host, &ep) && ep != s_endpoint) {
                 ep_msg_t em = {.endpoint = ep, .port = c.port};
                 tcpip_api_call(do_endpoint, &em.call);
                 char e4[16];
@@ -603,22 +634,22 @@ esp_err_t wg_import(const char *path, char *err, size_t errcap)
         goto out;
     }
 
-    /* Don't leave the keys on the card: blank them and rename the file to FILE.done. */
+    /* Don't leave the keys on the card: overwrite them where they are, and rename the file to FILE.done. */
     wgc_blank_secrets(text);
     char done[160];
     snprintf(done, sizeof(done), "%s.done", path);
-    f = fopen(path, "wb");
-    bool blanked = f && fwrite(text, 1, n, f) == n;
-    if (f) {
-        fclose(f);
-    }
-    unlink(done);
-    if (!blanked || rename(path, done) != 0) {
-        ESP_LOGW(TAG, "imported, but could not blank and rename %s: delete it by hand", path);
+    err[0] = 0;
+    if (!wgc_overwrite(path, text, n)) {
+        snprintf(err, errcap, "the keys are still in the file on the card: delete it");
+        ESP_LOGW(TAG, "imported %s, but %s", path, err);
+    } else {
+        unlink(done);
+        if (rename(path, done) != 0) {
+            ESP_LOGW(TAG, "%s has no keys any more, but could not be renamed", path);
+        }
     }
     ESP_LOGI(TAG, "imported %s: %s, %d route(s)%s%s", path, c->host, c->nroutes,
              c->skipped ? ", IPv6 entries left out" : "", c->dns ? ", DNS not used" : "");
-    err[0] = 0;
     s_key_gen++;
     s_reload = true;
     kick();
@@ -756,6 +787,9 @@ static void cmd_wg(int argc, char **argv)
         if (wg_import(argc > 2 ? argv[2] : NULL, err, sizeof(err)) != ESP_OK) {
             console_err("import: %s", err);
             return;
+        }
+        if (err[0]) {
+            console_line("warning: %s", err);
         }
         console_ok("imported; wg on starts the tunnel");
     } else if (!strcmp(a, "ping") && argc >= 3) {

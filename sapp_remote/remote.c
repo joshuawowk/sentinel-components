@@ -19,7 +19,11 @@
 #include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "gfx.h"
+#include "body_read.h"
 #include "json_flat.h"
+#include "remote_ask.h"
+#include "remote_badge.h"
+#include "remote_feed.h"
 #include "sapp.h"
 #include "sapp_handoff.h"
 #include "sn_remote.h"
@@ -49,6 +53,9 @@ static SemaphoreHandle_t s_mtx;             /* everything below */
 static sn_remote_t *s_rec;                  /* the launcher's record (PSRAM); NULL: not running */
 static httpd_handle_t s_srv;
 static sapp_remote_handler_t s_handler;
+static sapp_remote_busy_t s_busy;
+static sapp_remote_refuse_t s_refuse;
+static bool s_refuse_unknown;
 static sn_lock_t s_lockout;                 /* uptime seconds */
 static uint32_t s_floor;                    /* see the launcher's clock_now() */
 static uint32_t s_cut;                      /* sessions ending before this were ended here */
@@ -63,6 +70,15 @@ static struct {
     uint32_t until;
 } s_out[OUT_MAX];                           /* signed out here */
 static int s_n_out;
+
+/* The phone's position and the app's alerts: kept before and after the server runs. */
+#define FIX_FRESH_US (60LL * 1000000)
+static portMUX_TYPE s_feed = portMUX_INITIALIZER_UNLOCKED;  /* everything below */
+static bool s_loc_on;
+static rf_fix_t s_fix;
+static int64_t s_fix_us;                    /* uptime it arrived; 0: none */
+static rf_ring_t *s_ring;                   /* PSRAM, from the first alert on */
+static char s_run[9];                       /* new each start of the app */
 
 static void lock(void)
 {
@@ -168,8 +184,27 @@ static esp_err_t send_err_wait(httpd_req_t *req, const char *status, const char 
     return send_json(req, status, j);
 }
 
+typedef struct {
+    httpd_req_t *req;
+} body_ctx_t;
+
+static int body_recv(void *ctx, char *buf, size_t max)
+{
+    int n = httpd_req_recv(((body_ctx_t *)ctx)->req, buf, max);
+    return n == HTTPD_SOCK_ERR_TIMEOUT ? BR_RECV_TIMEOUT : n;
+}
+
+static int64_t body_clock(void *ctx)
+{
+    (void)ctx;
+    return esp_timer_get_time();
+}
+
+/* read_body() returns this when it has already answered 408: send nothing more. */
+#define READ_BODY_ANSWERED (-2)
+
 /* The request's JSON body (at most BODY_MAX bytes, as application/json) into buf; its length,
- * or -1. Another site's page cannot send application/json without asking first. */
+ * -1 for a bad or failed body (the caller answers), or READ_BODY_ANSWERED. Another site's page cannot send application/json without asking first. */
 static int read_body(httpd_req_t *req, char *buf, size_t cap)
 {
     size_t len = req->content_len;
@@ -178,17 +213,17 @@ static int read_body(httpd_req_t *req, char *buf, size_t cap)
         strncasecmp(type, "application/json", 16) != 0 || (type[16] && type[16] != ';' && type[16] != ' ')) {
         return -1;
     }
-    size_t got = 0;
-    while (got < len) {
-        int n = httpd_req_recv(req, buf + got, len - got);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
+    body_ctx_t c = {.req = req};
+    br_result_t r = br_read(body_recv, body_clock, &c, buf, len);
+    if (r != BR_OK) {
+        sn_wa_wipe(buf, cap);
+        if (r == BR_STALLED) {
+            /* The body stopped coming (BR_STALL_US): drop the request instead of holding the
+             * server's one task. The reply is sent, so callers must not send another. */
+            httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, "The request body did not arrive.");
+            return READ_BODY_ANSWERED;
         }
-        if (n <= 0) {
-            sn_wa_wipe(buf, cap);
-            return -1;
-        }
-        got += (size_t)n;
+        return -1;
     }
     buf[len] = 0;
     return (int)len;
@@ -301,10 +336,17 @@ static bool csrf_ok(httpd_req_t *req, const auth_t *a)
     return ok;
 }
 
+/* The app's name for people; its project name when it has not said one (neither sapp_init() nor sapp_set_info()). */
+static const char *app_name(void)
+{
+    const sapp_info_t *i = sapp_info();
+    return i && i->name[0] ? i->name : esp_app_get_description()->project_name;
+}
+
 static esp_err_t api_info(httpd_req_t *req)
 {
     char name[96], proj[72], j[220];
-    jf_escape(sapp_info() ? sapp_info()->name : "", name, sizeof(name));
+    jf_escape(app_name(), name, sizeof(name));
     jf_escape(esp_app_get_description()->project_name, proj, sizeof(proj));
     lock();
     uint32_t wait = sn_lock_wait(&s_lockout, up_s());
@@ -329,15 +371,25 @@ static esp_err_t api_login(httpd_req_t *req, const char *ip)
     }
     char body[BODY_MAX], pw[SN_PW_MAX + 2];
     int n = read_body(req, body, sizeof(body));
+    if (n == READ_BODY_ANSWERED) {
+        return ESP_FAIL;
+    }
     if (n < 0) {
         return send_err(req, "400 Bad Request", "Send the password as JSON (Content-Type: application/json).");
     }
     bool have = jf_string(body, (size_t)n, "password", pw, sizeof(pw));
     bool want_token = jf_bool(body, (size_t)n, "token") == 1;
     sn_wa_wipe(body, sizeof(body));
+    /* Not under the lock: the check takes a good part of a second, and the indicator asks for the lock
+     * twice a second on the LVGL task. */
+    char rec[SN_REMOTE_PW_MAX] = "";
     lock();
-    bool good = have && s_rec && sn_pw_check(pw, s_rec->pw);
+    if (s_rec) {
+        strlcpy(rec, s_rec->pw, sizeof(rec));
+    }
     unlock();
+    bool good = have && rec[0] && sn_pw_check(pw, rec);
+    sn_wa_wipe(rec, sizeof(rec));
     sn_wa_wipe(pw, sizeof(pw));
     if (!good) {
         lock();
@@ -434,8 +486,8 @@ static int sessions_locked(void)
 static esp_err_t api_status(httpd_req_t *req)
 {
     const esp_app_desc_t *d = esp_app_get_description();
-    char name[96], proj[72], ver[72], ip[16] = "", j[440];
-    jf_escape(sapp_info() ? sapp_info()->name : d->project_name, name, sizeof(name));
+    char name[96], proj[72], ver[72], ip[16] = "", j[520];
+    jf_escape(app_name(), name, sizeof(name));
     jf_escape(d->project_name, proj, sizeof(proj));
     jf_escape(d->version, ver, sizeof(ver));
     esp_netif_t *nif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
@@ -447,12 +499,16 @@ static esp_err_t api_status(httpd_req_t *req)
     int sessions = sessions_locked();
     bool pages = s_handler != NULL;
     unlock();
+    portENTER_CRITICAL(&s_feed);
+    bool loc = s_loc_on;
+    uint32_t alert_seq = s_ring ? s_ring->seq : 0;
+    portEXIT_CRITICAL(&s_feed);
     time_t t = time(NULL);
     snprintf(j, sizeof(j),
              "{\"app\":{\"project\":\"%s\",\"name\":\"%s\",\"version\":\"%s\",\"uptime_s\":%lu,\"time\":%lu,"
-             "\"pages\":%s},\"wifi\":{\"ip\":\"%s\"},\"remote\":{\"sessions\":%d}}",
+             "\"pages\":%s,\"location\":%s,\"alert_seq\":%lu},\"wifi\":{\"ip\":\"%s\"},\"remote\":{\"sessions\":%d}}",
              proj, name, ver, (unsigned long)up_s(), (unsigned long)(t >= (time_t)MIN_CLOCK ? t : 0),
-             pages ? "true" : "false", ip, sessions);
+             pages ? "true" : "false", loc ? "true" : "false", (unsigned long)alert_seq, ip, sessions);
     return send_json(req, "200 OK", j);
 }
 
@@ -476,17 +532,104 @@ static void leave_release(void)
     unlock();
 }
 
+_Static_assert(SAPP_REMOTE_MAY_LEAVE == 0 && SAPP_REMOTE_REFUSED == 1, "ra_refused() takes them as numbers");
+
+/* The app says no, with a sentence in `text`. `last`: a yes is the end of it, see sapp_remote_set_refuse(). Leaving is claimed. */
+static bool refused(char *text, size_t cap, bool last)
+{
+    lock();
+    sapp_remote_refuse_t fn = s_refuse;
+    bool unknown = s_refuse_unknown;
+    unlock();
+    char t[RA_TEXT_MAX + 1] = "";
+    if (!fn || !ra_refused(fn(t, sizeof(t), last), unknown, t)) {
+        return false;
+    }
+    strlcpy(text, t, cap);
+    return true;
+}
+
+/* The last look said yes, but the app did not leave: it is told so by a question that is not the last. */
+static void not_leaving(void)
+{
+    char text[RA_TEXT_MAX + 1];
+    refused(text, sizeof(text), false);
+    leave_release();
+}
+
+/* The answer has gone out and nothing has stopped yet: the last look, as the app may have changed its mind meanwhile. True: it
+ * stays, and leaving is no longer claimed. */
+static bool stays(void)
+{
+    char text[RA_TEXT_MAX + 1];
+    if (!refused(text, sizeof(text), true)) {
+        return false;
+    }
+    leave_release();
+    audit(NULL, "stayed: the app refused after all");
+    return true;
+}
+
+/* The network console, before a command that ends the app (`leaving`), and after one that did not. */
+static bool console_gate(char *text, size_t cap, bool leaving)
+{
+    if (!leaving) {
+        not_leaving();
+        return false;
+    }
+    if (!leave_claim()) {
+        strlcpy(text, "The app is already leaving.", cap);
+        return true;
+    }
+    if (refused(text, cap, true)) {
+        leave_release();
+        return true;
+    }
+    return false;
+}
+
 static void return_task(void *arg)
 {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(600));         /* let the answer leave first */
-    sapp_return_to_launcher();
+    if (!stays()) {
+        sapp_return_to_launcher();
+    }
+    vTaskDelete(NULL);
+}
+
+/* Leaving has been claimed; the app may refuse, whatever the body says, or want a yes first. True: answered with what it
+ * says, and no longer claimed. */
+static bool held_back(httpd_req_t *req, const auth_t *a, const char *body, int len, esp_err_t *answered)
+{
+    lock();
+    sapp_remote_busy_t fn = s_busy;
+    unlock();
+    char j[RA_JSON_MAX], text[RA_TEXT_MAX + 1];
+    if (refused(text, sizeof(text), false)) {
+        audit(a->ip, "return or start refused by the app");
+        ra_refusal_json(text, j);
+    } else if (!ra_ask(fn, body, len, j)) {
+        return false;
+    }
+    leave_release();
+    *answered = send_json(req, "409 Conflict", j);
+    return true;
 }
 
 static esp_err_t api_return(httpd_req_t *req, const auth_t *a)
 {
+    char body[BODY_MAX];
+    int n = read_body(req, body, sizeof(body));     /* none, or one that cannot be read: not confirmed */
+    if (n == READ_BODY_ANSWERED) {
+        return ESP_FAIL;
+    }
     if (!leave_claim()) {
         return send_err(req, "409 Conflict", "The app is already leaving.");
+    }
+    esp_err_t asked;
+    if (held_back(req, a, body, n, &asked)) {
+        return asked;
     }
     audit(a->ip, "returned to Sentinel");
     esp_err_t e = send_json(req, "202 Accepted", "{}");
@@ -504,10 +647,12 @@ static void start_task(void *arg)
 {
     start_t *s = arg;
     vTaskDelay(pdMS_TO_TICKS(600));
-    esp_err_t e = sapp_handoff(s->name, NULL);  /* returns only when it failed */
-    ESP_LOGE(TAG, "handoff to %s: %s", s->name, esp_err_to_name(e));
+    if (!stays()) {
+        esp_err_t e = sapp_handoff(s->name, NULL);  /* returns only when it failed */
+        ESP_LOGE(TAG, "handoff to %s: %s", s->name, esp_err_to_name(e));
+        not_leaving();
+    }
     free(s);
-    leave_release();
     vTaskDelete(NULL);
 }
 
@@ -515,6 +660,9 @@ static esp_err_t api_start(httpd_req_t *req, const auth_t *a)
 {
     char body[BODY_MAX];
     int n = read_body(req, body, sizeof(body));
+    if (n == READ_BODY_ANSWERED) {
+        return ESP_FAIL;
+    }
     start_t *s = calloc(1, sizeof(*s));
     if (!s) {
         return send_err(req, "500 Internal Server Error", "No memory.");
@@ -531,6 +679,11 @@ static esp_err_t api_start(httpd_req_t *req, const auth_t *a)
         free(s);
         return send_err(req, "409 Conflict", "The app is already leaving.");
     }
+    esp_err_t asked;
+    if (held_back(req, a, body, n, &asked)) {
+        free(s);
+        return asked;
+    }
     audit(a->ip, "started %s", s->name);
     char e1[160], j[200];
     jf_escape(s->name, e1, sizeof(e1));
@@ -540,6 +693,79 @@ static esp_err_t api_start(httpd_req_t *req, const auth_t *a)
         free(s);
         leave_release();
     }
+    return e;
+}
+
+/* POST /api/v1/location: the phone's position, once the app turned it on. */
+static esp_err_t api_location(httpd_req_t *req)
+{
+    portENTER_CRITICAL(&s_feed);
+    bool on = s_loc_on;
+    portEXIT_CRITICAL(&s_feed);
+    if (!on) {
+        return send_err(req, "404 Not Found", "This app does not use the phone's location.");
+    }
+    char body[BODY_MAX];
+    int n = read_body(req, body, sizeof(body));
+    if (n == READ_BODY_ANSWERED) {
+        return ESP_FAIL;
+    }
+    rf_fix_t f;
+    if (n < 0 || !rf_fix_parse(body, (size_t)n, &f)) {
+        return send_err(req, "400 Bad Request",
+                        "Send {\"lat\", \"lon\", \"acc_m\", \"time\"} (and \"alt_m\", \"speed_mps\", \"course_deg\") in range.");
+    }
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_feed);
+    on = s_loc_on;                          /* turned off while the body came in: then it is not kept */
+    if (on) {
+        s_fix = f;
+        s_fix_us = now ? now : 1;
+    }
+    portEXIT_CRITICAL(&s_feed);
+    if (!on) {
+        return send_err(req, "404 Not Found", "This app does not use the phone's location.");
+    }
+    sapp_remote_headers(req);
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static void run_id_locked(void)
+{
+    if (!s_run[0]) {
+        snprintf(s_run, sizeof(s_run), "%08lx", (unsigned long)esp_random());
+    }
+}
+
+/* GET /api/v1/alerts?after=<seq>: the app's alerts newer than seq. */
+static esp_err_t api_alerts(httpd_req_t *req)
+{
+    char q[64], v[16];
+    uint32_t after = 0;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "after", v, sizeof(v)) == ESP_OK) {
+        after = (uint32_t)strtoul(v, NULL, 10);
+    }
+    rf_ring_t *r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *j = heap_caps_malloc(RF_JSON_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!r || !j) {
+        heap_caps_free(r);
+        heap_caps_free(j);
+        return send_err(req, "500 Internal Server Error", "No memory.");
+    }
+    char run[sizeof(s_run)];
+    portENTER_CRITICAL(&s_feed);
+    run_id_locked();
+    if (s_ring) {
+        memcpy(r, s_ring, sizeof(*r));
+    }
+    memcpy(run, s_run, sizeof(run));
+    portEXIT_CRITICAL(&s_feed);
+    size_t n = rf_alerts_json(r, run, after, j, RF_JSON_MAX);
+    esp_err_t e = send_json(req, "200 OK", n ? j : "{}");
+    heap_caps_free(r);
+    heap_caps_free(j);
     return e;
 }
 
@@ -579,6 +805,12 @@ static esp_err_t route(httpd_req_t *req, const char *path, auth_t *a)
     }
     if (!strcmp(path, "/api/v1/apps/start")) {
         return post ? api_start(req, a) : send_err(req, "405 Method Not Allowed", "Use POST.");
+    }
+    if (!strcmp(path, "/api/v1/location")) {
+        return post ? api_location(req) : send_err(req, "405 Method Not Allowed", "Use POST.");
+    }
+    if (!strcmp(path, "/api/v1/alerts")) {
+        return get ? api_alerts(req) : send_err(req, "405 Method Not Allowed", "Use GET.");
     }
     return send_err(req, "404 Not Found", "Not while an app runs. Return to Sentinel for that.");
 }
@@ -626,11 +858,11 @@ static esp_err_t on_request(httpd_req_t *req)
 
 /* --------------------------------------------------------- the indicator */
 
-static lv_obj_t *s_badge;
-
-static void on_badge(lv_event_t *e)
+void sapp_remote_end_sessions(void)
 {
-    (void)e;
+    if (!sapp_remote_running()) {
+        return;
+    }
     uint32_t now = clock_now();
     uint32_t t = now ? now : (uint32_t)time(NULL);
     lock();
@@ -642,19 +874,6 @@ static void on_badge(lv_event_t *e)
     audit(NULL, "every session ended on the Tab5 (for this app's run)");
 }
 
-/* LVGL task: show the badge while a session is active. */
-static void badge_tick(lv_timer_t *t)
-{
-    (void)t;
-    bool on = sapp_remote_active();
-    if (on == lv_obj_has_flag(s_badge, LV_OBJ_FLAG_HIDDEN)) {
-        on ? lv_obj_remove_flag(s_badge, LV_OBJ_FLAG_HIDDEN) : lv_obj_add_flag(s_badge, LV_OBJ_FLAG_HIDDEN);
-        if (on) {
-            lv_obj_move_foreground(s_badge);
-        }
-    }
-}
-
 static void badge_make(void *arg)
 {
     esp_timer_handle_t *self = arg;
@@ -662,19 +881,7 @@ static void badge_make(void *arg)
         return;                             /* try again in a second */
     }
     gfx_lock();
-    s_badge = lv_label_create(lv_layer_top());
-    lv_label_set_text(s_badge, LV_SYMBOL_EYE_OPEN " Remote");
-    lv_obj_set_style_text_color(s_badge, lv_color_hex(0x1A1204), 0);
-    lv_obj_set_style_bg_color(s_badge, lv_color_hex(0xF5A524), 0);
-    lv_obj_set_style_bg_opa(s_badge, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_hor(s_badge, 12, 0);
-    lv_obj_set_style_pad_ver(s_badge, 6, 0);
-    lv_obj_set_style_radius(s_badge, 10, 0);
-    lv_obj_align(s_badge, LV_ALIGN_TOP_RIGHT, -8, 8);
-    lv_obj_add_flag(s_badge, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(s_badge, 16);
-    lv_obj_add_event_cb(s_badge, on_badge, LV_EVENT_CLICKED, NULL);
-    lv_timer_create(badge_tick, 500, NULL);
+    rb_make(sapp_remote_active);
     gfx_unlock();
     esp_timer_stop(*self);
 }
@@ -803,15 +1010,44 @@ bool sapp_remote_running(void)
     return on;
 }
 
-bool sapp_remote_active(void)
+int sapp_remote_sessions(void)
 {
     if (!s_mtx) {
-        return false;
+        return 0;
     }
     lock();
-    bool any = s_srv && sessions_locked() > 0;
+    int n = s_srv ? sessions_locked() : 0;
     unlock();
-    return any;
+    return n;
+}
+
+bool sapp_remote_active(void)
+{
+    return sapp_remote_sessions() > 0;
+}
+
+void sapp_remote_set_busy(sapp_remote_busy_t fn)
+{
+    if (!s_mtx) {
+        s_mtx = xSemaphoreCreateRecursiveMutex();
+    }
+    lock();
+    s_busy = fn;
+    unlock();
+}
+
+void console_set_remote_gate(bool (*fn)(char *text, size_t cap, bool leaving));       /* sapp_core/console.c */
+
+void sapp_remote_set_refuse(sapp_remote_refuse_t fn, bool refuse_unknown)
+{
+    if (!s_mtx) {
+        s_mtx = xSemaphoreCreateRecursiveMutex();
+    }
+    lock();
+    s_refuse = fn;
+    s_refuse_unknown = refuse_unknown;
+    unlock();
+    console_set_remote_gate(fn ? console_gate : NULL);
 }
 
 void sapp_remote_set_handler(sapp_remote_handler_t fn)
@@ -822,4 +1058,58 @@ void sapp_remote_set_handler(sapp_remote_handler_t fn)
     lock();
     s_handler = fn;
     unlock();
+}
+
+void sapp_remote_location(bool on)
+{
+    portENTER_CRITICAL(&s_feed);
+    s_loc_on = on;
+    if (!on) {
+        memset(&s_fix, 0, sizeof(s_fix));
+        s_fix_us = 0;
+    }
+    portEXIT_CRITICAL(&s_feed);
+}
+
+bool sapp_remote_location_get(sapp_fix_t *fix)
+{
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_feed);
+    bool ok = s_loc_on && s_fix_us && now - s_fix_us < FIX_FRESH_US;
+    rf_fix_t f = s_fix;
+    int64_t at = s_fix_us;
+    portEXIT_CRITICAL(&s_feed);
+    if (!ok) {
+        return false;
+    }
+    fix->lat = f.lat;
+    fix->lon = f.lon;
+    fix->acc_m = f.acc_m;
+    fix->alt_m = f.alt_m;
+    fix->speed_mps = f.speed_mps;
+    fix->course_deg = f.course_deg;
+    fix->time = f.time;
+    fix->age_ms = (uint32_t)((now - at) / 1000);
+    return true;
+}
+
+void sapp_remote_notify(const char *title, const char *text)
+{
+    time_t t = time(NULL);
+    rf_ring_t *made = s_ring ? NULL : heap_caps_calloc(1, sizeof(*made), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    portENTER_CRITICAL(&s_feed);
+    if (!s_ring) {
+        s_ring = made;
+        made = NULL;
+    }
+    if (!s_ring) {
+        portEXIT_CRITICAL(&s_feed);
+        ESP_LOGW(TAG, "no memory for an alert");
+        return;
+    }
+    run_id_locked();
+    uint32_t seq = rf_alert_add(s_ring, t >= (time_t)MIN_CLOCK ? (uint32_t)t : 0, title, text);
+    portEXIT_CRITICAL(&s_feed);
+    heap_caps_free(made);                   /* another task's first alert came at the same time */
+    ESP_LOGI(TAG, "alert %lu", (unsigned long)seq);
 }

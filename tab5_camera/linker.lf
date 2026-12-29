@@ -1,0 +1,9 @@
+# ESP-IDF 6: with CAM_CTLR_MIPI_CSI_ISR_CACHE_SAFE (Kconfig: TAB5_CAMERA_CSI_CACHE_SAFE), the CSI
+# controller's ISR calls dw_gdma_channel_config_transfer() for every frame, but esp_driver_dma's own
+# linker fragment does not place that function in IRAM. While the cache is off (an app writing NVS
+# or flash during streaming) the ISR then panics with "Cache error". Included from CMakeLists.txt
+# only when TAB5_CAMERA_CSI_CACHE_SAFE is set.
+[mapping:tab5_camera_dw_gdma]
+archive: libesp_driver_dma.a
+entries:
+    dw_gdma: dw_gdma_channel_config_transfer (noflash)

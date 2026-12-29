@@ -21,7 +21,25 @@
  * Threads: frames from lwIP go into a PSRAM ring (a full ring drops the frame: TCP resends) and a
  * task sends them to the C5, so lwIP's thread never waits on the radio link. Received frames are
  * handed to lwIP from the link task without waiting. It never makes app-visible radio calls other
- * than radio_wifi_send() and radio_wifi_state().
+ * than radio_wifi_send() and radio_wifi_state(), and, once radio_wifi_netif_join() was called,
+ * radio_set_mode(), radio_wifi_connect() and radio_wifi_disconnect().
+ *
+ * sapp_net's second Wi-Fi radio (sapp_net.h, "Two Wi-Fi radios"): sapp_net joins the saved network
+ * on the C5 and leaves it, as it picks the radio and fails over. The app registers the interface
+ * with join() and leave(); everything else follows. sapp_radio does not depend on sapp_net: the
+ * app has both headers.
+ *
+ *   static int s_c5 = -1;
+ *   static void c5_changed(void *ctx, bool up) { net_extra_changed(s_c5, up); }
+ *   ...
+ *   net_start();
+ *   radio_init(NULL);
+ *   radio_wifi_netif_start(&(radio_wifi_netif_cfg_t){.on_change = c5_changed});
+ *   s_c5 = net_extra_add(&(net_extra_t){RADIO_WIFI_NETIF_EXTRA});
+ *   net_extra_changed(s_c5, radio_wifi_netif_up());     // an address it got in between
+ *
+ * The app's radio_on_event callback still calls radio_wifi_handle_event(), and the C5 is then
+ * sapp_net's while a network is wanted: the app does not set another mode on it.
  */
 #pragma once
 #include <stdbool.h>
@@ -56,9 +74,36 @@ esp_netif_t *radio_wifi_netif(void);    /* NULL before radio_wifi_netif_start() 
 bool radio_wifi_netif_up(void);
 void radio_wifi_netif_ip(char out[16]); /* "" without an address */
 void radio_wifi_netif_get_stats(radio_wifi_netif_stats_t *out);
-/* One line about the bridged network: "MyNet 5 GHz ch 36, 802.11ax, -52 dBm". Thread-safe; the
- * shape of sapp_net's net_extra_t.status, so it can be passed there with ctx NULL. */
+/* One line about the bridged network: "MyNet 5 GHz ch 36, 802.11ax 20 MHz, -52 dBm, link UART
+ * 2000 kbit/s". Thread-safe; the shape of sapp_net's net_extra_t.status, so it can be passed there
+ * with ctx NULL. */
 void radio_wifi_netif_status(void *ctx, char *out, size_t len);
+
+/* Join ssid in bridge mode (sets the C5's Wi-Fi mode first), and keep it joined: again after the
+ * C5 restarted or another mode was set. Returns at once (the interface's task does it); false
+ * before radio_wifi_netif_start(), or for an SSID of 0 or over 32 bytes or a password that is not
+ * empty or 8 to 64 characters. The shape of net_extra_t.join. */
+bool radio_wifi_netif_join(void *ctx, const char *ssid, const char *pass);
+/* Leave the network and stop keeping it. Returns at once. The shape of net_extra_t.leave. */
+void radio_wifi_netif_leave(void *ctx);
+/* The bridged association: primary channel, the station's width in MHz, the 802.11 generation (1 b,
+ * 2 a, 3 g, 4 n, 5 ac, 6 ax) and RSSI from the C5's latest state. False while not bridged.
+ * Thread-safe. The shape of net_extra_t.assoc. */
+bool radio_wifi_netif_assoc(void *ctx, uint8_t *channel, uint8_t *bandwidth, uint8_t *wifi_gen, int8_t *rssi);
+
+/* Scan with the C5, both bands, for sapp_net's network list: sets the C5's Wi-Fi mode if needed,
+ * waits up to timeout_ms for the scan, then calls add() once per network found (hidden ones left
+ * out; secure: not open). Returns the count, or -1 when the C5 cannot scan now: no C5, not the
+ * radio service with Wi-Fi, joining a network, or the app claimed it (on a link sapp_net opened).
+ * Blocks: not from the event task. About 3 KB of stack. The shape of net_extra_t.scan. */
+typedef void (*radio_wifi_netif_add_t)(void *arg, const char *ssid, int8_t rssi, uint8_t channel, bool secure);
+int radio_wifi_netif_scan(void *ctx, radio_wifi_netif_add_t add, void *arg, uint32_t timeout_ms);
+
+/* net_extra_t's fields for sapp_net's second Wi-Fi radio (after radio_wifi_netif_start()). */
+#define RADIO_WIFI_NETIF_EXTRA                                                                          \
+    .name = "C5 Wi-Fi", .key = "c5", .netif = radio_wifi_netif(), .status = radio_wifi_netif_status,   \
+    .join = radio_wifi_netif_join, .leave = radio_wifi_netif_leave, .assoc = radio_wifi_netif_assoc,   \
+    .scan = radio_wifi_netif_scan
 
 #ifdef __cplusplus
 }

@@ -14,6 +14,12 @@
  *   CONFIG_CAMERA_SC202CS_MIPI_RAW8_1280X720_30FPS=y, CONFIG_ESP_VIDEO_ENABLE_MIPI_CSI_VIDEO_DEVICE=y,
  *   CONFIG_ESP_VIDEO_ENABLE_ISP_PIPELINE_CONTROLLER=y.
  *
+ * Settings (cfg_set_*, NVS, any flash write) may be written while frames are captured (camera_fix.h; issue #83). The
+ * picture after a frame that ends during a write is taken once the write is over. When that is more than about 14 ms
+ * later, as after a 4 KB erase, the next picture has already begun: it is lost, and what arrives of it is dropped
+ * (camera_status(): cut). camera_get() does not hand out such a frame. On the way out
+ * (sapp_return_to_launcher(), sapp_restart(), sapp_handoff()) sapp_core stops the camera first.
+ *
  * Needs board_init() first. The frames are in PSRAM, DMA capable, cache-line aligned.
  */
 #pragma once
@@ -52,6 +58,14 @@ bool camera_get(camera_frame_t *f, uint32_t timeout_ms);
 void camera_put(camera_frame_t *f);
 /* Stop streaming; frames still held are taken back. */
 void camera_close(void);
+/*
+ * The app is leaving: stop streaming for good, waiting up to 1.5 s. The frames stay where they are, so
+ * a task may still be reading one. From here on camera_is_open() is false and camera_open() fails with
+ * ESP_ERR_INVALID_STATE. A sensor that does not answer does not keep the stream going. sapp_core calls it before
+ * the exit functions. An app that writes settings (or any flash) on its way out before it calls sapp_core calls it
+ * first itself, once it is certain to leave: after the PIN was accepted, not before. Any task may. Since v0.32.0.
+ */
+void camera_exit_stop(void);
 
 typedef struct {
     bool open;
@@ -59,6 +73,7 @@ typedef struct {
     camera_pixfmt_t fmt;
     uint32_t frames;        /* taken from the driver since camera_open() */
     uint32_t skipped;       /* taken but replaced by a newer one before anybody asked */
+    uint32_t cut;           /* dropped: the start of the frame came while flash was being written (above) */
     float fps;              /* over the last second or so */
     char sensor[16];        /* "SC202CS", or "" before a successful open */
 } camera_status_t;

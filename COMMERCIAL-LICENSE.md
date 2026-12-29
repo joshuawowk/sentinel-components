@@ -1,7 +1,6 @@
 # Sentinel Device Commercial License
 
-**DRAFT TEMPLATE, version 0.1 (2026-12-02). Not legal advice. An attorney must review this
-text before it is issued to anyone. Until a license based on it is issued for a device, the
+**Template, version 1.0 (2026-12-24). Until a license based on it is issued for a device, the
 only license offered for this software is the PolyForm Noncommercial License 1.0.0 in
 [LICENSE](LICENSE).**
 
@@ -29,7 +28,11 @@ Device, to:
 2. change the Software and make new works based on it;
 3. install and run the Software, and the Licensee's changed versions of it, on the Device;
 4. make the copies of the Software that points 1 to 3 need, including backups and copies on
-   computers used to build software for the Device.
+   computers used to build software for the Device;
+5. install and run the companion software listed in Schedule A: the Sentinel Companion Android
+   app on phones and tablets the Licensee owns or controls, for the purpose of managing and using
+   the Device, and PC Telemetry's PC agent on computers the Licensee owns or controls, for the
+   purpose of sending data to the Device.
 
 The Licensee's employees and contractors may use these rights on the Licensee's behalf, for the
 Licensee's Device.
@@ -44,7 +47,8 @@ The Licensee may not:
 2. sublicense or transfer any right this license grants;
 3. use the Software, or a work based on it, to make, offer or sell a product or service that
    competes with the Licensor's Sentinel devices or software;
-4. use the rights in section 3 on any device other than the Device;
+4. use the rights in section 3 on any device other than the Device, except as point 5 of
+   section 3 allows for companion software;
 5. remove or change copyright notices, license texts or `Required Notice:` lines in the Software.
 
 ## 5. One owner, not transferable
@@ -103,6 +107,11 @@ Software between the Licensor and the Licensee; the Device's purchase terms cove
 - `joshuawowk/sentinel-kvm`
 - `joshuawowk/MeshCore-Messenger-Tab5`
 - any other repository whose LICENSING.md says this license covers it
+
+Companion software (section 3, point 5):
+
+- Sentinel Companion, the Android app: the `joshuawowk/sentinel-android` repository
+- PC Telemetry's PC agent: the `agent/` folder of `joshuawowk/sentinel-pc-telemetry`
 
 ## Issue
 

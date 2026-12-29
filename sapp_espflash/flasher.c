@@ -768,10 +768,27 @@ static void job_write(const job_t *j)
         set_msg("%s", why);
         goto done_no_reset;
     }
+    /* Read the security state again (the target may not be the one detected) and refuse a
+     * target a plain image would brick, or one whose flash size nobody knows. */
+    bool sec_known = false, enc = false, sb = false, sdl = false;
+    esp_loader_target_security_info_t sec;
+    if (esp_loader_get_security_info(&s.loader, &sec) == ESP_LOADER_SUCCESS) {
+        sec_known = true;
+        sdl = sec.secure_download_mode_enabled;
+        sb = sec.secure_boot_enabled;
+        int on = sdl ? -1 : read_flash_crypt_on(&s.loader, chip);
+        enc = on >= 0 ? on == 1 : sec.flash_encryption_enabled;
+    }
     uint32_t flash = 0;
-    if (esp_loader_flash_detect_size(&s.loader, &flash) != ESP_LOADER_SUCCESS) {
+    if (sdl || esp_loader_flash_detect_size(&s.loader, &flash) != ESP_LOADER_SUCCESS) {
         flash = 0;
         ESP_LOGW(TAG, "flash size unknown");
+    }
+    uint32_t bound = 0;
+    wcheck_t wc = write_check(sec_known, enc, sb, sdl, flash, flashsize_parse(j->plan.flash_size), &bound);
+    if (wc != WCHK_OK) {
+        set_msg("%s", wcheck_text(wc));
+        goto done_no_reset;
     }
     region_t reg[FARGS_MAX_FILES];
     for (int i = 0; i < j->plan.nfiles; i++) {
@@ -779,7 +796,7 @@ static void job_write(const job_t *j)
         w.raw_total += pad4(j->plan.files[i].len);
     }
     int bad;
-    regcheck_t rc = regions_check(reg, j->plan.nfiles, flash, &bad);
+    regcheck_t rc = regions_check(reg, j->plan.nfiles, bound, &bad);
     if (rc != REG_OK) {
         set_msg("%s (%s)", regcheck_text(rc), bad >= 0 ? base_name(j->plan.files[bad].path) : "");
         goto done_no_reset;

@@ -13,7 +13,8 @@
  * Every call returns SRP_OK (0), an srp_err_t from the C5 (positive: SRP_ERR_MODE when the mode
  * is not running, SRP_ERR_DENIED for a send with no region set; radio_err_text() has its reason),
  * or a failure on this side (negative, SRP_E_*). An argument these calls can see is wrong is
- * answered with SRP_ERR_BAD_PAYLOAD without sending anything.
+ * answered with SRP_ERR_BAD_PAYLOAD without sending anything (radio_err_text() then says
+ * "not sent", not an old C5 reason).
  *
  * Events arrive through radio_on_event(), which an app already owns for its own purposes: call
  * radio_154_handle_event() from it, first. Like every event it runs on the link task with the

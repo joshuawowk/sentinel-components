@@ -197,15 +197,26 @@ static void test_codecs(void)
     srp_status_t s = {
         .uptime_ms = 0xDEADBEEFu, .free_heap = 300000, .min_free_heap = 250000, .rx_frames = 9,
         .rx_bad = 2, .rx_skipped = 77, .baud = 2000000, .mode = 1, .region = 1, .reset_reason = 3,
+        .fpv_queue_kb = 36,
     };
-    uint8_t sb[SRP_STATUS_LEN];
-    CHECK(srp_status_put(sb, sizeof(sb), &s) == SRP_STATUS_LEN);
+    uint8_t sb[SRP_STATUS_LEN_FULL];
+    CHECK(srp_status_put(sb, sizeof(sb), &s) == SRP_STATUS_LEN_FULL);
+    CHECK(srp_status_put(sb, SRP_STATUS_LEN_FULL - 1, &s) == 0);
+    CHECK(srp_status_put(sb, sizeof(sb), &s) == SRP_STATUS_LEN_FULL);
     srp_status_t q;
     CHECK(srp_status_get(sb, sizeof(sb), &q));
     CHECK(q.uptime_ms == s.uptime_ms && q.free_heap == s.free_heap && q.min_free_heap == s.min_free_heap);
     CHECK(q.rx_frames == 9 && q.rx_bad == 2 && q.rx_skipped == 77 && q.baud == 2000000);
     CHECK(q.mode == 1 && q.region == 1 && q.reset_reason == 3);
-    CHECK(!srp_status_get(sb, sizeof(sb) - 1, &q));
+    CHECK(q.fpv_queue_kb == 36 && sb[31] == 36 && sb[32] == 0);
+    /* the original 31-byte reply (an older C5) still reads, the new field as 0 */
+    q.fpv_queue_kb = 99;
+    CHECK(srp_status_get(sb, SRP_STATUS_LEN, &q) && q.fpv_queue_kb == 0 && q.reset_reason == 3);
+    /* a longer reply from a newer C5 reads too */
+    uint8_t longer[SRP_STATUS_LEN_FULL + 8] = {0};
+    memcpy(longer, sb, sizeof(sb));
+    CHECK(srp_status_get(longer, sizeof(longer), &q) && q.fpv_queue_kb == 36);
+    CHECK(!srp_status_get(sb, SRP_STATUS_LEN - 1, &q));
 
     CHECK(strcmp(srp_err_str(SRP_ERR_DENIED), "not allowed") == 0);
     CHECK(strcmp(srp_err_str(SRP_E_TIMEOUT), "no answer from the C5") == 0);

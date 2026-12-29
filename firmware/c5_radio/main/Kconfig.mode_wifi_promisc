@@ -1,0 +1,32 @@
+# The Wi-Fi promiscuous (monitor) radio mode (mode_wifi_promisc.c): raw 802.11 frame capture.
+
+config C5R_MODE_WIFI_PROMISC
+    bool "Wi-Fi promiscuous (monitor) mode"
+    default y
+    depends on SOC_WIFI_SUPPORTED
+    help
+        Build the Wi-Fi promiscuous mode: the C5 goes into monitor mode (unassociated) and
+        captures raw 802.11 frames on one channel, or hops channels, and sends each to the Tab5.
+        It is a receive-only capture mode, separate from the Wi-Fi station mode. Left out, the
+        C5 answers these requests as not built in. The Tab5 does the 802.11 decoding.
+
+config C5R_WIFI_PROMISC_QUEUE
+    int "Captured frames held for the link"
+    depends on C5R_MODE_WIFI_PROMISC
+    range 8 64
+    default 24
+    help
+        How many captured frames wait in RAM while the link to the Tab5 is busy. When the queue
+        is full, further frames are dropped and counted, so the capture callback never waits on
+        the link. A bigger queue rides out longer bursts but uses more RAM (up to the snaplen per
+        entry).
+
+config C5R_WIFI_PROMISC_SNAPLEN
+    int "Default bytes kept per frame"
+    depends on C5R_MODE_WIFI_PROMISC
+    range 64 1500
+    default 512
+    help
+        How much of each frame the C5 keeps when the Tab5 does not ask for a snaplen (it may ask
+        for up to 1500). A smaller snaplen keeps headers only, which is enough for most capture
+        work and leaves more room in the link and the queue.

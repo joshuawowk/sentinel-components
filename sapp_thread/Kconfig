@@ -1,0 +1,60 @@
+menu "Sentinel Thread host (sapp_thread)"
+    depends on OPENTHREAD_ENABLED
+
+    choice SAPP_THREAD_LINK
+        prompt "Link to the C5's radio co-processor"
+        default SAPP_THREAD_LINK_USB
+        help
+            How the P4 reaches the C5 running the thread-rcp image. Both need
+            CONFIG_OPENTHREAD_RADIO_SPINEL_UART=y.
+
+        config SAPP_THREAD_LINK_USB
+            bool "USB serial on the USB-A port (sapp_usbserial)"
+            help
+                A CH34x/CP210x bridge board on the uart image, or a C5's own
+                USB-Serial-JTAG on the usb image. sapp_thread's own Spinel interface.
+
+        config SAPP_THREAD_LINK_UART
+            bool "Native UART (M-Bus UART2)"
+            help
+                ESP-IDF's own UART Spinel interface on the pins below.
+    endchoice
+
+    config SAPP_THREAD_UART_PORT
+        int "UART port (native UART link)"
+        default 2
+
+    config SAPP_THREAD_UART_TX
+        int "P4 TX pin (native UART link)"
+        default 37
+
+    config SAPP_THREAD_UART_RX
+        int "P4 RX pin (native UART link)"
+        default 38
+
+    config SAPP_THREAD_BAUD
+        int "Baud rate"
+        default 460800
+        help
+            The thread-rcp uart image's fixed rate (esp_ot_config.h). A C5's own USB port ignores it.
+
+    config SAPP_THREAD_NETDIAG
+        bool "Network Diagnostic get to other nodes (sth_diag_get)"
+        default n
+        help
+            OpenThread builds the Network Diagnostic client only on border routers unless told
+            otherwise, and ESP-IDF has no Kconfig option for it. Turn this on together with
+            CONFIG_OPENTHREAD_HEADER_CUSTOM=y and a custom header (CONFIG_OPENTHREAD_CUSTOM_HEADER_PATH,
+            relative to the project) that has
+            #define OPENTHREAD_CONFIG_TMF_NETDIAG_CLIENT_ENABLE 1
+            (test_apps/thread_host/ot_config/esp_ot_custom_config.h). Off: sth_diag_get returns
+            ESP_ERR_NOT_SUPPORTED.
+
+    config SAPP_THREAD_STRICT_BUILD
+        bool "Refuse an RCP built from another OpenThread"
+        default y
+        help
+            At start, compare the OpenThread commit in the RCP's version string with this app's.
+            On: a different commit stops sth_start with ESP_ERR_NOT_SUPPORTED. Off: a warning.
+            Spinel protocol, RCP API and radio capability mismatches are always refused.
+endmenu

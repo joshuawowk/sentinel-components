@@ -9,6 +9,7 @@
 #include "soc/hp_sys_clkrst_struct.h"
 #include "soc/lp_clkrst_struct.h"
 #include "board.h"
+#include "bus_quiet.h"
 #include "driver/gpio.h"
 #include "board_priv.h"
 
@@ -151,12 +152,13 @@ int board_hp_detect_raw(void)
 bool board_charging(void)
 {
     uint8_t in = 0;
-    return rd(s_e2, PI4_IN, &in, 1) == ESP_OK && (in & E2_CHG_STAT);
+    return s_e2 && rd(s_e2, PI4_IN, &in, 1) == ESP_OK && (in & E2_CHG_STAT);
 }
 
 void board_power_off(void)
 {
-    /* The power latch wants a pulse train. On USB power the board stays up. */
+    /* The power latch wants a pulse train. With a battery fitted this turns the Tab5 off even with
+     * USB-C plugged in (seen 2026-12-05); it returns only if the board stays up. */
     for (int i = 0; i < 3; i++) {
         e2_set(E2_PWROFF, true);
         vTaskDelay(pdMS_TO_TICKS(100));
@@ -167,9 +169,12 @@ void board_power_off(void)
 
 void board_restart(void)
 {
-    /* A USB host on the high-speed controller (the USB-A port: main/usbstick.c) runs DMA
-     * that a software reset does not stop; it could write into the next image as it boots.
-     * Stop the controller first (register writes only, like the KVM's panic path). */
+    board_kbd_release();
+    board_backlight(0);
+    vTaskDelay(pdMS_TO_TICKS(30));
+    board_bus_quiet();
+    /* A USB host on the high-speed controller (the USB-A port) outlives a software reset: its resets are in the
+     * low-power domain. Its DMA has stopped; its PHY and clocks go off too, for the next image. */
     if (HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en) {
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20 = 1;
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.rst_en_usb_otg20_phy = 1;
@@ -178,12 +183,7 @@ void board_restart(void)
         HP_SYS_CLKRST.soc_clk_ctrl1.reg_usb_otg20_sys_clk_en = 0;
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.usb_otg20_phyref_clk_en = 0;
     }
-    board_kbd_release();
-    board_backlight(0);
-    vTaskDelay(pdMS_TO_TICKS(30));
-    esp_rom_software_reset_system();
-    while (1) {
-    }
+    board_core_reset();
 }
 
 /* Pulse the LCD and touch resets together; both ICs need it after a warm restart. */
@@ -334,23 +334,35 @@ static void i2c_bus_recover(int sda, int scl)
 
 esp_err_t board_init(void)
 {
-    if (s_bus) {
+    /* Done only when every step worked: a call after a partial failure carries on from the
+     * step that failed instead of reporting success with the rails never set up. */
+    static bool s_inited;
+    if (s_inited) {
         return ESP_OK;
     }
-    i2c_bus_recover(31, 32);
-    s_lock = xSemaphoreCreateMutex();
-    i2c_master_bus_config_t bus_cfg = {
-        .i2c_port = 0,
-        .sda_io_num = 31,
-        .scl_io_num = 32,
-        .clk_source = I2C_CLK_SRC_DEFAULT,
-        .glitch_ignore_cnt = 7,
-        .flags.enable_internal_pullup = true,
-    };
-    ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_bus), TAG, "i2c bus");
-    board_kbd_claim_bus();      /* controller 1 is the keyboard's, before any app bus (keyboard.c) */
-    ESP_RETURN_ON_ERROR(board_i2c_add(0x43, 400000, &s_e1), TAG, "E1");
-    ESP_RETURN_ON_ERROR(board_i2c_add(0x44, 400000, &s_e2), TAG, "E2");
+    if (!s_bus) {
+        board_bus_log();
+        i2c_bus_recover(31, 32);
+        if (!s_lock) {
+            s_lock = xSemaphoreCreateMutex();
+        }
+        i2c_master_bus_config_t bus_cfg = {
+            .i2c_port = 0,
+            .sda_io_num = 31,
+            .scl_io_num = 32,
+            .clk_source = I2C_CLK_SRC_DEFAULT,
+            .glitch_ignore_cnt = 7,
+            .flags.enable_internal_pullup = true,
+        };
+        ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus_cfg, &s_bus), TAG, "i2c bus");
+        board_kbd_claim_bus();  /* controller 1 is the keyboard's, before any app bus (keyboard.c) */
+    }
+    if (!s_e1) {
+        ESP_RETURN_ON_ERROR(board_i2c_add(0x43, 400000, &s_e1), TAG, "E1");
+    }
+    if (!s_e2) {
+        ESP_RETURN_ON_ERROR(board_i2c_add(0x44, 400000, &s_e2), TAG, "E2");
+    }
     ESP_RETURN_ON_ERROR(expanders_init(), TAG, "expanders");
     ina_init();
     if (board_i2c_add(0x32, 400000, &s_rtc) != ESP_OK) {
@@ -363,5 +375,6 @@ esp_err_t board_init(void)
             wr8(s_rtc, 0x1E, (uint8_t)(c0 & ~0x40));
         }
     }
+    s_inited = true;
     return ESP_OK;
 }

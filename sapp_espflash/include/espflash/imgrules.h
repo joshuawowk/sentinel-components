@@ -92,6 +92,25 @@ typedef enum {
 regcheck_t regions_check(const region_t *r, int n, uint32_t flash_size, int *bad);
 const char *regcheck_text(regcheck_t c);
 
+/*
+ * Whether a write may go ahead on what the target says about itself. A plain image on a chip
+ * with flash encryption on, secure boot on, or in secure download mode leaves it unbootable
+ * or is refused half way, so the write is refused first. sec_known false (an ESP32, whose ROM
+ * cannot tell) checks nothing. A flash size of 0 (not detected) is refused unless the image
+ * says what it was built for (built_for, from flasher_args.json), which then stands in for it.
+ */
+typedef enum {
+    WCHK_OK,
+    WCHK_FLASH_ENC,
+    WCHK_SECURE_BOOT,
+    WCHK_SECURE_DL,
+    WCHK_SIZE_UNKNOWN,
+} wcheck_t;
+
+wcheck_t write_check(bool sec_known, bool flash_enc, bool secure_boot, bool secure_dl,
+                     uint32_t flash_size, uint32_t built_for, uint32_t *use_size);
+const char *wcheck_text(wcheck_t c);
+
 /* ---- backups ---- */
 
 /* "aabbccddeeff-20261203-101530.bin"; with year < 2020 (the clock was never set) the date part is "nodate". */

@@ -51,7 +51,7 @@ struct svc {
     srp_parser_t parser;
     uint8_t tx[SRP_MAX_FRAME];          /* frames going out, under the lock */
     uint8_t rsp[SRP_MAX_PAYLOAD];       /* the reply a handler builds, without the lock */
-    svc_handler_t handlers[0x80];
+    svc_handler_t handlers[0x100];      /* every message type, 0x00-0xFF */
     uint8_t region;
     uint8_t mode;
     uint32_t baud;

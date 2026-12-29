@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   host-tests:
     name: Host tests (ASan + UBSan)
@@ -18,6 +25,73 @@ jobs:
           UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build/host --output-on-failure
       - name: Radio protocol tool self-test
         run: python3 tools/srp.py selftest
+
+  sign-app:
+    name: App signing (script and action)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Script self-test
+        run: python3 tools/sign-app/sign_app.py selftest
+      - name: A throwaway key and two made-up app images
+        id: key
+        run: |
+          openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/k.pem"
+          openssl pkey -in "$RUNNER_TEMP/k.pem" -pubout -out "$RUNNER_TEMP/k.pub.pem"
+          mkdir -p build
+          python3 -c "import sys; sys.path.insert(0, 'tools/sign-app'); import sign_app
+          for n in ('a', 'b'): open(f'build/{n}.bin', 'wb').write(sign_app.fake_image())"
+          { echo 'pem<<PEM_END'; cat "$RUNNER_TEMP/k.pem"; echo 'PEM_END'; } >> "$GITHUB_OUTPUT"
+      - name: The action without a key leaves the images unsigned
+        id: none
+        uses: ./tools/sign-app
+        with:
+          images: build/a.bin
+      - name: The action signs with the key
+        id: signed
+        uses: ./tools/sign-app
+        with:
+          images: build/*.bin
+          key: ${{ steps.key.outputs.pem }}
+          require: true
+      - name: Check the outputs and the signatures
+        env:
+          NONE: ${{ steps.none.outputs.signed }}
+          SIGNED: ${{ steps.signed.outputs.signed }}
+          KEY_ID: ${{ steps.signed.outputs.key-id }}
+        run: |
+          test "$NONE" = false
+          test "$SIGNED" = true
+          test "$KEY_ID" = "$(python3 tools/sign-app/sign_app.py keyid --public "$RUNNER_TEMP/k.pub.pem")"
+          python3 tools/sign-app/sign_app.py verify build/a.bin build/b.bin --public "$RUNNER_TEMP/k.pub.pem"
+
+  app-notices:
+    name: App notices (script and action)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: A made-up app with its own notice and a submodule license
+        run: |
+          mkdir -p "$RUNNER_TEMP/app/lib/thing"
+          cd "$RUNNER_TEMP/app"
+          printf '# Licensing\nown code\n' > LICENSING.md
+          printf 'Thing MIT license\n' > lib/thing/LICENSE
+          printf '[submodule "thing"]\n\tpath = lib/thing\n\turl = https://example.invalid/thing\n' > .gitmodules
+      - name: The action writes the notices
+        uses: ./tools/app-notices
+        with:
+          root: ${{ runner.temp }}/app
+          output: build/THIRD-PARTY-NOTICES.md
+          name: Test App
+      - name: The file holds the app's parts and the shared notices
+        run: |
+          f=build/THIRD-PARTY-NOTICES.md
+          head -1 "$f" | grep -qx '# Third-party notices: Test App'
+          grep -q '^## Test App: LICENSING.md$' "$f"
+          grep -q '^## lib/thing: LICENSE$' "$f"
+          grep -q 'Thing MIT license' "$f"
+          grep -q '^## Newlib: COPYING.NEWLIB$' "$f"
+          test "$(grep -c '^# Part' "$f")" = 2
 
   build-all:
     name: Build every component (ESP-IDF v5.4.1, esp32p4)
@@ -36,18 +110,116 @@ jobs:
             pip install --quiet "idf-component-manager==2.5.2" &&
             idf.py build
 
-  build-all-idf61:
-    name: Build every component (ESP-IDF v6.1, esp32p4)
+  wraps:
+    name: An app without the board's card still links (ESP-IDF ${{ matrix.idf }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        idf: [v5.4.1, v6.1.1]
+    container: espressif/idf:${{ matrix.idf }}
+    env:
+      IDF_RELEASE: ${{ matrix.idf }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_apps/wraps
+        shell: bash
+        working-directory: test_apps/wraps
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -B build build
+          # tab5_board/crypto_clock.c: in with ESP-IDF 6, and called instead of ESP-IDF's function; not there with 5.
+          n=$(riscv32-esp-elf-nm build/wraps.elf | grep -c ' T __wrap_esp_clk_tree_initialize$' || true)
+          want=$([ "${IDF_RELEASE%%.*}" = v5 ] && echo 0 || echo 1)
+          echo "crypto clock wrapper: $n, expected $want"
+          test "$n" = "$want"
+          if [ "$want" = 1 ]; then
+            riscv32-esp-elf-objdump -d --no-show-raw-insn build/wraps.elf > build/wraps.dis
+            calls() { grep -E "^[0-9a-f]+:.*(jal|jalr|call|j|tail).*<$1>" build/wraps.dis | wc -l; }
+            echo "calls: wrapper $(calls __wrap_esp_clk_tree_initialize), ESP-IDF's own $(calls esp_clk_tree_initialize)"
+            test "$(calls __wrap_esp_clk_tree_initialize)" -ge 1
+          fi
+
+  # Apps are released with 6.1.1. The versions and what uses each: README.md, "Supported ESP-IDF versions".
+  build-all-idf611:
+    name: Build every component (ESP-IDF v6.1.1, esp32p4)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build test_apps/build_all
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32p4
           path: test_apps/build_all
-          command: idf.py -B build-idf61 build
+          command: idf.py -B build-idf611 build
+
+  # Both releases: sapp_thread's USB interface is built against a private ESP-IDF header that 6.1.1 changed.
+  thread-host:
+    name: Thread host example (ESP-IDF ${{ matrix.idf }}, esp32p4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        idf: [v6.1, v6.1.1]
+    container: espressif/idf:${{ matrix.idf }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_apps/thread_host, check which Spinel interface was linked, print the size
+        shell: bash
+        working-directory: test_apps/thread_host
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -B build build
+          map=build/sentinel-thread-host.map
+          # sapp_thread's USB interface, not ESP-IDF's UART one (sapp_thread/usb_spinel.cpp).
+          # (6.1.1's UART "transport" behind it must stay out too.)
+          if grep -qE 'esp_radio_spinel_uart_(interface|transport)\.cpp\.obj' "$map"; then
+            echo "ESP-IDF's UART Spinel interface was linked"; exit 1
+          fi
+          grep -q 'libsapp_thread\.a(usb_spinel\.cpp\.obj)' "$map"
+          idf.py -B build size
+          stat -c '%s bytes: sentinel-thread-host.bin' build/sentinel-thread-host.bin
+
+  theme-gallery:
+    name: Theme gallery test app (ESP-IDF v6.1.1, esp32p4)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_apps/theme_gallery (the list rows on a Tab5, for device checks), print the size
+        shell: bash
+        working-directory: test_apps/theme_gallery
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -B build build
+          stat -c '%s bytes: sentinel-theme-gallery.bin' build/sentinel-theme-gallery.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-theme-gallery
+          path: test_apps/theme_gallery/build/sentinel-theme-gallery.bin
+          retention-days: 14
+          if-no-files-found: error
+
+  c5-thread-rcp:
+    name: C5 Thread RCP (ESP-IDF v6.1.1, esp32c5)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Image checker self-test
+        run: python3 tools/c5img_check.py selftest
+      - name: Build both variants, check their options, app size and image layout, and name them as in a release
+        shell: bash
+        working-directory: firmware/c5_thread_rcp
+        run: |
+          . "$IDF_PATH/export.sh"
+          bash build.sh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c5-thread-rcp
+          path: firmware/c5_thread_rcp/out/
+          retention-days: 14
+          if-no-files-found: error
 
   c5-radio:
     name: C5 radio service (ESP-IDF v6.1, esp32c5)
@@ -55,7 +227,7 @@ jobs:
     container: espressif/idf:v6.1
     steps:
       - uses: actions/checkout@v4
-      - name: Build the firmware and its bench variant
+      - name: Build the firmware (the FPV and BLE modes are in sdkconfig.defaults), its bench variant, and the mesh variant with its bench variant (the sentinel-radio-mesh images)
         shell: bash
         working-directory: firmware/c5_radio
         run: |
@@ -63,3 +235,116 @@ jobs:
           idf.py build
           idf.py -B build-bench -D SDKCONFIG=build-bench/sdkconfig \
               -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
+          idf.py -B build-mesh -D SDKCONFIG=build-mesh/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.mesh" build
+          idf.py -B build-mesh-bench -D SDKCONFIG=build-mesh-bench/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.mesh;sdkconfig.bench" build
+      - name: App size against the 3 MB partition (the four shipped images)
+        shell: bash
+        working-directory: firmware/c5_radio
+        run: |
+          part=$((0x300000))
+          for d in build build-bench build-mesh build-mesh-bench; do
+            bin=$d/sentinel-c5-radio.bin
+            n=$(stat -c %s "$bin")
+            line=$(printf '%-12s app %8d bytes of %d, free %7d (%d.%d%% used)' "$d" "$n" "$part" "$((part-n))" "$((n*100/part))" "$((n*1000/part%10))")
+            echo "$line"; echo "$line" >> "$GITHUB_STEP_SUMMARY"
+            test "$n" -lt "$part"
+          done
+          # A mode's option only follows its dependencies, so a broken chain would ship an image
+          # without the mode and a green build: each shipped image must have FPV and BLE, and the
+          # mesh images the mesh too (the stock ones must not: hello's SRP_CAP_BLE_MESH follows
+          # it). The Bluetooth controller's code must be in flash in all four (it gives every
+          # mode about 22 KB of heap back; the FPV mode needs it).
+          for d in build build-bench build-mesh build-mesh-bench; do
+            cfg=$([ "$d" = build ] && echo sdkconfig || echo "$d/sdkconfig")
+            opts="C5R_MODE_FPV C5R_MODE_BLE BT_CTRL_RUN_IN_FLASH_ONLY"
+            case "$d" in
+              build-mesh*) opts="$opts C5R_MODE_BLE_MESH" ;;
+              *) grep -q '^CONFIG_C5R_MODE_BLE_MESH=y' "$cfg" && { echo "$d: CONFIG_C5R_MODE_BLE_MESH is set in a stock image"; exit 1; } ;;
+            esac
+            for opt in $opts; do
+              grep -qx "CONFIG_$opt=y" "$cfg" || { echo "$d: CONFIG_$opt is not set"; exit 1; }
+            done
+          done
+      - name: Merge the four shipped images, named as in a release
+        shell: bash
+        working-directory: firmware/c5_radio
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          idf.py merge-bin -o c5-radio-uart.bin
+          idf.py -B build-bench merge-bin -o c5-radio-usb.bin
+          idf.py -B build-mesh merge-bin -o c5-radio-mesh-uart.bin
+          idf.py -B build-mesh-bench merge-bin -o c5-radio-mesh-usb.bin
+          mkdir -p out
+          cp build/c5-radio-uart.bin build-bench/c5-radio-usb.bin build-mesh/c5-radio-mesh-uart.bin \
+             build-mesh-bench/c5-radio-mesh-usb.bin out/
+          (cd out && sha256sum c5-radio-uart.bin c5-radio-usb.bin c5-radio-mesh-uart.bin c5-radio-mesh-usb.bin > c5-radio-SHA256SUMS.txt && cat c5-radio-SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c5-radio
+          path: firmware/c5_radio/out/
+          retention-days: 14
+          if-no-files-found: error
+
+  # The C5 Zigbee image (firmware/c5_zigbee): its own job, as it has its own component fetch and partition table.
+  c5-zigbee:
+    name: C5 Zigbee image (ESP-IDF v6.1, esp32c5)
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the UART image and its USB bench variant
+        shell: bash
+        working-directory: firmware/c5_zigbee
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -B build-uart build
+          idf.py -B build-usb -D SDKCONFIG=build-usb/sdkconfig \
+              -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench" build
+      - name: Options took, app size against the 1.5 MB partition, static RAM
+        shell: bash
+        working-directory: firmware/c5_zigbee
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          part=$((0x180000))
+          for d in build-uart build-usb; do
+            cfg=$([ "$d" = build-uart ] && echo sdkconfig || echo "$d/sdkconfig")   # the UART build keeps the default sdkconfig
+            for opt in C5R_MODE_ZIGBEE ZB_ENABLED ZB_ZCZR ZB_RADIO_NATIVE; do
+              grep -qx "CONFIG_$opt=y" "$cfg" || { echo "$d: CONFIG_$opt is not set"; exit 1; }
+            done
+            bin=$d/sentinel-c5-zigbee.bin
+            n=$(stat -c %s "$bin")
+            line=$(printf '%-10s app %8d bytes of %d, free %7d (%d.%d%% used)' "$d" "$n" "$part" "$((part-n))" "$((n*100/part))" "$((n*1000/part%10))")
+            echo "$line"; echo "$line" >> "$GITHUB_STEP_SUMMARY"
+            test "$n" -lt "$part"
+            # The map's figure: static RAM in use. The heap at run time is what is left of the
+            # chip's SRAM after it, and is read from ZB_STATS on a device (tools/srp.py zb stats).
+            idf.py -B "$d" size | tee "$d/size.txt" | grep -E "Total|DRAM|IRAM|Flash Code|Flash Data" | tee -a "$GITHUB_STEP_SUMMARY" || true
+          done
+          grep -qx 'CONFIG_C5R_LINK_USJ=y' build-usb/sdkconfig
+          grep -qx 'CONFIG_C5R_LINK_UART=y' sdkconfig
+          grep -q 'espressif/esp-zigbee-lib' dependencies.lock
+          grep -A1 'espressif/esp-zigbee-lib:' dependencies.lock | grep -q '2.1.0' || grep -q 'version: 2.1.0' dependencies.lock
+      - name: Merge both images, named as in a release, and check their layout (what c5fw reads)
+        shell: bash
+        working-directory: firmware/c5_zigbee
+        run: |
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          idf.py -B build-uart merge-bin -o c5-zigbee-uart.bin
+          idf.py -B build-usb merge-bin -o c5-zigbee-usb.bin
+          mkdir -p out
+          cp build-uart/c5-zigbee-uart.bin build-usb/c5-zigbee-usb.bin out/
+          python3 ../../tools/c5img_check.py out/c5-zigbee-uart.bin out/c5-zigbee-usb.bin
+          # a bare app image must fail the check
+          if python3 ../../tools/c5img_check.py build-uart/sentinel-c5-zigbee.bin; then echo "the checker passed a bare app"; exit 1; fi
+          (cd out && sha256sum c5-zigbee-uart.bin c5-zigbee-usb.bin > c5-zigbee-SHA256SUMS.txt && cat c5-zigbee-SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c5-zigbee
+          path: firmware/c5_zigbee/out/
+          retention-days: 14
+          if-no-files-found: error

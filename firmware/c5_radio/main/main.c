@@ -154,6 +154,10 @@ static uint32_t pf_now(void *ctx)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+#if CONFIG_C5R_MODE_FPV
+extern uint16_t c5r_fpv_queue_kb(void);     /* mode_fpv.c: 0 unless the FPV mode is running */
+#endif
+
 static void pf_status(void *ctx, srp_status_t *st)
 {
     (void)ctx;
@@ -161,6 +165,9 @@ static void pf_status(void *ctx, srp_status_t *st)
     st->free_heap = (uint32_t)esp_get_free_heap_size();
     st->min_free_heap = (uint32_t)esp_get_minimum_free_heap_size();
     st->reset_reason = (uint8_t)esp_reset_reason();
+#if CONFIG_C5R_MODE_FPV
+    st->fpv_queue_kb = c5r_fpv_queue_kb();
+#endif
 }
 
 static void pf_lock(void *ctx)

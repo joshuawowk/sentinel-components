@@ -130,7 +130,15 @@ static int h_set_region(svc_t *s, const srp_frame_t *req, uint8_t *rsp, size_t c
         svc_err_text(s, "unknown region");
         return SRP_ERR_BAD_PAYLOAD;
     }
-    if (region == SRP_REGION_LAB && sold) {
+    /* Once a request says "sold", Licensed Laboratory stays locked until the C5 restarts: a
+     * later request cannot drop the flag to unlock it. RAM only, so a bench unit that saw the
+     * flag gets lab mode back with a restart. The lock is advisory: the C5 has no sold state of
+     * its own and trusts the Tab5 side (README, rule 6). */
+    static bool sold_seen;
+    if (sold) {
+        sold_seen = true;
+    }
+    if (region == SRP_REGION_LAB && (sold || sold_seen)) {
         svc_err_text(s, "Licensed Laboratory is locked on sold units");
         return SRP_ERR_DENIED;
     }
@@ -184,9 +192,14 @@ void svc_init(svc_t *s, const svc_platform_t *pf)
 
 void svc_register(svc_t *s, uint8_t type, svc_handler_t h)
 {
+    /* The table has a slot for every type (0x00-0xFF), so -Wtype-limits calls this check always
+     * true; it stays in case the table ever shrinks. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wtype-limits"
     if (type < sizeof(s->handlers) / sizeof(s->handlers[0])) {
         s->handlers[type] = h;
     }
+#pragma GCC diagnostic pop
 }
 
 static void on_request(void *ctx, const srp_frame_t *f)
@@ -197,7 +210,10 @@ static void on_request(void *ctx, const srp_frame_t *f)
     if (f->flags & (SRP_F_REPLY | SRP_F_EVENT)) {
         return;                 /* only the C5 sends these */
     }
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wtype-limits"     /* always true with 0x100 slots; kept, as above */
     svc_handler_t h = f->type < sizeof(s->handlers) / sizeof(s->handlers[0]) ? s->handlers[f->type] : NULL;
+#pragma GCC diagnostic pop
     size_t len = 0;
     s->err_text[0] = '\0';
     int rc = h ? h(s, f, s->rsp, sizeof(s->rsp), &len) : SRP_ERR_UNKNOWN;

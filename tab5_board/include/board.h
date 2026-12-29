@@ -44,7 +44,7 @@ esp_err_t board_camera_reset(void);
  * is full, so it cannot say whether USB-C power is connected.
  */
 bool board_charging(void);
-void board_power_off(void);                 /* does not return on battery */
+void board_power_off(void);                 /* with a battery fitted: off, USB-C in or not */
 /*
  * Restart by resetting the whole digital system, not just the CPUs as esp_restart()
  * does on the P4. Peripherals (SDMMC, DSI, I2S...) then start from their reset state,
@@ -63,6 +63,8 @@ uint16_t board_battery_die_id(void);
 
 /* ---- display ---- */
 esp_err_t board_display_init(void);
+/* True once board_display_init() has succeeded (the panel and its frame signal exist). */
+bool board_display_ready(void);
 /*
  * The core the display's DMA interrupt is on: the core that ran board_display_init(), or -1
  * before it. ESP-IDF gives all DW-GDMA channels one interrupt and allocates a channel's only on
@@ -93,6 +95,9 @@ int board_framebuffer_back_index(void);     /* 0 .. BOARD_FB_COUNT-1 */
  */
 bool board_framebuffer_put(const uint16_t *src, int w, int h, int quarter_turns, int x, int y,
                            void (*done)(void *arg), void *arg);
+/* The same for the w x h block at (sx, sy) of a picture whose rows are src_w pixels long. */
+bool board_framebuffer_put_part(const uint16_t *src, int src_w, int sx, int sy, int w, int h, int quarter_turns,
+                                int x, int y, void (*done)(void *arg), void *arg);
 /* Rows [y0, y1) of the back buffer were written by the CPU (pushes them out of the cache). */
 void board_framebuffer_commit(int y0, int y1);
 /*
@@ -181,6 +186,35 @@ void board_sd_set_max_files(int n);
  * mount falls back to SPI (slower, but the same files).
  */
 bool board_sd_is_spi(void);
+/* Transfers of a card in SPI mode given up for want of memory since the start: reads, writes and status alike, after all tries.
+ * Compare it before and after file work that failed: FatFs reports every reason as the same disk error. */
+uint32_t board_sd_nomem_count(void);
+/* How often the SDMMC controller (card and ESP32-C6) had stopped and was brought back since the start: by its clock, by
+ * a reset, or not at all (sd_bus.c). */
+typedef struct {
+    unsigned clock, reset, failed;
+} board_sdmmc_repairs_t;
+void board_sdmmc_repairs(board_sdmmc_repairs_t *out);
+/*
+ * Call `fn` from esp_restart(), as esp_register_shutdown_handler() does, without using up another of ESP-IDF's five
+ * places: all functions given here share one (shutdown.c). The newest is called first; a function given twice is called
+ * once, at its first place. Handlers that the app or ESP-IDF registers itself after the first call here (usually
+ * sapp_init()'s) run before all of these. A panic calls none. Fails, with an error in the log, when ESP-IDF has no place
+ * left (tried again at the next call) or more than eight are given.
+ */
+esp_err_t board_on_restart(void (*fn)(void));
+/*
+ * The last thing before a reset that this code does not make through esp_restart() or board_restart(), which do it
+ * themselves: stops the DMA of the SD host, the AHB DMA, both USB controllers and the Ethernet MAC, waits until each is
+ * off the bus (up to 3 ms) and resets them. Without it a reset can leave their bus dead for every app that
+ * follows (bus_quiet.c). Interrupts are off and the other core is stalled afterwards, and the RTC watchdog runs: reset at
+ * once, because the chip resets by itself about a second later. Registers only, in IRAM. Returns the masters that did not come
+ * to rest, 0 for none.
+ */
+uint32_t board_bus_quiet(void);
+void board_bus_quiet_panic(void);           /* the same first of all in a panic handler: ten seconds instead of one */
+/* board_bus_quiet(), then a reset of the digital core. */
+void board_core_reset(void) __attribute__((noreturn));
 void board_sd_unmount(void);
 bool board_sd_mounted(void);
 uint64_t board_sd_size_bytes(void);

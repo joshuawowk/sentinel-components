@@ -559,6 +559,9 @@ esp_err_t blehid_forget(void)
         esp_ble_gap_disconnect(s_peer);
     }
     ESP_LOGI(TAG, "forgot %d computer(s)", n > 0 ? n : 0);
+    if (s_on) {
+        open_window(0);             /* nothing is bonded now: pairing opens, as the README says */
+    }
     return ESP_OK;
 }
 

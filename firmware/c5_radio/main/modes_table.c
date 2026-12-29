@@ -15,7 +15,10 @@ extern const c5r_mode_t c5r_mode_espnow;
 
 extern const c5r_mode_t c5r_mode_802154;
 extern const c5r_mode_t c5r_mode_wifi;
+extern const c5r_mode_t c5r_mode_wifi_promisc;
 extern const c5r_mode_t c5r_mode_espnow;
+extern const c5r_mode_t c5r_mode_fpv;
+extern const c5r_mode_t c5r_mode_ble;
 
 const c5r_mode_t *const c5r_modes[] = {
 #if CONFIG_C5R_MODE_802154
@@ -24,8 +27,17 @@ const c5r_mode_t *const c5r_modes[] = {
 #if CONFIG_C5R_MODE_WIFI
     &c5r_mode_wifi,
 #endif
+#if CONFIG_C5R_MODE_WIFI_PROMISC
+    &c5r_mode_wifi_promisc,
+#endif
 #if CONFIG_C5R_MODE_ESPNOW
     &c5r_mode_espnow,
+#endif
+#if CONFIG_C5R_MODE_FPV
+    &c5r_mode_fpv,
+#endif
+#if CONFIG_C5R_MODE_BLE
+    &c5r_mode_ble,
 #endif
     NULL,
 };

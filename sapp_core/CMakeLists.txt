@@ -1,4 +1,4 @@
-idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "sdcfg.c" "app_info.c" "handoff.c" "shared/sn_shared.c" "shared/sn_handoff.c"
+idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "authlock.c" "sdcfg.c" "app_info.c" "handoff.c" "shared/sn_shared.c" "shared/sn_handoff.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "shared"
                        REQUIRES esp_system
@@ -7,6 +7,8 @@ idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_l
 
 # Record the panic reason and PC in the RTC crash block before ESP-IDF's handler resets.
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
+# The way back to the launcher ends in a core reset of the app's own (sapp.c).
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_restart_noos")
 
 # Sentinel app information (app_info.c): the asset defaults to "<project name>.bin" (a string
 # literal is needed, so it is chosen here), and the linker must keep the struct although
@@ -17,5 +19,27 @@ if("${CONFIG_SAPP_ASSET}" STREQUAL "")
 else()
     set(sapp_asset "${CONFIG_SAPP_ASSET}")
 endif()
-target_compile_definitions(${COMPONENT_LIB} PRIVATE SAPP_ASSET_NAME="${sapp_asset}")
+# The radio image: what CONFIG_SAPP_RADIO_IMAGE says ("none" for none); empty means
+# "sentinel-radio" when the app builds sapp_radio (the C5 radio service's client), else none.
+# An app that builds sapp_radio only for sapp_net's second Wi-Fi radio (CONFIG_SAPP_NET_C5) gets none:
+# it uses the C5 only when the C5 already runs the radio service, so the launcher must not re-flash
+# a C5 that holds another image (Zigbee, Thread, mesh). Such an app that also claims the C5 for its
+# own radio work names its image explicitly.
+idf_build_get_property(sapp_build_components BUILD_COMPONENTS)
+if("${CONFIG_SAPP_RADIO_IMAGE}" STREQUAL "none")
+    set(sapp_radio_image "")
+elseif(NOT "${CONFIG_SAPP_RADIO_IMAGE}" STREQUAL "")
+    set(sapp_radio_image "${CONFIG_SAPP_RADIO_IMAGE}")
+elseif("sapp_radio" IN_LIST sapp_build_components AND NOT CONFIG_SAPP_NET_C5)
+    set(sapp_radio_image "sentinel-radio")
+else()
+    set(sapp_radio_image "")
+endif()
+# The oldest release of that image that will do (the radio_min field, 15 characters and its end).
+string(LENGTH "${CONFIG_SAPP_RADIO_IMAGE_MIN}" sapp_radio_min_len)
+if(sapp_radio_min_len GREATER 15)
+    message(FATAL_ERROR "CONFIG_SAPP_RADIO_IMAGE_MIN \"${CONFIG_SAPP_RADIO_IMAGE_MIN}\" is longer than 15 characters")
+endif()
+target_compile_definitions(${COMPONENT_LIB} PRIVATE SAPP_ASSET_NAME="${sapp_asset}" SAPP_RADIO_IMAGE="${sapp_radio_image}"
+                           SAPP_RADIO_IMAGE_MIN="${CONFIG_SAPP_RADIO_IMAGE_MIN}")
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u sentinel_app_info")

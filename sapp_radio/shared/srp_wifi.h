@@ -193,7 +193,9 @@ typedef struct {
 #define SRP_WIFI_FTM_LEN 20u
 
 /* --- 0x27 CSI --- */
-#define SRP_WIFI_CSI_LLTF 0x01u     /* legacy long training field (any 802.11a/g/n/ax frame) */
+/* The C5 reports one LTF for each frame. LLTF alone gives the L-LTF of every frame; with HT or HE
+ * also set, those frames give their own LTF instead, and only 11a/g frames give the L-LTF. */
+#define SRP_WIFI_CSI_LLTF 0x01u     /* legacy long training field (any 802.11a/g/n/ac/ax frame) */
 #define SRP_WIFI_CSI_HT   0x02u     /* HT-LTF of HT20/HT40 frames */
 #define SRP_WIFI_CSI_HE   0x04u     /* HE-LTF of HE20 SU frames */
 

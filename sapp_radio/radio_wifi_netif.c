@@ -3,9 +3,10 @@
  *
  * Tasks and contexts:
  *   tcpip   tx(): copies the frame into a free slot and queues it; never waits (no slot: drop)
- *   c5net   sends queued frames with radio_wifi_send(), brings the interface up and down, and
- *           checks the C5's state every POLL_MS while up (a restarted C5, or one moved to another
- *           mode, sends no state event)
+ *   c5net   sends queued frames with radio_wifi_send(), brings the interface up and down,
+ *           checks the C5's state every POLL_MS while up or while a join is wanted (a restarted
+ *           C5, or one moved to another mode, sends no state event), and carries out join() and
+ *           leave() (sapp_net's second Wi-Fi radio), joining again after the C5 restarted
  *   link    (sapp_radio's task, via radio_wifi.c) the state hook copies the state and wakes c5net;
  *           the data hook copies the frame into a new buffer and gives it to lwIP, which queues it
  *   event   the got-IP and lost-IP handlers
@@ -16,7 +17,9 @@
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
@@ -26,6 +29,7 @@
 #include "sapp_radio.h"
 #include "sapp_radio_wifi.h"
 #include "sapp_radio_wifi_netif.h"
+#include "radio_priv.h"
 #include "radio_wifi_priv.h"
 
 static const char *TAG = "c5net";
@@ -37,8 +41,10 @@ static const char *TAG = "c5net";
 #define FAILS_DOWN   5          /* sends in a row that found no link or no Wi-Fi mode */
 #define POLLS_DOWN   2          /* state checks in a row that got no answer */
 #define DEFAULT_PRIO 90
+#define TASK_STACK   4096
+#define TASK_PRIO    12
 
-enum { EV_TX = 1, EV_STATE = 2 };
+enum { EV_TX = 1, EV_STATE = 2, EV_JOIN = 4 };
 
 typedef struct {
     uint16_t len;
@@ -63,6 +69,46 @@ static srp_wifi_status_t s_st;          /* under s_mux */
 static bool s_have_st;
 
 static atomic_uint s_tx, s_tx_drops, s_tx_errors, s_rx, s_rx_drops;
+static SemaphoreHandle_t s_scan_done;   /* given by the scan-done event */
+static SemaphoreHandle_t s_scan_one;    /* one radio_wifi_netif_scan() at a time */
+
+/* join() and leave(): the wanted network, under s_mux. s_jgen counts requests; c5net has carried
+ * out s_jdone (its own). */
+static bool s_jwant;
+static uint32_t s_jgen;
+static srp_wifi_connect_t s_jreq;
+static uint32_t s_jdone;                /* c5net only */
+static bool s_jsent;                    /* c5net only: the C5 took the current join */
+
+static uint8_t phy_gen(uint8_t phy);
+static uint8_t station_mhz(const srp_wifi_status_t *st, uint8_t gen);
+
+/* On a link sapp_net opened (radio_init_shared), every step that drives the C5 holds the share
+ * lock, and none runs once the app has claimed the C5 (sapp_radio.h, "Sharing the C5"). On the
+ * app's own link (the app registered the bridge itself) the bridge drives the C5 as before. */
+static bool net_link(void)
+{
+    return radio_shared() || radio_share_lost();
+}
+
+static bool drive_begin(void)
+{
+    return !net_link() || radio_share_begin();
+}
+
+static void drive_end(void)
+{
+    if (net_link()) {
+        radio_share_end();
+    }
+}
+
+void radio_wifi_netif_wake(void)
+{
+    if (atomic_load(&s_started)) {
+        xTaskNotify(s_task, EV_JOIN, eSetBits);
+    }
+}
 
 static bool bridged(const srp_wifi_status_t *st)
 {
@@ -106,6 +152,13 @@ void radio_wifi_netif_on_data(const uint8_t *frame, size_t len)
         atomic_fetch_add(&s_rx, 1);
     } else {
         atomic_fetch_add(&s_rx_drops, 1);
+    }
+}
+
+void radio_wifi_netif_on_scan_done(void)
+{
+    if (atomic_load(&s_started)) {
+        xSemaphoreGive(s_scan_done);
     }
 }
 
@@ -218,16 +271,57 @@ static int send_slot(const slot_t *s)
         if (t) {
             vTaskDelay(BUSY_WAIT);
         }
+        if (!drive_begin()) {
+            return SRP_ERR_MODE;        /* the app claimed the C5 */
+        }
         rc = radio_wifi_send(s->data, s->len);
+        drive_end();
     }
     return rc;
+}
+
+static bool join_wanted(srp_wifi_connect_t *req)
+{
+    taskENTER_CRITICAL(&s_mux);
+    bool want = s_jwant;
+    if (want && req) {
+        *req = s_jreq;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    return want;
+}
+
+/* The C5 is not where join() asked: not in Wi-Fi mode (restarted, or another app moved it),
+ * idle, joined without the bridge, or joined to another network. */
+static bool join_lost(int rc, const srp_wifi_status_t *st)
+{
+    srp_wifi_connect_t req;
+    if (!s_jsent || !join_wanted(&req)) {
+        return false;
+    }
+    bool lost = rc == SRP_ERR_MODE ||
+                (rc == SRP_OK && (st->state == SRP_WIFI_ST_IDLE ||
+                                  ((st->state == SRP_WIFI_ST_CONNECTED || st->state == SRP_WIFI_ST_GOT_IP) &&
+                                   !(st->flags & SRP_WIFI_STF_BRIDGE)) ||
+                                  (st->state != SRP_WIFI_ST_DISCONNECTED &&
+                                   (st->ssid_len != req.ssid_len || memcmp(st->ssid, req.ssid, req.ssid_len)))));
+    memset(&req, 0, sizeof(req));
+    return lost;
 }
 
 /* A restarted C5, one moved to another mode, or a dropped link sends no state event. */
 static void poll_state(int *misses)
 {
-    srp_wifi_status_t st;
+    srp_wifi_status_t st = {0};
+    if (!drive_begin()) {
+        return;                         /* the app claimed the C5: task() takes the interface down */
+    }
     int rc = radio_wifi_state(&st);
+    drive_end();
+    if (join_lost(rc, &st)) {
+        ESP_LOGI(TAG, "the C5 dropped the join; asking again");
+        s_jsent = false;
+    }
     if (rc == SRP_OK) {
         *misses = 0;
         keep_state(&st);
@@ -236,6 +330,61 @@ static void poll_state(int *misses)
         *misses = 0;
         atomic_store(&s_want, false);
         link_set(false);
+    }
+}
+
+/* Carry out the latest join() or leave(). A join waits for the C5 (no link, or it refused) and is
+ * tried again at the next poll. */
+static void join_step(void)
+{
+    srp_wifi_connect_t req;
+    taskENTER_CRITICAL(&s_mux);
+    bool want = s_jwant;
+    uint32_t gen = s_jgen;
+    if (want) {
+        req = s_jreq;
+    }
+    taskEXIT_CRITICAL(&s_mux);
+    if (gen != s_jdone) {
+        s_jdone = gen;
+        s_jsent = false;
+        if (!want && drive_begin()) {
+            radio_wifi_disconnect();    /* no C5: nothing to leave */
+            drive_end();
+        }
+        if (!want) {
+            atomic_store(&s_want, false);
+            link_set(false);
+        }
+    }
+    if (want && !s_jsent) {
+        srp_hello_t h;
+        int rc = SRP_E_BUSY;
+        if (drive_begin()) {
+            if (!radio_info(&h)) {
+                rc = SRP_E_BUSY;
+            } else if (!(h.caps & SRP_CAP_WIFI)) {
+                rc = SRP_ERR_MODE;      /* not the radio service with Wi-Fi: no join, ever */
+                static bool told;
+                if (!told) {
+                    told = true;
+                    ESP_LOGW(TAG, "the C5 has no Wi-Fi mode (caps 0x%08lx): no join", (unsigned long)h.caps);
+                }
+            } else {
+                rc = h.mode == SRP_MODE_WIFI ? SRP_OK : radio_set_mode_raw(SRP_MODE_WIFI);
+                if (rc == SRP_OK) {
+                    rc = radio_wifi_connect(&req);
+                }
+            }
+            drive_end();
+        }
+        if (rc == SRP_OK) {
+            s_jsent = true;
+            ESP_LOGI(TAG, "the C5 joins \"%.*s\" (bridge)", req.ssid_len, (const char *)req.ssid);
+        }
+    }
+    if (want) {
+        memset(&req, 0, sizeof(req));
     }
 }
 
@@ -249,7 +398,18 @@ static void task(void *arg)
     int64_t next_poll = esp_timer_get_time() + (int64_t)POLL_MS * 1000;
     for (;;) {
         uint32_t bits = 0;
-        xTaskNotifyWait(0, UINT32_MAX, &bits, s_linked ? pdMS_TO_TICKS(POLL_MS) : portMAX_DELAY);
+        if (radio_share_lost()) {
+            /* The app claimed the C5: down for good, and no radio calls from here on. */
+            link_set(false);
+            drop_queued();
+            xTaskNotifyWait(0, UINT32_MAX, &bits, portMAX_DELAY);
+            continue;
+        }
+        bool polling = s_linked || join_wanted(NULL);
+        xTaskNotifyWait(0, UINT32_MAX, &bits, polling ? pdMS_TO_TICKS(POLL_MS) : portMAX_DELAY);
+        if (bits & EV_JOIN) {
+            join_step();
+        }
         if (bits & EV_STATE) {
             link_set(atomic_load(&s_want));
         }
@@ -271,14 +431,33 @@ static void task(void *arg)
         }
         if (!s_linked) {
             drop_queued();
-            continue;
+            if (!join_wanted(NULL)) {
+                continue;
+            }
         }
         int64_t now = esp_timer_get_time();
         if (now >= next_poll) {
             next_poll = now + (int64_t)POLL_MS * 1000;
             poll_state(&misses);
+            join_step();        /* a join the C5 has not taken yet, or dropped */
         }
     }
+}
+
+/*
+ * On the link sapp_net opened, the stack is in PSRAM (internal RAM is scarce, issue 128). A task with
+ * such a stack must not touch the flash: no settings, no NVS. This one does not, because it runs no
+ * code of the app there: on_change is sapp_net's, and an app gets the C5's events only once it has
+ * claimed the C5, after which this task makes no radio call (a call hands on the events that arrive
+ * meanwhile). On a link the app opened, both are the app's: internal RAM, as for the link task.
+ */
+static bool start_task(void)
+{
+    if (radio_shared() && xTaskCreateWithCaps(task, "c5net", TASK_STACK, NULL, TASK_PRIO, &s_task,
+                                              MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {
+        return true;
+    }
+    return xTaskCreate(task, "c5net", TASK_STACK, NULL, TASK_PRIO, &s_task) == pdPASS;
 }
 
 /* ------------------------------------------------------------ API */
@@ -290,6 +469,11 @@ esp_err_t radio_wifi_netif_start(const radio_wifi_netif_cfg_t *cfg)
     }
     if (cfg) {
         s_cfg = *cfg;
+    }
+    s_scan_done = xSemaphoreCreateBinary();
+    s_scan_one = xSemaphoreCreateMutex();
+    if (!s_scan_done || !s_scan_one) {
+        return ESP_ERR_NO_MEM;
     }
     s_slots = heap_caps_calloc(TX_SLOTS, sizeof(slot_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_free = xQueueCreate(TX_SLOTS, sizeof(uint8_t));
@@ -320,7 +504,7 @@ esp_err_t radio_wifi_netif_start(const radio_wifi_netif_cfg_t *cfg)
     }
     esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP, on_ip, NULL);
-    if (xTaskCreate(task, "c5net", 4096, NULL, 12, &s_task) != pdPASS) {
+    if (!start_task()) {
         return ESP_ERR_NO_MEM;
     }
     atomic_store(&s_started, true);
@@ -384,6 +568,145 @@ void radio_wifi_netif_status(void *ctx, char *out, size_t len)
     size_t n = st.ssid_len < SRP_WIFI_SSID_MAX ? st.ssid_len : SRP_WIFI_SSID_MAX;
     memcpy(ssid, st.ssid, n);
     ssid[n] = 0;
-    snprintf(out, len, "%s %s ch %u, %s, %d dBm", ssid, st.channel > 14 ? "5 GHz" : "2.4 GHz", st.channel,
-             srp_wifi_phy_str(st.phy), st.rssi);
+    /* The link to the Tab5 sets what the bridge carries: its rate on UART; USB has none to give. */
+    char link[24];
+    uint32_t baud = radio_baud();
+    if (baud) {
+        snprintf(link, sizeof(link), "UART %lu kbit/s", (unsigned long)(baud / 1000));
+    } else {
+        snprintf(link, sizeof(link), "USB");
+    }
+    snprintf(out, len, "%s %s ch %u, %s %u MHz, %d dBm, link %s", ssid, st.channel > 14 ? "5 GHz" : "2.4 GHz",
+             st.channel, srp_wifi_phy_str(st.phy), station_mhz(&st, phy_gen(st.phy)), st.rssi, link);
+}
+
+/* ------------------------------------------------------------ sapp_net's second Wi-Fi radio */
+
+bool radio_wifi_netif_join(void *ctx, const char *ssid, const char *pass)
+{
+    (void)ctx;
+    size_t sl = ssid ? strlen(ssid) : 0, pl = pass ? strlen(pass) : 0;
+    if (!atomic_load(&s_started) || sl < 1 || sl > SRP_WIFI_SSID_MAX || (pl && (pl < 8 || pl > SRP_WIFI_PASS_MAX))) {
+        return false;
+    }
+    srp_wifi_connect_t r = {.flags = SRP_WIFI_CONN_BRIDGE, .ssid_len = (uint8_t)sl, .pass_len = (uint8_t)pl};
+    memcpy(r.ssid, ssid, sl);
+    if (pl) {
+        memcpy(r.pass, pass, pl);
+    }
+    taskENTER_CRITICAL(&s_mux);
+    s_jreq = r;
+    s_jwant = true;
+    s_jgen++;
+    taskEXIT_CRITICAL(&s_mux);
+    memset(&r, 0, sizeof(r));
+    xTaskNotify(s_task, EV_JOIN, eSetBits);
+    return true;
+}
+
+void radio_wifi_netif_leave(void *ctx)
+{
+    (void)ctx;
+    if (!atomic_load(&s_started)) {
+        return;
+    }
+    taskENTER_CRITICAL(&s_mux);
+    s_jwant = false;
+    s_jgen++;
+    memset(&s_jreq, 0, sizeof(s_jreq));
+    taskEXIT_CRITICAL(&s_mux);
+    xTaskNotify(s_task, EV_JOIN, eSetBits);
+}
+
+int radio_wifi_netif_scan(void *ctx, radio_wifi_netif_add_t add, void *arg, uint32_t timeout_ms)
+{
+    (void)ctx;
+    if (!atomic_load(&s_started) || !add || xSemaphoreTake(s_scan_one, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+        return -1;
+    }
+    int rc = SRP_E_BUSY;
+    if (drive_begin()) {
+        srp_hello_t h;
+        if (radio_info(&h) && (h.caps & SRP_CAP_WIFI)) {
+            rc = h.mode == SRP_MODE_WIFI ? SRP_OK : radio_set_mode_raw(SRP_MODE_WIFI);
+            if (rc == SRP_OK) {
+                xSemaphoreTake(s_scan_done, 0);     /* a stale one */
+                const srp_wifi_scan_req_t req = {0};    /* both bands, active, default dwell */
+                rc = radio_wifi_scan(&req);
+            }
+        }
+        drive_end();
+    }
+    int count = -1;
+    int64_t t0 = esp_timer_get_time();
+    bool done = rc == SRP_OK && xSemaphoreTake(s_scan_done, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
+    if (rc != SRP_OK) {
+        ESP_LOGW(TAG, "scan: not started (%s)", srp_err_str(rc));
+    } else if (!done) {
+        ESP_LOGW(TAG, "scan: no result from the C5 within %u ms", (unsigned)timeout_ms);
+    } else {
+        ESP_LOGI(TAG, "scan: the C5 took %u ms", (unsigned)((esp_timer_get_time() - t0) / 1000));
+    }
+    if (done) {
+        srp_wifi_ap_t *page = heap_caps_malloc(8 * sizeof(*page), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        uint16_t off = 0, total = 0;
+        size_t n = 0;
+        count = 0;
+        while (page && radio_wifi_scan_get(off, 8, page, 8, &total, &n) == SRP_OK && n > 0) {
+            for (size_t i = 0; i < n; i++) {
+                char ssid[SRP_WIFI_SSID_MAX + 1];
+                size_t sl = page[i].ssid_len < SRP_WIFI_SSID_MAX ? page[i].ssid_len : SRP_WIFI_SSID_MAX;
+                memcpy(ssid, page[i].ssid, sl);
+                ssid[sl] = 0;
+                if (sl) {
+                    add(arg, ssid, page[i].rssi, page[i].channel, page[i].authmode != 0);
+                    count++;
+                }
+            }
+            off += (uint16_t)n;
+            if (off >= total) {
+                break;
+            }
+        }
+        heap_caps_free(page);
+    }
+    xSemaphoreGive(s_scan_one);
+    return count;
+}
+
+/* The 802.11 generation of a SRP_WIFI_PHY_* set (the C5 reports one bit for the association). */
+static uint8_t phy_gen(uint8_t phy)
+{
+    return phy & SRP_WIFI_PHY_11AX ? 6 : phy & SRP_WIFI_PHY_11AC ? 5 : phy & SRP_WIFI_PHY_11N ? 4 :
+           phy & SRP_WIFI_PHY_11G ? 3 : phy & SRP_WIFI_PHY_11A ? 2 : phy & SRP_WIFI_PHY_11B ? 1 : 0;
+}
+
+/* The station's width: the C5 does 802.11ac and ax at 20 MHz, 802.11n at 20 or 40 (the state
+ * carries the access point's width, so 40 is a guess that the station followed it). */
+static uint8_t station_mhz(const srp_wifi_status_t *st, uint8_t gen)
+{
+    if (!gen) {
+        return 0;
+    }
+    return gen == 4 && st->bandwidth >= 2 ? 40 : 20;
+}
+
+bool radio_wifi_netif_assoc(void *ctx, uint8_t *channel, uint8_t *bandwidth, uint8_t *wifi_gen, int8_t *rssi)
+{
+    (void)ctx;
+    srp_wifi_status_t st;
+    bool have;
+    taskENTER_CRITICAL(&s_mux);
+    st = s_st;
+    have = s_have_st;
+    taskEXIT_CRITICAL(&s_mux);
+    if (!have || !bridged(&st)) {
+        return false;
+    }
+    uint8_t gen = phy_gen(st.phy);
+    *channel = st.channel;
+    *wifi_gen = gen;
+    *bandwidth = station_mhz(&st, gen);
+    *rssi = st.rssi;
+    return true;
 }

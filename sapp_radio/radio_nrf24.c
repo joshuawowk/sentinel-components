@@ -108,6 +108,45 @@ int radio_nrf_stop(void)
     return radio_call(SRP_T_NRF_STOP, NULL, 0, NULL, 0, NULL, TIMEOUT_MS);
 }
 
+/* The link transmits until stopped; the transmit log gets one entry when it starts (the
+ * packets are counted by the C5, not here). */
+int radio_nrf_link_start(const srp_nrf_link_t *l)
+{
+    uint8_t req[1 + SRP_NRF_LINK_LEN];
+    req[0] = SRP_NRF_LINK_START;
+    srp_nrf_link_put(req + 1, sizeof(req) - 1, l);
+    int rc = radio_call(SRP_T_NRF_LINK, req, sizeof(req), NULL, 0, NULL, TIMEOUT_MS);
+    if (rc == SRP_OK) {
+        bool known = have_cfg();
+        uint32_t freq = known ? (2400u + s_cfg.channel) * 1000000u : 0;
+        txlog_note("nrf24", freq, known ? s_cfg.tx_dbm : TXLOG_DBM_UNKNOWN, radio_region(), 1, l->poll_len);
+    }
+    return rc;
+}
+
+int radio_nrf_link_send(const uint8_t *data, uint8_t len, uint8_t *free_slots)
+{
+    if (len < 1 || len > SRP_NRF_PAYLOAD_MAX) {
+        return SRP_E_TOO_BIG;
+    }
+    uint8_t req[2 + SRP_NRF_PAYLOAD_MAX], rsp[8];
+    req[0] = SRP_NRF_LINK_SEND;
+    req[1] = len;
+    memcpy(req + 2, data, len);
+    size_t n = 0;
+    int rc = radio_call(SRP_T_NRF_LINK, req, 2u + len, rsp, sizeof(rsp), &n, TIMEOUT_MS);
+    if (rc == SRP_OK && free_slots) {
+        *free_slots = n >= 1 ? rsp[0] : 0;
+    }
+    return rc;
+}
+
+int radio_nrf_link_stop(void)
+{
+    uint8_t req = SRP_NRF_LINK_STOP;
+    return radio_call(SRP_T_NRF_LINK, &req, 1, NULL, 0, NULL, TIMEOUT_MS);
+}
+
 /* --- console: requests only; the data goes to the app's event callback --- */
 
 static void report(const char *what, int rc)
@@ -147,12 +186,35 @@ static void cmd_nrf24(int argc, char **argv)
         report("carrier", radio_nrf_carrier(&r));
     } else if (strcmp(sub, "packets") == 0) {
         report("packets", radio_nrf_packets(argc < 3 || strcmp(argv[2], "off") != 0));
+    } else if (strcmp(sub, "link") == 0 && argc >= 3 && strcmp(argv[2], "start") == 0) {
+        /* nrf24 link start [idle_ms]: polls with 0xFF (a CRTP null packet) */
+        srp_nrf_link_t l = {argc >= 4 ? (uint16_t)atoi(argv[3]) : 5, 2, 1, {0xFF}};
+        report("link start", radio_nrf_link_start(&l));
+    } else if (strcmp(sub, "link") == 0 && argc >= 3 && strcmp(argv[2], "stop") == 0) {
+        report("link stop", radio_nrf_link_stop());
+    } else if (strcmp(sub, "link") == 0 && argc >= 4 && strcmp(argv[2], "send") == 0) {
+        /* nrf24 link send <hex bytes>, e.g. "nrf24 link send FC534E544C" */
+        uint8_t pkt[SRP_NRF_PAYLOAD_MAX];
+        size_t n = 0;
+        const char *h = argv[3];
+        while (h[0] && h[1] && n < sizeof(pkt)) {
+            char b[3] = {h[0], h[1], 0};
+            pkt[n++] = (uint8_t)strtoul(b, NULL, 16);
+            h += 2;
+        }
+        uint8_t free_slots = 0;
+        int rc = n ? radio_nrf_link_send(pkt, (uint8_t)n, &free_slots) : SRP_ERR_BAD_PAYLOAD;
+        if (rc == SRP_OK) {
+            console_line("queued %u bytes, %u slots free", (unsigned)n, (unsigned)free_slots);
+        }
+        report("link send", rc);
     } else {
-        console_err("nrf24 [info | stop | scan [first last] | carrier <channel> | packets [off]]");
+        console_err("nrf24 [info | stop | scan [first last] | carrier <channel> | packets [off] | "
+                    "link start [idle_ms] | link stop | link send <hex>]");
     }
 }
 
 void radio_nrf_console(void)
 {
-    console_register("nrf24", "nRF24 module on the C5: info, stop, scan, carrier, packets", cmd_nrf24);
+    console_register("nrf24", "nRF24 module on the C5: info, stop, scan, carrier, packets, link", cmd_nrf24);
 }

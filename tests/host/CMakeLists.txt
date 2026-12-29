@@ -21,6 +21,43 @@ set(GFX ${CMAKE_CURRENT_LIST_DIR}/../../sapp_gfx)
 add_executable(test_kbd_nav test_kbd_nav.c ${GFX}/kbd_nav.c)
 target_include_directories(test_kbd_nav PRIVATE ${GFX})
 add_test(NAME test_kbd_nav COMMAND test_kbd_nav)
+add_executable(test_vid_geom test_vid_geom.c ${GFX}/vid_geom.c)
+target_include_directories(test_vid_geom PRIVATE ${GFX})
+add_test(NAME test_vid_geom COMMAND test_vid_geom)
+
+# sapp_gfx's screen lock (gfx_lock.c) on the real FreeRTOS kernel, its port for POSIX systems: who gets the lock when
+# three tasks of different priorities want it. The kernel's tasks are threads that stop each other with signals, so
+# without the sanitizers.
+include(FetchContent)
+FetchContent_Declare(freertos_kernel GIT_REPOSITORY https://github.com/FreeRTOS/FreeRTOS-Kernel.git GIT_TAG V11.1.0
+                     GIT_SHALLOW TRUE SOURCE_SUBDIR none)
+FetchContent_MakeAvailable(freertos_kernel)
+set(RTOS ${freertos_kernel_SOURCE_DIR})
+find_package(Threads REQUIRED)
+add_executable(test_gfx_lock test_gfx_lock.c ${GFX}/gfx_lock.c ${RTOS}/tasks.c ${RTOS}/queue.c ${RTOS}/list.c
+               ${RTOS}/portable/MemMang/heap_3.c ${RTOS}/portable/ThirdParty/GCC/Posix/port.c
+               ${RTOS}/portable/ThirdParty/GCC/Posix/utils/wait_for_event.c)
+target_include_directories(test_gfx_lock PRIVATE ${CMAKE_CURRENT_LIST_DIR}/gfxlock ${GFX} ${RTOS}/include
+                           ${RTOS}/portable/ThirdParty/GCC/Posix ${RTOS}/portable/ThirdParty/GCC/Posix/utils)
+target_compile_options(test_gfx_lock PRIVATE -fno-sanitize=all -Wno-error)
+target_link_options(test_gfx_lock PRIVATE -fno-sanitize=all)
+target_link_libraries(test_gfx_lock PRIVATE Threads::Threads)
+add_test(NAME test_gfx_lock COMMAND test_gfx_lock)
+set_tests_properties(test_gfx_lock PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
+# sapp_net's net_rpc.c, on the same kernel, around a stand-in for esp_hosted: each task gets its own answer. "without" is
+# the control: unwrapped, wrong answers must show up.
+add_executable(test_net_rpc test_net_rpc.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net/net_rpc.c ${RTOS}/tasks.c ${RTOS}/queue.c
+               ${RTOS}/list.c ${RTOS}/portable/MemMang/heap_3.c ${RTOS}/portable/ThirdParty/GCC/Posix/port.c
+               ${RTOS}/portable/ThirdParty/GCC/Posix/utils/wait_for_event.c)
+target_include_directories(test_net_rpc PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net ${CMAKE_CURRENT_LIST_DIR}/net_rpc ${CMAKE_CURRENT_LIST_DIR}/gfxlock
+                           ${RTOS}/include ${RTOS}/portable/ThirdParty/GCC/Posix ${RTOS}/portable/ThirdParty/GCC/Posix/utils)
+target_compile_options(test_net_rpc PRIVATE -fno-sanitize=all -Wno-error)
+target_link_options(test_net_rpc PRIVATE -fno-sanitize=all)
+target_link_libraries(test_net_rpc PRIVATE Threads::Threads)
+add_test(NAME test_net_rpc COMMAND test_net_rpc)
+add_test(NAME test_net_rpc_control COMMAND test_net_rpc without)
+set_tests_properties(test_net_rpc test_net_rpc_control PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 
 set(SHARED ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/shared)
 add_executable(test_shared test_shared.c ${SHARED}/sn_shared.c)
@@ -30,6 +67,31 @@ add_test(NAME test_shared COMMAND test_shared)
 add_executable(test_handoff test_handoff.c ${SHARED}/sn_handoff.c ${SHARED}/sn_shared.c)
 target_include_directories(test_handoff PRIVATE ${SHARED})
 add_test(NAME test_handoff COMMAND test_handoff)
+
+# The ways out of an app (sapp.c, included, and handoff.c) over stubs: what stops, and what is written to flash,
+# in which order. Once with fakes of the camera's and the UI's part, once without (an app without them).
+set(CORE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core)
+foreach(t test_exit test_exit_plain)
+    add_executable(${t} test_exit.c ${CORE}/handoff.c ${SHARED}/sn_handoff.c ${SHARED}/sn_shared.c)
+    target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/exit/stub ${CORE}/include ${SHARED}
+                               ${CMAKE_CURRENT_LIST_DIR}/stubs)
+    add_test(NAME ${t} COMMAND ${t})
+endforeach()
+target_compile_definitions(test_exit PRIVATE WITH_PARTS=1)
+# The camera's part of it (tab5_camera.c, included) over fakes of the video driver.
+add_executable(test_camera_exit test_camera_exit.c)
+target_include_directories(test_camera_exit PRIVATE ${CMAKE_CURRENT_LIST_DIR}/camera/stub ${CMAKE_CURRENT_LIST_DIR}/exit/stub
+                           ${CMAKE_CURRENT_LIST_DIR}/../../tab5_camera/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_compile_options(test_camera_exit PRIVATE -Wno-unused-parameter)     # capture_task(arg)
+add_test(NAME test_camera_exit COMMAND test_camera_exit)
+# tab5_audio's way out (tab5_audio.c, included) while other tasks read and write.
+add_executable(test_audio_stop test_audio_stop.c)
+target_include_directories(test_audio_stop PRIVATE ${CMAKE_CURRENT_LIST_DIR}/audio/stub ${CMAKE_CURRENT_LIST_DIR}/../../tab5_audio/include)
+target_compile_options(test_audio_stop PRIVATE -Wno-unused-parameter)
+add_test(NAME test_audio_stop COMMAND test_audio_stop)
+add_executable(test_cam_ccm test_cam_ccm.c)
+target_link_libraries(test_cam_ccm PRIVATE m)
+add_test(NAME test_cam_ccm COMMAND test_cam_ccm)
 
 add_executable(test_webauth test_webauth.c ${SHARED}/sn_webauth.c)
 target_include_directories(test_webauth PRIVATE ${SHARED})
@@ -43,9 +105,55 @@ set(REMOTE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_remote)
 add_executable(test_json_flat test_json_flat.c ${REMOTE}/json_flat.c)
 target_include_directories(test_json_flat PRIVATE ${REMOTE})
 add_test(NAME test_json_flat COMMAND test_json_flat)
+
+add_executable(test_remote_feed test_remote_feed.c ${REMOTE}/remote_feed.c ${REMOTE}/json_flat.c)
+target_include_directories(test_remote_feed PRIVATE ${REMOTE})
+target_link_libraries(test_remote_feed PRIVATE m)
+add_test(NAME test_remote_feed COMMAND test_remote_feed)
+
+add_executable(test_remote_ask test_remote_ask.c ${REMOTE}/remote_ask.c ${REMOTE}/json_flat.c)
+target_include_directories(test_remote_ask PRIVATE ${REMOTE})
+add_test(NAME test_remote_ask COMMAND test_remote_ask)
+# The page's side of it, where there is Node.js (the CI's machines have it).
+find_program(NODE node)
+if(NODE)
+    add_test(NAME test_page_leave COMMAND ${NODE} ${CMAKE_CURRENT_LIST_DIR}/test_page_leave.js ${REMOTE}/page/app.js)
+endif()
+# And that of tools/remote_client.py.
+find_program(PYTHON3 python3)
+if(PYTHON3)
+    add_test(NAME test_remote_client COMMAND ${PYTHON3} -B ${CMAKE_CURRENT_LIST_DIR}/test_remote_client.py)
+endif()
+
+add_executable(test_body_read test_body_read.c ${REMOTE}/body_read.c)
+target_include_directories(test_body_read PRIVATE ${REMOTE})
+add_test(NAME test_body_read COMMAND test_body_read)
+
+set(NET ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net)
+add_executable(test_net_pick test_net_pick.c ${NET}/net_pick.c)
+target_include_directories(test_net_pick PRIVATE ${NET})
+add_test(NAME test_net_pick COMMAND test_net_pick)
+add_executable(test_net_c5 test_net_c5.c ${NET}/net_c5_rule.c)
+target_include_directories(test_net_c5 PRIVATE ${NET} ${NET}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_net_c5 COMMAND test_net_c5)
+# When the `wifi` command may say that there is no C5 (net_c5.c, included) over stubs of sapp_radio (issue 128).
+add_executable(test_net_c5_look test_net_c5_look.c ${NET}/net_c5_rule.c)
+target_include_directories(test_net_c5_look PRIVATE ${CMAKE_CURRENT_LIST_DIR}/net_c5/stub ${NET} ${NET}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_net_c5_look COMMAND test_net_c5_look)
+# The way out of an app (net.c, included) over stubs of ESP-IDF, esp_hosted and tab5_board: what is asked of
+# the C6, in order, and that the second radio stays off the network (issue 137).
+add_executable(test_net_leave test_net_leave.c net/unused.c ${NET}/net_pick.c)
+target_include_directories(test_net_leave PRIVATE ${CMAKE_CURRENT_LIST_DIR}/net/stub ${NET} ${NET}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_compile_options(test_net_leave PRIVATE -Wno-format-truncation)   # uint32_t is unsigned long on the P4
+add_test(NAME test_net_leave COMMAND test_net_leave)
+add_executable(test_radio_share test_radio_share.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)
+target_include_directories(test_radio_share PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
+add_test(NAME test_radio_share COMMAND test_radio_share)
 set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
-add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c)
-target_include_directories(test_mirror_core PRIVATE ${MIRROR})
+add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/authlock.c)
+target_include_directories(test_mirror_core PRIVATE ${MIRROR} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include)
 add_test(NAME test_mirror_core COMMAND test_mirror_core)
 
 # sapp_wg: wg_core.c and the ciphers it uses; then wireguard.c's handshake against the vectors
@@ -102,6 +210,10 @@ add_test(NAME test_srp_154 COMMAND test_srp_154)
 add_executable(test_srp_wifi test_srp_wifi.c ${SRP}/srp.c ${SRP}/srp_wifi.c)
 target_include_directories(test_srp_wifi PRIVATE ${SRP})
 add_test(NAME test_srp_wifi COMMAND test_srp_wifi)
+# Wi-Fi promiscuous mode: the shared codecs and the Tab5's typed calls (radio_wifi_promisc.c, over a fake radio_call()).
+add_executable(test_srp_wifi_promisc test_srp_wifi_promisc.c ${SRP}/srp.c ${SRP}/srp_wifi_promisc.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_wifi_promisc.c)
+target_include_directories(test_srp_wifi_promisc PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_srp_wifi_promisc COMMAND test_srp_wifi_promisc)
 
 # sapp_radio's transmit log, writing its CSV under the build directory.
 add_executable(test_txlog test_txlog.c ${SRP}/../txlog.c ${SRP}/srp_msg.c)
@@ -119,14 +231,49 @@ add_executable(test_rfdec test_rfdec.c ${RFDEC}/rfdec.c)
 target_include_directories(test_rfdec PRIVATE ${RFDEC}/include)
 add_test(NAME test_rfdec COMMAND test_rfdec)
 
+# sapp_bitdec: FSK/NRZ bitstream decoders (POCSAG) and shared bit helpers (plain C).
+set(BITDEC ${CMAKE_CURRENT_LIST_DIR}/../../sapp_bitdec)
+add_executable(test_bitdec test_bitdec.c ${BITDEC}/bitdec.c)
+target_include_directories(test_bitdec PRIVATE ${BITDEC}/include)
+add_test(NAME test_bitdec COMMAND test_bitdec)
+
+# sapp_ethdec: Ethernet frame decoders, link statistics and PCAP files (plain C).
+set(ETHDEC ${CMAKE_CURRENT_LIST_DIR}/../../sapp_ethdec)
+add_executable(test_ethdec test_ethdec.c ${ETHDEC}/ethd_frame.c ${ETHDEC}/ethd_l2.c ${ETHDEC}/ethd_l3.c
+               ${ETHDEC}/ethd_text.c ${ETHDEC}/ethd_stats.c ${ETHDEC}/ethd_pcap.c)
+target_include_directories(test_ethdec PRIVATE ${ETHDEC}/include ${ETHDEC})
+add_test(NAME test_ethdec COMMAND test_ethdec)
+
 add_executable(test_nrf24 test_nrf24.c ${SRP}/srp.c ${SRP}/srp_msg.c ${SRP}/srp_nrf24.c)
 target_include_directories(test_nrf24 PRIVATE ${SRP})
 add_test(NAME test_nrf24 COMMAND test_nrf24)
 
 # ESP-NOW mode: the shared codecs and the Tab5's typed calls (radio_espnow.c, over a fake radio_call()).
 add_executable(test_srp_espnow test_srp_espnow.c ${SRP}/srp_espnow.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_espnow.c)
-target_include_directories(test_srp_espnow PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_include_directories(test_srp_espnow PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_srp_espnow COMMAND test_srp_espnow)
+
+# FPV receive mode: the air format, FEC (checked against zfec vectors), receiver and sequencer;
+# then the SRP codecs and the Tab5's typed calls (radio_fpv.c, over a fake radio_call()).
+add_executable(test_fpv_air test_fpv_air.c ${SRP}/fpv_air.c)
+target_include_directories(test_fpv_air PRIVATE ${SRP})
+add_test(NAME test_fpv_air COMMAND test_fpv_air)
+add_executable(test_srp_fpv test_srp_fpv.c ${SRP}/srp_fpv.c ${SRP}/fpv_air.c ${SRP}/srp_msg.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_fpv.c)
+target_include_directories(test_srp_fpv PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_srp_fpv COMMAND test_srp_fpv)
+# BLE mode: the shared codecs and helpers, and the Tab5's typed calls (radio_ble.c, over a fake radio_call()).
+add_executable(test_srp_ble test_srp_ble.c ${SRP}/srp_ble.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_ble.c)
+target_include_directories(test_srp_ble PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_srp_ble COMMAND test_srp_ble)
+# The C5's side of a GATT discovery (mode_ble.c, included) over a fake NimBLE: the order of the events (issue 173).
+add_executable(test_ble_disc test_ble_disc.c ${SRP}/srp_ble.c)
+target_include_directories(test_ble_disc PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ble/stub ${SRP} ${C5SVC} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_ble_disc COMMAND test_ble_disc)
+
+# Zigbee mode: the shared codecs and the Tab5's typed calls (radio_zigbee.c, over a fake radio_call()).
+add_executable(test_srp_zigbee test_srp_zigbee.c ${SRP}/srp_zigbee.c ${SRP}/srp_msg.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_zigbee.c)
+target_include_directories(test_srp_zigbee PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_srp_zigbee COMMAND test_srp_zigbee)
 
 # sapp_scan: the C API over zxing-cpp, reading codes drawn from scan/scan_vectors.h (made by
 # scan/scan_vectors.py). zxing-cpp builds as on the Tab5: readers only, C++20; its own warnings
@@ -149,3 +296,180 @@ add_executable(test_scan scan/test_scan.c ${SCAN}/scan.cpp)
 target_include_directories(test_scan PRIVATE ${SCAN}/include ${CMAKE_CURRENT_LIST_DIR}/scan/stub)
 target_link_libraries(test_scan PRIVATE ZXing)
 add_test(NAME test_scan COMMAND test_scan)
+
+# sapp_core's SD card settings import (sdcfg.c) with the settings store stubbed.
+set(CORE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core)
+add_executable(test_sdcfg test_sdcfg.c ${CORE}/sdcfg.c)
+target_include_directories(test_sdcfg PRIVATE ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_sdcfg COMMAND test_sdcfg)
+
+# sapp_core's settings store (settings.c) against a fake of the nvs calls: cfg_erase() of an
+# absent key is ESP_OK. The cfg/stub headers come first, so their esp_err.h wins.
+add_executable(test_cfg_erase test_cfg_erase.c ${CORE}/settings.c ${SHARED}/sn_shared.c)
+target_include_directories(test_cfg_erase PRIVATE ${CMAKE_CURRENT_LIST_DIR}/cfg/stub ${CORE}/include ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_cfg_erase COMMAND test_cfg_erase)
+
+# A settings value longer than the caller's buffer is told from an absent key (issue 115).
+add_executable(test_cfg_long test_cfg_long.c ${CORE}/settings.c ${SHARED}/sn_shared.c)
+target_include_directories(test_cfg_long PRIVATE ${CMAKE_CURRENT_LIST_DIR}/cfg/stub ${CORE}/include ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_cfg_long COMMAND test_cfg_long)
+
+# sapp_core's app password (auth.c, with authlock.c) against a fake of cfg_get_str/cfg_set_str:
+# with NVS writes failing, every call returns the same password (issue 84).
+add_executable(test_auth test_auth.c ${CORE}/auth.c ${CORE}/authlock.c)
+target_include_directories(test_auth PRIVATE ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_auth COMMAND test_auth)
+
+# sapp_core's console (console.c, included) over a fake USB-Serial-JTAG driver: replies while the port
+# looks unconnected for a moment, a host that goes away, and the "bytes=N crc=HEX" end line (issue 133).
+add_executable(test_console test_console.c)
+target_include_directories(test_console PRIVATE ${CMAKE_CURRENT_LIST_DIR}/console/stub ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_console COMMAND test_console)
+
+# sapp_gfx's Sentinel theme (theme.c) on LVGL 9.4.0 built for the PC: renders a gallery of every
+# styled widget in every state to a PNG (build folder, and THEME_GALLERY_DIR when set) and checks the
+# contrast pairs, shadows, checked colours and focus. LVGL is fetched, not added as a subproject
+# (SOURCE_SUBDIR points at nothing), and compiled here without warnings: they are LVGL's, not ours.
+# theme.c and the test keep -Wall -Wextra -Werror.
+include(FetchContent)
+FetchContent_Declare(lvgl GIT_REPOSITORY https://github.com/lvgl/lvgl.git GIT_TAG v9.4.0 GIT_SHALLOW TRUE
+                     SOURCE_SUBDIR no-cmake-project-here)
+FetchContent_MakeAvailable(lvgl)
+file(GLOB_RECURSE LVGL_SRC CONFIGURE_DEPENDS ${lvgl_SOURCE_DIR}/src/*.c)
+add_library(lvgl_host STATIC ${LVGL_SRC})
+target_include_directories(lvgl_host PUBLIC ${lvgl_SOURCE_DIR} ${lvgl_SOURCE_DIR}/src)
+target_compile_definitions(lvgl_host PUBLIC LV_CONF_PATH="${CMAKE_CURRENT_LIST_DIR}/theme/lv_conf.h")
+# UBSan stays on for theme.c and the test; LVGL itself shifts negative values (lv_roller.c) and the like.
+target_compile_options(lvgl_host PRIVATE -w -fno-sanitize=undefined)
+# A failed LVGL assertion ends the test, as it ends an app, instead of looping forever: the same call as in
+# sapp_gfx/CMakeLists.txt, with ESP-IDF's __assert_func() replaced by one that prints and aborts.
+include(${GFX}/lvgl_assert.cmake)
+sapp_gfx_lvgl_assert(lvgl_host)
+target_sources(lvgl_host PRIVATE theme/assert_func.c)
+add_executable(test_lvgl_assert test_lvgl_assert.c)
+target_link_libraries(test_lvgl_assert PRIVATE lvgl_host m)
+add_test(NAME test_lvgl_assert COMMAND test_lvgl_assert)
+
+# return_btn.c too, with gfx_kbd_mark_escape() and sapp_return_to_launcher() stubbed in the test.
+add_executable(test_theme test_theme.c ${GFX}/theme.c ${GFX}/return_btn.c)
+# The web pages' tokens too: sapp_core/include/sn_web_style.h and the two pages of this repo.
+target_include_directories(test_theme PRIVATE ${GFX}/include ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_compile_definitions(test_theme PRIVATE
+    WEB_REMOTE_CSS="${CMAKE_CURRENT_LIST_DIR}/../../sapp_remote/page/app.css"
+    WEB_MIRROR_HTML="${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror/page.html")
+target_link_libraries(test_theme PRIVATE lvgl_host m)
+add_test(NAME test_theme COMMAND test_theme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# sapp_gfx's keyboard focus group (kbd.c, included to reach sync_group()) over LVGL and theme.c, with the
+# board, the console and FreeRTOS queues stubbed (kbd/stub, and fakes in the test). return_btn.c too:
+# Esc and a tap press the Return to Sentinel button.
+add_executable(test_kbd_sync test_kbd_sync.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
+target_include_directories(test_kbd_sync PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/stub ${GFX} ${GFX}/include ${CORE}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_kbd_sync PRIVATE lvgl_host m)
+target_link_options(test_kbd_sync PRIVATE -Wl,--wrap=lv_obj_add_flag -Wl,--wrap=lv_obj_set_flag)   # as sapp_gfx/CMakeLists.txt
+add_test(NAME test_kbd_sync COMMAND test_kbd_sync)
+
+# sapp_gfx's way out of a full-screen view (fullscreen.c) over the real kbd.c (included, as above), theme.c,
+# return_btn.c and LVGL: Esc, taps, other keys and the 3 s timeout.
+add_executable(test_fullscreen test_fullscreen.c ${GFX}/fullscreen.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
+target_include_directories(test_fullscreen PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/stub ${GFX} ${GFX}/include ${CORE}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_fullscreen PRIVATE lvgl_host m)
+add_test(NAME test_fullscreen COMMAND test_fullscreen)
+
+# Web control's server (remote.c, included) over a fake one: every address that could end or replace the running app.
+add_executable(test_remote_http test_remote_http.c ${REMOTE}/remote_ask.c ${REMOTE}/json_flat.c ${REMOTE}/body_read.c ${REMOTE}/remote_feed.c
+               ${SHARED}/sn_webauth.c ${SHARED}/sn_remote.c ${SHARED}/sn_shared.c)
+target_include_directories(test_remote_http PRIVATE ${CMAKE_CURRENT_LIST_DIR}/remote/http ${REMOTE} ${REMOTE}/include ${GFX}/include ${CORE}/include
+                           ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_remote_http PRIVATE lvgl_host m)
+add_test(NAME test_remote_http COMMAND test_remote_http)
+
+# sapp_remote's "Remote" sign and settings panel (remote_badge.c, remote_panel.c) over the real kbd.c (included, as above) and LVGL: which
+# layer it is on, what it leaves alone, and the rows it asks the video window for.
+add_executable(test_remote_badge test_remote_badge.c ${REMOTE}/remote_badge.c ${REMOTE}/remote_panel.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
+target_include_directories(test_remote_badge PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/stub ${CMAKE_CURRENT_LIST_DIR}/remote/stub ${REMOTE} ${REMOTE}/include ${GFX} ${GFX}/include
+                           ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_remote_badge PRIVATE lvgl_host m)
+add_test(NAME test_remote_badge COMMAND test_remote_badge)
+
+# The SD card's side of tab5_board: a stuck SDMMC controller and the last transfer before a restart (sd_bus.c, with
+# ESP-IDF 6's and 5's wrappers), and a card left in the middle of a write over SPI (sd_wake.c).
+foreach(v 5 6)
+    add_executable(test_sd_bus_idf${v} test_sd_bus.c)
+    target_include_directories(test_sd_bus_idf${v} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/sdbus/stub ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board)
+    target_compile_definitions(test_sd_bus_idf${v} PRIVATE "ESP_IDF_VERSION=(${v} << 16)")
+    add_test(NAME test_sd_bus_idf${v} COMMAND test_sd_bus_idf${v})
+endforeach()
+add_executable(test_sd_wake test_sd_wake.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_wake.c)
+add_test(NAME test_sd_wake COMMAND test_sd_wake)
+# Block transfers of the card made again, and a failed write that stays failed (sd_retry.h).
+# The second time as before ESP-IDF 6, without waiting for memory.
+foreach(ms 2000 0)
+    add_executable(test_sd_retry_${ms} test_sd_retry.c)
+    target_compile_definitions(test_sd_retry_${ms} PRIVATE SD_RETRY_MS=${ms})
+    target_include_directories(test_sd_retry_${ms} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board)
+    add_test(NAME test_sd_retry_${ms} COMMAND test_sd_retry_${ms})
+endforeach()
+# The crypto block's clock at an early reset (crypto_clock.c, included; ESP-IDF 6 only).
+add_executable(test_crypto_clock test_crypto_clock.c)
+target_include_directories(test_crypto_clock PRIVATE ${CMAKE_CURRENT_LIST_DIR}/cryptoclock)
+add_test(NAME test_crypto_clock COMMAND test_crypto_clock)
+# The one shutdown handler these components share (shutdown.c), over a copy of ESP-IDF's table of five.
+add_executable(test_bus_quiet test_bus_quiet.c)
+target_include_directories(test_bus_quiet PRIVATE ${CMAKE_CURRENT_LIST_DIR}/exit/stub)
+add_test(NAME test_bus_quiet COMMAND test_bus_quiet)
+
+add_executable(test_shutdown test_shutdown.c)
+target_include_directories(test_shutdown PRIVATE ${CMAKE_CURRENT_LIST_DIR}/sdbus/stub)
+add_test(NAME test_shutdown COMMAND test_shutdown)
+
+# The touch controller's side of it (touch_io.c): a corrupt number of touch slots, and a controller that does not answer.
+add_executable(test_touch_io test_touch_io.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/touch_io.c)
+target_include_directories(test_touch_io PRIVATE ${CMAKE_CURRENT_LIST_DIR}/touch/stub ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board
+                           ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_touch_io COMMAND test_touch_io)
+
+# usb_host_uvc's control requests (uvc_host.c, included) to a camera that answers late or never, over a model of the
+# USB host library. The driver is Espressif's, not clean under -Wextra.
+set(UVC ${CMAKE_CURRENT_LIST_DIR}/../../usb_host_uvc)
+add_executable(test_uvc_ctrl test_uvc_ctrl.c)
+target_include_directories(test_uvc_ctrl PRIVATE ${CMAKE_CURRENT_LIST_DIR}/uvc/stub ${CMAKE_CURRENT_LIST_DIR}/stubs
+                           ${UVC}/include ${UVC}/include/esp_private ${UVC}/private_include)
+target_compile_options(test_uvc_ctrl PRIVATE -Wno-sign-compare -Wno-unused-parameter)
+add_test(NAME test_uvc_ctrl COMMAND test_uvc_ctrl)
+
+# sapp_thread's plain-C layers: HDLC-lite and FCS, the Spinel start check, the dataset TLV codec.
+set(THREAD ${CMAKE_CURRENT_LIST_DIR}/../../sapp_thread)
+add_executable(test_thread test_thread.c ${THREAD}/spinel_link.c ${THREAD}/thread_codec.c)
+target_include_directories(test_thread PRIVATE ${THREAD})
+add_test(NAME test_thread COMMAND test_thread)
+
+# sapp_netui's shared Wi-Fi screen (netui_wifi.c, included) over the real kbd.c (included), theme.c and LVGL,
+# with sapp_net and the worker task faked in the test.
+set(NET ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net)
+add_executable(test_netui test_netui.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
+target_include_directories(test_netui PRIVATE ${CMAKE_CURRENT_LIST_DIR}/netui/stub ${CMAKE_CURRENT_LIST_DIR}/kbd/stub
+                           ${GFX} ${GFX}/include ${CORE}/include ${NET}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../sapp_netui/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_netui PRIVATE lvgl_host m)
+target_link_options(test_netui PRIVATE -Wl,--wrap=lv_obj_add_flag -Wl,--wrap=lv_obj_set_flag)   # as sapp_gfx/CMakeLists.txt
+add_test(NAME test_netui COMMAND test_netui)
+
+# sapp_gecko: the .gbl parser, the bootloader's menu and the XMODEM-CRC sender; then the whole update
+# over a pseudo-terminal against a simulated bootloader (gecko/sim_gecko.py).
+set(GECKO ${CMAKE_CURRENT_LIST_DIR}/../../sapp_gecko)
+set(GECKO_SRCS ${GECKO}/gbl.c ${GECKO}/menu.c ${GECKO}/xmodem.c ${GECKO}/job.c)
+foreach(t gbl menu xmodem job e2e)
+  add_executable(test_gecko_${t} gecko/test_${t}.c ${GECKO_SRCS})
+  target_include_directories(test_gecko_${t} PRIVATE ${GECKO}/include)
+endforeach()
+target_compile_definitions(test_gecko_e2e PRIVATE _DEFAULT_SOURCE)
+foreach(t gbl menu xmodem job)
+  add_test(NAME test_gecko_${t} COMMAND test_gecko_${t})
+endforeach()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME test_gecko_e2e COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_LIST_DIR}/gecko/run_e2e.py
+         $<TARGET_FILE:test_gecko_e2e>)

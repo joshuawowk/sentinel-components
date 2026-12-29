@@ -1,0 +1,6 @@
+dependencies:
+  idf:
+    version: ">=6.1"
+  # Pinned: the prebuilt libraries inside are what ships, and dependencies.lock carries their checksum.
+  espressif/esp-zigbee-lib:
+    version: "2.1.0"
