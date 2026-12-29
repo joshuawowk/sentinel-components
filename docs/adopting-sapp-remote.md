@@ -1,6 +1,6 @@
 # Web control in an app: a recipe
 
-State on 2026-12-28, for v0.36.0 (not v0.35.0: there the "Remote" sign takes the Tab5 Keyboard and stops the video window). Pilots:
+State on 2026-12-28, for v0.36.0, with what v0.37.0 and v0.38.0 added (from v0.36.0 on, not v0.35.0: there the "Remote" sign takes the Tab5 Keyboard and stops the video window). Pilots:
 Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "Web control while an app runs"; calls: `sapp_remote.h`.
 
 ## Steps
@@ -37,11 +37,28 @@ Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "
    - **In `fn`:** it runs on the web server's task and holds up every other request, so it returns soon. Never `gfx_lock()` there, only
      `gfx_lock_timeout()`. If that gives up, return true (leave the text empty, a general sentence is sent), never false: not knowing is a
      reason to ask.
-9. **Ports:** 443 and control port 32771 are taken: a second HTTPS server with either does not start (sapp_mirror has 8443 and 32770).
-10. **Stopping** is not needed on the way out. `sapp_remote_stop()` waits for requests that may wait for `gfx_lock`: never call it
+   - **It is only a question.** Whoever is signed in can say yes. For a no, see the next step.
+9. **An app that not everyone may leave** (its own screen asks for a PIN first): `sapp_remote_set_refuse(fn, refuse_unknown)` (since v0.38.0).
+   Without it, web control's password is a way around the PIN.
+   - `fn` returns `SAPP_REMOTE_REFUSED` and writes one sentence with why and what to do ("Room Sentry is armed. Disarm it on the Tab5
+     first."), or `SAPP_REMOTE_MAY_LEAVE`. Use the same condition as the screen does, no wider and no narrower.
+   - Every client, old ones too, shows the sentence as an error and has nothing to go on with. `"confirm": true` changes nothing. So
+     there is no need to wait for a launcher or a phone app, as with `sapp_remote_set_busy()`. The two go together: the refusal comes first.
+   - **Not sure is a no:** when `fn` cannot tell (`gfx_lock_timeout()` or a mutex gave up), it returns `SAPP_REMOTE_UNKNOWN`. With `refuse_unknown` true
+     that refuses too. Better is an `fn` that needs no lock. The rules for `fn` in step 8 hold here as well.
+   - **Set it before `sapp_remote_start()`**, and let it already answer then: from the stored setting while the app is still starting.
+   - **It is asked again** right before the app leaves, about 0.6 s after the answer. After that the exit functions run. If the app can still be
+     armed at that moment, let its first exit function stop that, or keep the state stored so that the next start has it again.
+   - **What it covers:** return, start of another app, and `launcher`, `restart`, `handoff` and `crash` on the network console. While an app
+     runs, there is no other address that ends it: no restart, power-off, install or update, and none that stops web control.
+   - **What it does not cover:** the console on USB; the rest of the network console, which can also change settings (`cfg`), so an
+     app with a PIN does not call `netcon_start()`; `sapp_mirror`, whose touches meet the app's own screen and its PIN; and the
+     app's own `/app/` pages and other remote inputs (MQTT), where the app checks by itself.
+10. **Ports:** 443 and control port 32771 are taken: a second HTTPS server with either does not start (sapp_mirror has 8443 and 32770).
+11. **Stopping** is not needed on the way out. `sapp_remote_stop()` waits for requests that may wait for `gfx_lock`: never call it
    while holding that, so not from an LVGL callback or an `/app/` handler. All `sapp_on_exit()` functions together must take under 20 s:
    Return on the screen and from the phone can come at once, and the second one waits no longer.
-11. **Notes and README:** what the phone gets, where it goes, and that nothing listens with web control off.
+12. **Notes and README:** what the phone gets, where it goes, and that nothing listens with web control off.
 
 ## Memory
 
@@ -65,6 +82,8 @@ before `app_main()`, about 35 KB of internal RAM, also while web control is off.
 - With `sapp_remote_set_busy()`, while something runs that a return would interrupt: `remote_client.py ... return` and `... start NAME` end with exit
   code 3 and the app's sentence, and the app runs on; with `--yes` they go through. The same in the web page, loaded from this app: No, then Yes.
   The Android app v0.2.0 only shows the sentence.
+- With `sapp_remote_set_refuse()`, while the app refuses: `return`, `return --yes`, `start NAME` and `start NAME --yes` end with exit code 1 and the app's
+  sentence, and the app runs on. The web page and the Android app show the sentence and no question. Once it no longer refuses, all of them leave.
 - Web control off: port 443 refuses the connection, and an alert in the app does no harm.
 - With a session open: the Tab5 Keyboard still works in the app and its dialogs, a video window goes on, the sign shows, and End sessions in the settings signs everyone out.
 - Return and start from the phone while the app has much to do but nothing to ask about, 5 times each; no crash record.

@@ -15,7 +15,8 @@
 tour: from the launcher, start the first app, wait for it, start the second one from there, return to Sentinel, with one
 sign-in for all of it. Every command signs out at the end. The password is sent only to a device whose certificate
 has the fingerprint given with --fp. Exit code 0 when everything was as expected, 3 when an app would lose something by a
-return or a start and asks first (sapp_remote_set_busy(); it goes on running), 1 for everything else. Python 3.9 or later, no packages.
+return or a start and asks first (sapp_remote_set_busy(); it goes on running), 1 for everything else, such as an app
+that refuses to be left from afar (sapp_remote_set_refuse(); --yes changes nothing). Python 3.9 or later, no packages.
 """
 import argparse
 import getpass

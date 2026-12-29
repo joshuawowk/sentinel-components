@@ -291,6 +291,21 @@ static void cmd_help(int argc, char **argv)
     console_ok("%d commands", s_ncmds);
 }
 
+/* An app that may refuse to be left from afar (sapp_remote_set_refuse()). Not in a header: sapp_remote declares it. */
+static bool (*volatile s_remote_gate)(char *text, size_t cap);
+
+void console_set_remote_gate(bool (*fn)(char *text, size_t cap))
+{
+    s_remote_gate = fn;
+}
+
+/* The commands of sapp_core that end the running app ("crash": three in a row, and Sentinel starts its launcher). */
+static bool ends_app(int argc, char **argv)
+{
+    return !strcmp(argv[0], "launcher") || !strcmp(argv[0], "restart") || !strcmp(argv[0], "crash") ||
+           (!strcmp(argv[0], "handoff") && argc > 1);
+}
+
 static void dispatch(console_tp_t *tp, char *line)
 {
     char *argv[16];
@@ -337,6 +352,11 @@ static void dispatch(console_tp_t *tp, char *line)
     for (int i = 0; i < s_ncmds; i++) {
         if (!strcmp(s_cmds[i].name, argv[0])) {
             tp->commands++;
+            char why[161] = "";
+            if (tp->peer_known && ends_app(argc, argv) && s_remote_gate && s_remote_gate(why, sizeof(why))) {
+                console_err("%s", why);
+                return;
+            }
             s_cmds[i].fn(argc, argv);
             return;
         }

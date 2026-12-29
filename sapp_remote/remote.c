@@ -54,6 +54,8 @@ static sn_remote_t *s_rec;                  /* the launcher's record (PSRAM); NU
 static httpd_handle_t s_srv;
 static sapp_remote_handler_t s_handler;
 static sapp_remote_busy_t s_busy;
+static sapp_remote_refuse_t s_refuse;
+static bool s_refuse_unknown;
 static sn_lock_t s_lockout;                 /* uptime seconds */
 static uint32_t s_floor;                    /* see the launcher's clock_now() */
 static uint32_t s_cut;                      /* sessions ending before this were ended here */
@@ -530,21 +532,58 @@ static void leave_release(void)
     unlock();
 }
 
+_Static_assert(SAPP_REMOTE_MAY_LEAVE == 0 && SAPP_REMOTE_REFUSED == 1, "ra_refused() takes them as numbers");
+
+/* The app says no, with a sentence in `text`. */
+static bool refused(char *text, size_t cap)
+{
+    lock();
+    sapp_remote_refuse_t fn = s_refuse;
+    bool unknown = s_refuse_unknown;
+    unlock();
+    char t[RA_TEXT_MAX + 1] = "";
+    if (!fn || !ra_refused(fn(t, sizeof(t)), unknown, t)) {
+        return false;
+    }
+    strlcpy(text, t, cap);
+    return true;
+}
+
+/* The answer has gone out and nothing has stopped yet: the last look, as the app may have changed its mind meanwhile. True: it
+ * stays, and leaving is no longer claimed. */
+static bool stays(void)
+{
+    char text[RA_TEXT_MAX + 1];
+    if (!refused(text, sizeof(text))) {
+        return false;
+    }
+    leave_release();
+    audit(NULL, "stayed: the app refused after all");
+    return true;
+}
+
 static void return_task(void *arg)
 {
     (void)arg;
     vTaskDelay(pdMS_TO_TICKS(600));         /* let the answer leave first */
-    sapp_return_to_launcher();
+    if (!stays()) {
+        sapp_return_to_launcher();
+    }
+    vTaskDelete(NULL);
 }
 
-/* Leaving has been claimed; the app may want a yes first. True: answered with what it says, and no longer claimed. */
-static bool ask_first(httpd_req_t *req, const char *body, int len, esp_err_t *answered)
+/* Leaving has been claimed; the app may refuse, whatever the body says, or want a yes first. True: answered with what it
+ * says, and no longer claimed. */
+static bool held_back(httpd_req_t *req, const auth_t *a, const char *body, int len, esp_err_t *answered)
 {
     lock();
     sapp_remote_busy_t fn = s_busy;
     unlock();
-    char j[RA_JSON_MAX];
-    if (!ra_ask(fn, body, len, j)) {
+    char j[RA_JSON_MAX], text[RA_TEXT_MAX + 1];
+    if (refused(text, sizeof(text))) {
+        audit(a->ip, "return or start refused by the app");
+        ra_refusal_json(text, j);
+    } else if (!ra_ask(fn, body, len, j)) {
         return false;
     }
     leave_release();
@@ -563,7 +602,7 @@ static esp_err_t api_return(httpd_req_t *req, const auth_t *a)
         return send_err(req, "409 Conflict", "The app is already leaving.");
     }
     esp_err_t asked;
-    if (ask_first(req, body, n, &asked)) {
+    if (held_back(req, a, body, n, &asked)) {
         return asked;
     }
     audit(a->ip, "returned to Sentinel");
@@ -582,10 +621,12 @@ static void start_task(void *arg)
 {
     start_t *s = arg;
     vTaskDelay(pdMS_TO_TICKS(600));
-    esp_err_t e = sapp_handoff(s->name, NULL);  /* returns only when it failed */
-    ESP_LOGE(TAG, "handoff to %s: %s", s->name, esp_err_to_name(e));
+    if (!stays()) {
+        esp_err_t e = sapp_handoff(s->name, NULL);  /* returns only when it failed */
+        ESP_LOGE(TAG, "handoff to %s: %s", s->name, esp_err_to_name(e));
+        leave_release();
+    }
     free(s);
-    leave_release();
     vTaskDelete(NULL);
 }
 
@@ -613,7 +654,7 @@ static esp_err_t api_start(httpd_req_t *req, const auth_t *a)
         return send_err(req, "409 Conflict", "The app is already leaving.");
     }
     esp_err_t asked;
-    if (ask_first(req, body, n, &asked)) {
+    if (held_back(req, a, body, n, &asked)) {
         free(s);
         return asked;
     }
@@ -967,6 +1008,20 @@ void sapp_remote_set_busy(sapp_remote_busy_t fn)
     lock();
     s_busy = fn;
     unlock();
+}
+
+void console_set_remote_gate(bool (*fn)(char *text, size_t cap));       /* sapp_core/console.c */
+
+void sapp_remote_set_refuse(sapp_remote_refuse_t fn, bool refuse_unknown)
+{
+    if (!s_mtx) {
+        s_mtx = xSemaphoreCreateRecursiveMutex();
+    }
+    lock();
+    s_refuse = fn;
+    s_refuse_unknown = refuse_unknown;
+    unlock();
+    console_set_remote_gate(refused);
 }
 
 void sapp_remote_set_handler(sapp_remote_handler_t fn)

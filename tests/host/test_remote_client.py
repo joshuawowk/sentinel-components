@@ -12,7 +12,8 @@ import threading
 
 TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools", "remote_client.py")
 TEXT = "A series is running, 120 of 400 pictures."
-sent, state = [], {"app": "sentinel-x", "answer": None}
+sent, state = [], {"app": "sentinel-x", "answer": None, "refuses": False}
+ARMED = "Room Sentry is armed. Disarm it on the Tab5 first."
 
 
 class Tab5(http.server.BaseHTTPRequestHandler):
@@ -38,6 +39,8 @@ class Tab5(http.server.BaseHTTPRequestHandler):
         sent.append((self.path, body))
         if state["answer"] and body.get("confirm") is not True:
             return self.reply(409, state["answer"])
+        if state["refuses"]:
+            return self.reply(409, {"error": ARMED})
         if self.path.endswith("/return"):
             state["app"] = "launcher"
         self.reply(202, {})
@@ -103,6 +106,14 @@ for answer in ({"error": "The app is already leaving."}, {"error": TEXT, "confir
     state["answer"] = answer
     code, out = run("return", "--yes")
     assert code == 1 and answer["error"] in out and sent == [(R, {})], (code, out, sent)
+# The app refuses (sapp_remote_set_refuse()), at once or only at the yes: its sentence, exit code 1, and no further try.
+state["refuses"] = True
+for args, path, body in ((("return",), R, {}), (("start", "sentinel-y"), S, {"name": "sentinel-y"})):
+    for answer, n in ((None, 1), ({"error": TEXT, "confirm": True}, 2)):
+        state["answer"] = answer
+        code, out = run(*args, "--yes")
+        assert code == 1 and ARMED in out and sent == [(path, body), (path, dict(body, confirm=True))][:n], (code, out, sent)
+state["refuses"] = False
 # Nothing to ask: one request.
 state["answer"] = None
 code, out = run("return", "--yes")
