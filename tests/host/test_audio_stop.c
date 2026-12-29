@@ -1,0 +1,151 @@
+/*
+ * audio_stop() (tab5_audio.c, included) while other tasks read and write (issue 185), over fakes of FreeRTOS, I2S and
+ * the codecs. Another task's turn is a hook: it runs wherever audio_stop() could be interrupted. i2s_channel_disable()
+ * is as in ESP-IDF: it hangs when a read or a write is on the channel, or comes to it before it is done.
+ */
+#include <stdlib.h>
+#include "t.h"
+#include "../../tab5_audio/tab5_audio.c"
+
+const int fake_if;
+static uint32_t s_now;
+static int s_delays, s_io, s_closed, s_open_calls;
+static bool s_amp;
+static void (*s_other)(void);           /* the other task, whenever it gets to run */
+static uint32_t s_under_way;            /* the time at which the read under way gives its lock back; 0: none */
+static SemaphoreHandle_t s_busy_lock;
+
+static void others_run(void)
+{
+    void (*f)(void) = s_other;
+    s_other = NULL;                     /* not from within itself */
+    if (f) {
+        f();
+    }
+    s_other = f;
+}
+SemaphoreHandle_t xSemaphoreCreateMutex(void) { return calloc(1, sizeof(*(SemaphoreHandle_t)0)); }
+BaseType_t xSemaphoreTake(SemaphoreHandle_t s, TickType_t wait)
+{
+    if (s->held && s == s_busy_lock && s_under_way && (wait == portMAX_DELAY || s_now + wait >= s_under_way)) {
+        s_now = s_under_way;            /* it ends in time */
+        s_under_way = 0;
+        s->held = 0;
+    }
+    if (s->held) {
+        if (wait == portMAX_DELAY) {
+            printf("FAIL: waits forever\n");
+            exit(1);
+        }
+        s_now += wait;
+        return pdFALSE;
+    }
+    return s->held = 1;
+}
+BaseType_t xSemaphoreGive(SemaphoreHandle_t s) { CHECK(s->held); s->held = 0; return pdTRUE; }
+void vTaskDelay(TickType_t t) { s_now += t; s_delays++; }
+TickType_t xTaskGetTickCount(void) { return s_now; }
+
+esp_err_t i2s_new_channel(const i2s_chan_config_t *c, i2s_chan_handle_t *tx, i2s_chan_handle_t *rx)
+{
+    (void)c;
+    *tx = calloc(1, sizeof(**tx));
+    *rx = calloc(1, sizeof(**rx));
+    return ESP_OK;
+}
+esp_err_t i2s_channel_enable(i2s_chan_handle_t c) { c->on = true; return ESP_OK; }
+esp_err_t i2s_channel_disable(i2s_chan_handle_t c)
+{
+    c->on = false;
+    int io = s_io;
+    others_run();
+    if (s_io != io) {
+        printf("FAIL: a read takes the channel's semaphore again and again\n");
+        exit(1);
+    }
+    return ESP_OK;
+}
+esp_err_t i2s_channel_read(i2s_chan_handle_t c, void *b, size_t n, size_t *done, uint32_t ms)
+{
+    (void)b; (void)ms;
+    s_io++;
+    *done = c->on ? n : 0;
+    return c->on ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+esp_err_t i2s_channel_write(i2s_chan_handle_t c, const void *b, size_t n, size_t *done, uint32_t ms)
+{
+    return i2s_channel_read(c, (void *)b, n, done, ms);
+}
+esp_codec_dev_handle_t esp_codec_dev_new(const esp_codec_dev_cfg_t *c) { (void)c; return calloc(1, sizeof(*(esp_codec_dev_handle_t)0)); }
+int esp_codec_dev_open(esp_codec_dev_handle_t d, const esp_codec_dev_sample_info_t *i)
+{
+    (void)i;
+    s_open_calls++;
+    d->open = s_tx->on = s_rx->on = true;
+    return ESP_CODEC_DEV_OK;
+}
+int esp_codec_dev_close(esp_codec_dev_handle_t d)
+{
+    d->open = false;
+    s_closed++;
+    return i2s_channel_disable(d == s_out ? s_tx : s_rx);
+}
+void *board_i2c(void) { return &s_now; }
+esp_err_t board_set_speaker_amp(bool on) { s_amp = on; others_run(); return ESP_OK; }
+int board_hp_detect_raw(void) { return 0; }
+static void (*s_at_restart)(void);
+esp_err_t board_on_restart(void (*fn)(void)) { s_at_restart = fn; return ESP_OK; }
+
+static int16_t s_buf[64 * AUDIO_IN_CHANNELS];
+static size_t s_got;
+static void reads(void)
+{
+    s_got = audio_read(s_buf, 64, 20);
+    s_got += audio_write(s_buf, 64, 20);
+}
+
+int main(void)
+{
+    CHECK(audio_read(s_buf, 64, 20) == 0 && s_delays == 1);         /* before audio_init(): a pause, no channel */
+    CHECK(audio_init(48000) == ESP_OK && s_at_restart == audio_stop);
+    s_delays = s_io = 0;
+    CHECK(audio_read(s_buf, 64, 20) == 64 && audio_write(s_buf, 64, 20) == 64 && s_io == 2 && !s_delays);
+    CHECK(audio_read(NULL, 64, 20) == 0 && audio_read(s_buf, 0, 20) == 0 && !s_delays);
+
+    /* A task that reads and writes without a pause gets to run at every point of the way out. */
+    audio_speaker(true);
+    s_other = reads;
+    s_io = 0;
+    audio_stop();
+    CHECK(s_io == 0 && s_got == 0 && s_delays > 0 && s_closed == 2);
+    CHECK(!s_amp && !audio_speaker_on() && !audio_ready() && !s_tx->on && !s_rx->on);
+    CHECK(!s_tx_lock->held && !s_rx_lock->held);
+    s_other = NULL;
+    audio_stop();                                                   /* a second one closes nothing twice */
+    CHECK(s_closed == 2);
+
+    /* It starts again. */
+    CHECK(audio_init(48000) == ESP_OK && audio_read(s_buf, 64, 20) == 64);
+
+    /* A read under way is waited for. */
+    s_rx_lock->held = 1;
+    s_busy_lock = s_rx_lock;
+    uint32_t t0 = s_now;
+    s_under_way = s_now + 100;
+    audio_stop();
+    CHECK(s_now - t0 == 100 && !s_rx_lock->held && s_closed == 4);
+
+    /* One that does not end is not, nor is its lock given back for it; both directions share the limit. */
+    CHECK(audio_init(48000) == ESP_OK);
+    s_rx_lock->held = s_tx_lock->held = 1;
+    s_under_way = 0;
+    t0 = s_now;
+    audio_stop();
+    CHECK(s_now - t0 == STOP_WAIT_MS && s_rx_lock->held && s_tx_lock->held && s_closed == 6 && !audio_ready());
+    s_rx_lock->held = s_tx_lock->held = 0;
+
+    /* A change of rate that waited for the locks meanwhile opens nothing again. */
+    int opened = s_open_calls;
+    CHECK(audio_set_rate(44100) == ESP_ERR_INVALID_STATE && s_open_calls == opened);
+    return DONE();
+}

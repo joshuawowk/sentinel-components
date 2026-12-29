@@ -50,6 +50,11 @@ target_include_directories(test_camera_exit PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ca
                            ${CMAKE_CURRENT_LIST_DIR}/../../tab5_camera/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_compile_options(test_camera_exit PRIVATE -Wno-unused-parameter)     # capture_task(arg)
 add_test(NAME test_camera_exit COMMAND test_camera_exit)
+# tab5_audio's way out (tab5_audio.c, included) while other tasks read and write.
+add_executable(test_audio_stop test_audio_stop.c)
+target_include_directories(test_audio_stop PRIVATE ${CMAKE_CURRENT_LIST_DIR}/audio/stub ${CMAKE_CURRENT_LIST_DIR}/../../tab5_audio/include)
+target_compile_options(test_audio_stop PRIVATE -Wno-unused-parameter)
+add_test(NAME test_audio_stop COMMAND test_audio_stop)
 add_executable(test_cam_ccm test_cam_ccm.c)
 target_link_libraries(test_cam_ccm PRIVATE m)
 add_test(NAME test_cam_ccm COMMAND test_cam_ccm)
