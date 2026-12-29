@@ -24,6 +24,7 @@
 #include "sapp_settings.h"
 #include "net_pick.h"
 #include "net_priv.h"
+#include "net_rpc.h"
 #include "net_c5_rule.h"
 
 static const char *TAG = "net";
@@ -692,7 +693,10 @@ void net_stop_for_launch(void)
         x->leave(x->ctx);
         vTaskDelay(pdMS_TO_TICKS(300));
     }
-    if (s_state != NET_OFF && !s_dead) {
+    /* A scan holds the C6 for seconds, and one that no longer answers for up to 30: then without a goodbye. It is
+     * switched off below anyway. */
+    bool talk = s_state != NET_OFF && !s_dead;
+    if (net_rpc_last(talk ? 2000 : 0) && talk) {
         s_want = false;
         esp_wifi_disconnect();
         esp_wifi_stop();
@@ -1492,6 +1496,15 @@ bool net_wifi_link(net_wifi_link_t *out)
 {
     memset(out, 0, sizeof(*out));
     net_radio_t r = net_wifi_radio();
+    static net_wifi_link_t s_seen;      /* the C6's, as last read */
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    if (r == NET_RADIO_C6 && net_rpc_busy()) {
+        /* A settings page asks from the UI's task, which must not stand still for a scan or for a C6 that hangs. */
+        taskENTER_CRITICAL(&mux);
+        *out = s_seen;
+        taskEXIT_CRITICAL(&mux);
+        return out->name && s_state == NET_CONNECTED && !strcmp(out->ssid, s_ssid);
+    }
     if (r == NET_RADIO_C6) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
@@ -1524,5 +1537,10 @@ bool net_wifi_link(net_wifi_link_t *out)
     out->radio = r;
     strlcpy(out->ssid, s_ssid, sizeof(out->ssid));
     out->phy_kbps = phy_kbps(out->wifi_gen, out->bandwidth);
+    if (r == NET_RADIO_C6) {
+        taskENTER_CRITICAL(&mux);
+        s_seen = *out;
+        taskEXIT_CRITICAL(&mux);
+    }
     return true;
 }

@@ -30,6 +30,16 @@ static esp_err_t c6_call(const char *w)
     return ESP_OK;
 }
 
+/* net_rpc.c: the turn on the C6, for this task alone from now on. */
+static bool s_c6_busy;
+bool net_rpc_last(uint32_t ms)
+{
+    s_waited_ms += s_c6_busy ? (int)ms : 0;
+    return !s_c6_busy;
+}
+
+bool net_rpc_busy(void) { return s_c6_busy; }
+
 esp_err_t esp_wifi_disconnect(void) { return c6_call("disconnect"); }
 esp_err_t esp_wifi_stop(void) { return c6_call("stop"); }
 esp_err_t esp_wifi_connect(void) { return c6_call("connect"); }
@@ -104,6 +114,7 @@ static void fresh(net_state_t st, bool dead)
     s_steps[0] = 0;
     s_waited_ms = 0;
     s_c6_on = s_handler = true;
+    s_c6_busy = false;
     s_state = st;
     s_dead = dead;
     s_leaving = false;
@@ -129,6 +140,18 @@ int main(void)
     net_stop_for_launch();
     fake_restart();
     CHECK(!strcmp(s_steps, "power-off power-on restart"));
+    CHECK(s_waited_ms < 500);
+
+    /* Another task's question holds the C6 (a scan, or it is dead): two seconds, then off without a goodbye. */
+    fresh(NET_CONNECTED, false);
+    s_c6_busy = true;
+    net_stop_for_launch();
+    fake_restart();
+    CHECK(!strcmp(s_steps, "power-off power-on restart"));
+    CHECK(s_waited_ms < 2500);
+    fresh(NET_OFF, true);
+    s_c6_busy = true;
+    net_stop_for_launch();
     CHECK(s_waited_ms < 500);
 
     /* Two radios, the C6 carrying the network: its cut link is no reason for the C5 to join (as the
