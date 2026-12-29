@@ -476,7 +476,7 @@ a cloud VM), without Tailscale. One peer, IPv4.
   wait for the peer rather than take the normal route; before that (waiting for the clock or the
   endpoint's address) they go the usual way. IPv6 entries and the `DNS` line are left out (names
   resolve through the local network's DNS, which with `0.0.0.0/0` should be on the local network). The peer's own name is
-  always looked up outside the tunnel.
+  first looked up outside the tunnel.
 - From the file it takes `PrivateKey`, `Address`, `PublicKey`, `PresharedKey`, `Endpoint`,
   `AllowedIPs` and `PersistentKeepalive` (default 25 s); it ignores `ListenPort`, `MTU`, `Table`,
   `SaveConfig`, `FwMark` and the `Pre`/`Post` hooks, and takes one `[Peer]`.
