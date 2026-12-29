@@ -235,7 +235,7 @@ token) keeps working when the Tab5 switches between the launcher and the app.
   32771: any other server of the app needs others (sapp_mirror has 8443 and 32770). The clock comes over from the launcher
   across the restart; sign-in needs it set.
 - Host tests: `test_webauth`, `test_remote` (the record), `test_json_flat` (the request parser),
-  `test_remote_feed` (positions and alerts), `test_remote_ask` and `test_page_leave` (a yes before leaving), `test_remote_badge` (the sign and the settings panel).
+  `test_remote_feed` (positions and alerts), `test_remote_ask`, `test_page_leave` and `test_remote_client` (a yes before leaving), `test_remote_badge` (the sign and the settings panel).
 
 ## C5 radio service
 

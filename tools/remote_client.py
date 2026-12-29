@@ -7,13 +7,15 @@
     remote_client.py HOST --fp HEX location 40.0 -100.0 --acc 8 --repeat 6
     remote_client.py HOST --fp HEX alerts --watch 60
     remote_client.py HOST --fp HEX start sentinel-tak
-    remote_client.py HOST --fp HEX return
+    remote_client.py HOST --fp HEX return           # exit code 3: the app asks first, and says why
+    remote_client.py HOST --fp HEX return --yes     # goes on when it asks (start and tour have it too)
     remote_client.py HOST --fp HEX check            # while an app runs: what must be refused is
     remote_client.py HOST --fp HEX tour sentinel-tak sentinel-cctv
 
 tour: from the launcher, start the first app, wait for it, start the second one from there, return to Sentinel, with one
 sign-in for all of it. Every command signs out at the end. The password is sent only to a device whose certificate
-has the fingerprint given with --fp. Exit code 0 when everything was as expected. Python 3.9 or later, no packages.
+has the fingerprint given with --fp. Exit code 0 when everything was as expected, 3 when an app would lose something by a
+return or a start and asks first (sapp_remote_set_busy(); it goes on running), 1 for everything else. Python 3.9 or later, no packages.
 """
 import argparse
 import getpass
@@ -29,7 +31,11 @@ import time
 class Refused(Exception):
     def __init__(self, status, text):
         super().__init__(f"{status}: {text}")
-        self.status = status
+        self.status, self.text = status, text
+
+
+class Asks(Refused):
+    """409 with "confirm": the app says what a return or a start would interrupt, and goes on with a yes."""
 
 
 class Pinned(http.client.HTTPSConnection):
@@ -53,6 +59,17 @@ class Pinned(http.client.HTTPSConnection):
 class Tab5:
     def __init__(self, host, port, fp):
         self.host, self.port, self.fp, self.token = host, port, fp, None
+        self.yes = False        # the answer when an app asks before a return or a start
+
+    def leave(self, path, body):
+        """A return or a start from an app. When it asks first: again with a yes, or Asks."""
+        try:
+            return self.call("POST", path, body)
+        except Asks as e:
+            if not self.yes:
+                raise
+            print(f"the app asks first: {e.text} Yes.", flush=True)
+            return self.call("POST", path, dict(body, confirm=True))
 
     def call(self, method, path, body=None, auth=True, timeout=15):
         c = Pinned(self.host, self.port, self.fp, timeout)
@@ -70,11 +87,14 @@ class Tab5:
         finally:
             c.close()
         if r.status >= 400:
+            asks = False
             try:
-                text = json.loads(text)["error"]
+                j = json.loads(text)
+                text = j["error"]
+                asks = r.status == 409 and j.get("confirm") is True
             except (ValueError, KeyError, TypeError):
                 pass
-            raise Refused(r.status, text)
+            raise (Asks if asks else Refused)(r.status, text)
         return json.loads(text) if text else {}
 
     def login(self, password):
@@ -97,7 +117,7 @@ class Tab5:
     def start(self, name):
         """From an app: by project or shown name. From the launcher: that app on flash, else in the library."""
         if self.info()["app"] != "launcher":
-            return self.call("POST", "/api/v1/apps/start", {"name": name})
+            return self.leave("/api/v1/apps/start", {"name": name})
         apps = [a for a in self.call("GET", "/api/v1/apps")["apps"] if name in (a.get("project"), a.get("name"))]
         if not apps:
             raise SystemExit(f"{name} is not on this Tab5")
@@ -184,8 +204,11 @@ def main():
     p.add_argument("--port", type=int, default=443)
     p.add_argument("--fp", help="the certificate's SHA-256, with or without colons")
     s = p.add_subparsers(dest="cmd", required=True)
-    for name in ("fp", "status", "return", "check"):
+    for name in ("fp", "status", "check"):
         s.add_parser(name)
+    yes = argparse.ArgumentParser(add_help=False)
+    yes.add_argument("--yes", action="store_true", help="go on when the app says that this would interrupt something")
+    s.add_parser("return", parents=[yes])
     q = s.add_parser("location")
     q.add_argument("lat", type=float)
     q.add_argument("lon", type=float)
@@ -195,8 +218,8 @@ def main():
     q = s.add_parser("alerts")
     q.add_argument("--watch", type=int, default=0, metavar="SECONDS")
     q.add_argument("--expect", type=int, default=0, metavar="N", help="fail with fewer alerts than this")
-    s.add_parser("start").add_argument("name")
-    q = s.add_parser("tour")
+    s.add_parser("start", parents=[yes]).add_argument("name")
+    q = s.add_parser("tour", parents=[yes])
     q.add_argument("first")
     q.add_argument("second")
     # A longitude such as -100.0 is a number, not an option: argparse accepts it as no option here looks like one.
@@ -204,6 +227,7 @@ def main():
 
     fp = a.fp.replace(":", "").lower() if a.fp else None
     t = Tab5(a.host, a.port, fp)
+    t.yes = getattr(a, "yes", False)
     if a.cmd == "fp":
         c = Pinned(a.host, a.port, None, 15)
         c.connect()
@@ -230,7 +254,7 @@ def main():
         elif a.cmd == "start":
             show(t.start(a.name))
         elif a.cmd == "return":
-            t.call("POST", "/api/v1/return", {})
+            t.leave("/api/v1/return", {})
             print(f"the launcher answers after {t.wait_for('launcher'):.0f} s")
         elif a.cmd == "check":
             bad = check(t)
@@ -238,7 +262,7 @@ def main():
             for name in (a.first, a.second):
                 t.start(name)
                 print(f"{name} answers after {t.wait_for(name):.0f} s; signed in still: {t.status()['app']['version']}")
-            t.call("POST", "/api/v1/return", {})
+            t.leave("/api/v1/return", {})
             print(f"the launcher answers after {t.wait_for('launcher'):.0f} s; signed in still: "
                   f"{t.status()['launcher']['version']}")
     finally:
@@ -252,6 +276,9 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except Asks as e:
+        print(f"the app asks first: {e.text} Send it again with --yes to go on.", file=sys.stderr)
+        sys.exit(3)
     except Refused as e:
         sys.exit(f"refused, {e}")
     except (OSError, http.client.HTTPException) as e:

@@ -25,9 +25,16 @@ Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "
    place free (x 24 to 130, y 0 to 16). It is on `lv_layer_sys()`: leave that layer's children alone. An app that draws the panel itself
    under `gfx_pause(true)` (an emulator, say) never shows it: draw a sign of its own while `sapp_remote_active()`.
 8. **Work that a return would interrupt** (a recording, a series, a transfer): `sapp_remote_set_busy(fn)` (since v0.37.0). `fn` writes one
-   short sentence with what is running and how far it is, and returns true; false while nothing is. Browser and phone show it and
-   ask before they return or start another app. Without it they leave at once. The exit functions still have to save what they can: a yes
-   comes at any moment.
+   short sentence with what is running and how far it is, and returns true; false while nothing is. The web page shows it and
+   asks before it returns or starts another app. Without a callback it leaves at once. The exit functions still have to save what they can: a
+   yes comes at any moment.
+   - **When:** only after a launcher with the v0.37.0 page is out. A page opened from an older launcher keeps that launcher's script when the
+     Tab5 switches to the app. It shows the sentence as an error and has no way to say yes until it is reloaded.
+   - **The phone:** the Android app v0.2.0 shows the sentence as an error and cannot say yes. While the app is busy, it can
+     neither return nor start another app from there.
+   - **In `fn`:** it runs on the web server's task and holds up every other request, so it returns soon. Never `gfx_lock()` there, only
+     `gfx_lock_timeout()`. If that gives up, return true (leave the text empty, a general sentence is sent), never false: not knowing is a
+     reason to ask.
 9. **Ports:** 443 and control port 32771 are taken: a second HTTPS server with either does not start (sapp_mirror has 8443 and 32770).
 10. **Stopping** is not needed on the way out. `sapp_remote_stop()` waits for requests that may wait for `gfx_lock`: never call it
    while holding that, so not from an LVGL callback or an `/app/` handler. All `sapp_on_exit()` functions together must take under 20 s:
@@ -50,9 +57,12 @@ with `info` on the console (`heap_internal`, `largest_dma`, `heap_psram`), off a
 ## What to test
 
 - `tools/remote_client.py`: `check` (what must be refused without sign-in is), `tour` (there and back with one sign-in), `alerts`, `location`.
+- With `sapp_remote_set_busy()`, while something runs that a return would interrupt: `remote_client.py ... return` and `... start NAME` end with exit
+  code 3 and the app's sentence, and the app runs on; with `--yes` they go through. The same in the web page, loaded from this app: No, then Yes.
+  The Android app v0.2.0 only shows the sentence.
 - Web control off: port 443 refuses the connection, and an alert in the app does no harm.
 - With a session open: the Tab5 Keyboard still works in the app and its dialogs, a video window goes on, the sign shows, and End sessions in the settings signs everyone out.
-- Return and start from the phone while the app is busy, 5 times each; no crash record.
+- Return and start from the phone while the app has much to do but nothing to ask about, 5 times each; no crash record.
 
 ## Apps with a web server of their own
 

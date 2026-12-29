@@ -83,8 +83,10 @@ void sapp_remote_headers(httpd_req_t *req);
  * What a return or a start from a browser or the phone would interrupt right now: true and a short sentence in `text`
  * (cap 161 bytes with the NUL; UTF-8), "A series is running, 120 of 400 pictures.", or false for nothing. The client
  * shows it and asks. It is only a question: with a yes the app leaves as always, exit functions and all. Called on the
- * server's task for each such request, so it returns soon; it may take gfx_lock with gfx_lock_timeout(). Not
- * for Return to Sentinel on the screen, where the app asks itself. NULL: none. Any task. Since v0.37.0.
+ * server's task for each such request, so it returns soon. Never gfx_lock() in it, only gfx_lock_timeout(); when that gives up,
+ * return true (`text` may stay empty: a general sentence is sent), never false. Clients that cannot say yes, such as a page
+ * opened from an older launcher, cannot leave while it returns true (docs/adopting-sapp-remote.md). Not for Return to
+ * Sentinel on the screen, where the app asks itself. NULL: none. Any task. Since v0.37.0.
  */
 typedef bool (*sapp_remote_busy_t)(char *text, size_t cap);
 void sapp_remote_set_busy(sapp_remote_busy_t fn);
