@@ -117,6 +117,8 @@ jobs:
       matrix:
         idf: [v5.4.1, v6.1.1]
     container: espressif/idf:${{ matrix.idf }}
+    env:
+      IDF_RELEASE: ${{ matrix.idf }}
     steps:
       - uses: actions/checkout@v4
       - name: Build test_apps/wraps
@@ -125,6 +127,17 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh"
           idf.py -B build build
+          # tab5_board/crypto_clock.c: in with ESP-IDF 6, and called instead of ESP-IDF's function; not there with 5.
+          n=$(riscv32-esp-elf-nm build/wraps.elf | grep -c ' T __wrap_esp_clk_tree_initialize$' || true)
+          want=$([ "${IDF_RELEASE%%.*}" = v5 ] && echo 0 || echo 1)
+          echo "crypto clock wrapper: $n, expected $want"
+          test "$n" = "$want"
+          if [ "$want" = 1 ]; then
+            riscv32-esp-elf-objdump -d --no-show-raw-insn build/wraps.elf > build/wraps.dis
+            calls() { grep -E "^[0-9a-f]+:.*(jal|jalr|call|j|tail).*<$1>" build/wraps.dis | wc -l; }
+            echo "calls: wrapper $(calls __wrap_esp_clk_tree_initialize), ESP-IDF's own $(calls esp_clk_tree_initialize)"
+            test "$(calls __wrap_esp_clk_tree_initialize)" -ge 1
+          fi
 
   # Apps are released with 6.1.1. The versions and what uses each: README.md, "Supported ESP-IDF versions".
   build-all-idf611:

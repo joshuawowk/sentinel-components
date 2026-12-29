@@ -351,6 +351,10 @@ foreach(ms 2000 0)
     target_include_directories(test_sd_retry_${ms} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board)
     add_test(NAME test_sd_retry_${ms} COMMAND test_sd_retry_${ms})
 endforeach()
+# The crypto block's clock at an early reset (crypto_clock.c, included; ESP-IDF 6 only).
+add_executable(test_crypto_clock test_crypto_clock.c)
+target_include_directories(test_crypto_clock PRIVATE ${CMAKE_CURRENT_LIST_DIR}/cryptoclock)
+add_test(NAME test_crypto_clock COMMAND test_crypto_clock)
 # The one shutdown handler these components share (shutdown.c), over a copy of ESP-IDF's table of five.
 add_executable(test_bus_quiet test_bus_quiet.c)
 target_include_directories(test_bus_quiet PRIVATE ${CMAKE_CURRENT_LIST_DIR}/exit/stub)
