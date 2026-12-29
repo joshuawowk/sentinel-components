@@ -139,6 +139,28 @@ jobs:
             test "$(calls __wrap_esp_clk_tree_initialize)" -ge 1
           fi
 
+  # Without the wrappers, hardware loops lose turns and nothing says so (sapp_core/hwloop_trap.S): they must be linked and called.
+  hwloop-trap:
+    name: Hardware loops keep their turns (ESP-IDF ${{ matrix.idf }}, link check)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        idf: [v5.4.1, v6.1.1]
+    container: espressif/idf:${{ matrix.idf }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_apps/hwloop_trap
+        shell: bash
+        working-directory: test_apps/hwloop_trap
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -B build build
+          riscv32-esp-elf-objdump -d --no-show-raw-insn build/sentinel-hwloop-trap.elf > build/app.dis
+          body() { sed -n "/<$1>:\$/,/^\$/p" build/app.dis; }
+          body _interrupt_handler | grep -q "<__wrap_rtos_int_exit>"
+          body __wrap_rtos_int_exit | grep -q "<rtos_int_exit>"
+          body __wrap__panic_handler | grep -q "<_panic_handler>"
+
   # Apps are released with 6.1.1. The versions and what uses each: README.md, "Supported ESP-IDF versions".
   build-all-idf611:
     name: Build every component (ESP-IDF v6.1.1, esp32p4)

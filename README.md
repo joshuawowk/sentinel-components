@@ -580,6 +580,18 @@ three faults around it; an app has nothing to set.
   `the chip's DMA bus was dead at the start`. `esp_reset_reason()` keeps the reason from before (`bus_quiet.c`).
 - **Test:** `tests/host/test_bus_quiet.c`, `test_sd_bus.c`, `test_sd_wake.c`; on a Tab5 `test_apps/sd_stress`.
 
+## Hardware loops on the ESP32-P4
+
+- On chips before revision v3.0 (all Tab5s so far) a hardware loop (`esp.lp.setup`) can lose a turn: when its last instruction needs the
+  vector unit or the FPU while that unit is switched off after an interrupt. Nothing reports it, and the result is wrong. ESP-IDF 5.4.1 to
+  6.1.1 do nothing about it.
+- **Hit by it:** esp-dl, whose loops all end in a vector instruction, so a model gave another answer for the same picture now and then.
+- `sapp_core/hwloop_trap.S` prevents it in every app with `sapp_core`. Nothing to call or to set. It wraps ESP-IDF's `rtos_int_exit` and
+  `_panic_handler` at link time, so an app cannot wrap these two itself.
+- **Not covered:** ESP-IDF doesn't save the vector unit's CFG register (rounding, misaligned access) at a task switch. Don't let two tasks on
+  one core use different values, for example a model and a vector routine that sets its own rounding.
+- **Test:** `test_apps/hwloop_trap` on a Tab5; `-D FIX=0` shows the fault.
+
 ## Failed LVGL assertions
 
 LVGL checks its arguments and its allocations (a NULL object, no memory). Its own answer to a failed check is

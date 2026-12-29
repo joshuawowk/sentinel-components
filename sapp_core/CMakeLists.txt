@@ -1,4 +1,4 @@
-idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "authlock.c" "sdcfg.c" "app_info.c" "handoff.c" "shared/sn_shared.c" "shared/sn_handoff.c"
+idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "authlock.c" "sdcfg.c" "app_info.c" "handoff.c" "hwloop_trap.S" "shared/sn_shared.c" "shared/sn_handoff.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "shared"
                        REQUIRES esp_system
@@ -9,6 +9,11 @@ idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_l
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
 # The way back to the launcher ends in a core reset of the app's own (sapp.c).
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_restart_noos")
+
+# Hardware loops keep their turns over interrupts, on chips before v3.0 (hwloop_trap.S).
+if(CONFIG_IDF_TARGET_ESP32P4 AND CONFIG_SOC_CPU_HAS_HWLOOP AND CONFIG_ESP32P4_REV_MIN_FULL LESS 300)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=_panic_handler" "-Wl,--wrap=rtos_int_exit" "-u __wrap_rtos_int_exit")
+endif()
 
 # Sentinel app information (app_info.c): the asset defaults to "<project name>.bin" (a string
 # literal is needed, so it is chosen here), and the linker must keep the struct although
