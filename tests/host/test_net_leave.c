@@ -80,6 +80,25 @@ EventBits_t xEventGroupSetBits(EventGroupHandle_t g, EventBits_t b) { (void)g; r
 EventBits_t xEventGroupClearBits(EventGroupHandle_t g, EventBits_t b) { (void)g; return b; }
 int64_t esp_timer_get_time(void) { return 1000000 + (int64_t)s_waited_ms * 1000; }
 
+/* The app's name and id, and what the network is told. */
+static const sapp_info_t *s_app;
+static char s_mdns_host[40], s_mdns_name[64];
+const sapp_info_t *sapp_info(void) { return s_app; }
+bool cfg_get_str(const char *key, char *out, size_t len) { (void)key; (void)len; out[0] = 0; return false; }
+esp_err_t mdns_init(void) { return ESP_OK; }
+esp_err_t mdns_hostname_set(const char *h) { snprintf(s_mdns_host, sizeof(s_mdns_host), "%s", h); return ESP_OK; }
+esp_err_t mdns_instance_name_set(const char *n) { snprintf(s_mdns_name, sizeof(s_mdns_name), "%s", n); return ESP_OK; }
+void net_eth_mdns_ready(void) {}
+void net_extra_mdns_ready(void) {}
+static bool named(const sapp_info_t *app, const char *host, const char *name)
+{
+    s_app = app;
+    s_host[0] = 0;
+    s_mdns_started = false;
+    net_mdns_start();
+    return !strcmp(s_mdns_host, host) && !strcmp(s_mdns_name, name);
+}
+
 static void fresh(net_state_t st, bool dead)
 {
     s_steps[0] = 0;
@@ -147,5 +166,10 @@ int main(void)
     CHECK(join("net", "password") == ESP_OK && !strcmp(s_steps, "connect"));
     CHECK(s_asked.sta.scan_method == WIFI_ALL_CHANNEL_SCAN && s_asked.sta.sort_method == WIFI_CONNECT_AP_BY_SIGNAL);
     CHECK(s_asked.sta.failure_retry_cnt == 2);
+
+    /* The names on the network, also of an app that has set none (issue 189). */
+    CHECK(named(&(sapp_info_t){.name = "Sentinel TAK", .id = "tak"}, "sentinel-tak", "Sentinel TAK"));
+    CHECK(named(NULL, "sentinel-tab5", "sentinel-tab5"));
+    CHECK(named(&(sapp_info_t){.name = "", .id = ""}, "sentinel-tab5", "sentinel-tab5"));
     return DONE();
 }

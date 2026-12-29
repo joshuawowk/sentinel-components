@@ -269,5 +269,18 @@ int main(void)
     /* An exit function that leaves by itself does not wait for itself. */
     LEAVE(sapp_on_exit(leaves_again); sapp_return_to_launcher());
     STEPS(CAM "again erase-otadata " UI "delay restart " QUIET "cpu-reset");
+    /* The app's info: copied, cut to size, and left alone by a NULL. */
+    CHECK(sapp_info() == NULL);
+    char name[80] = "MeshCore Messenger", id[40] = "meshcore";
+    sapp_set_info(&(sapp_info_t){.name = name, .id = id});
+    memset(name, 'x', sizeof(name) - 1);
+    memset(id, 'y', sizeof(id) - 1);
+    CHECK(sapp_info() && !strcmp(sapp_info()->name, "MeshCore Messenger") && !strcmp(sapp_info()->id, "meshcore"));
+    sapp_set_info(NULL);
+    CHECK(sapp_info() && !strcmp(sapp_info()->id, "meshcore"));
+    sapp_set_info(&(sapp_info_t){.name = name, .id = id});
+    CHECK(strlen(sapp_info()->name) == 47 && strlen(sapp_info()->id) == 23);
+    sapp_set_info(&(sapp_info_t){0});
+    CHECK(sapp_info() && !sapp_info()->name[0] && !sapp_info()->id[0]);
     return DONE();
 }

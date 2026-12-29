@@ -421,7 +421,8 @@ const char *net_hostname(void)
 {
     if (!s_host[0]) {
         if (!cfg_get_str("hostname", s_host, sizeof(s_host)) || !s_host[0]) {
-            snprintf(s_host, sizeof(s_host), "sentinel-%s", sapp_info()->id);
+            const sapp_info_t *i = sapp_info();     /* NULL in an app that called neither sapp_init() nor sapp_set_info() */
+            snprintf(s_host, sizeof(s_host), "sentinel-%s", i && i->id[0] ? i->id : "tab5");
         }
     }
     return s_host;
@@ -439,7 +440,8 @@ void net_mdns_start(void)
     }
     s_mdns_started = true;
     mdns_hostname_set(net_hostname());
-    mdns_instance_name_set(sapp_info()->name);
+    const sapp_info_t *i = sapp_info();
+    mdns_instance_name_set(i && i->name[0] ? i->name : net_hostname());
     ESP_LOGI(TAG, "mDNS: %s.local", net_hostname());
     net_eth_mdns_ready();       /* Ethernet may have had its address before mDNS was up */
     net_extra_mdns_ready();     /* and so may an extra interface */

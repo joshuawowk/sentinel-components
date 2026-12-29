@@ -4,7 +4,8 @@
  * sapp_remote_start() answers at the same address, with the same certificate, password and
  * sessions, so a browser keeps working across the switch:
  *
- *   GET  /api/v1/info            {"api": 1, "app": <project name>, "name", "wait_s"}
+ *   GET  /api/v1/info            {"api": 1, "app": <project name>, "name", "wait_s"}; the name is the project name
+ *                                 too when the app has set none (sapp_init(), sapp_set_info())
  *   POST /api/v1/login, /logout, GET /api/v1/session    as the launcher's
  *   GET  /api/v1/status          {"app": {"project", "name", "version", "uptime_s", "time",
  *                                 "pages", "location", "alert_seq"},

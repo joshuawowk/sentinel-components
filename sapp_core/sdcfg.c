@@ -121,7 +121,12 @@ static void blank_range(FILE *f, long from, long to, long resume)
 int sapp_sdcfg_import(const char *mount)
 {
     char path[96], done[104];
-    snprintf(path, sizeof(path), "%s/sentinel/%s.ini", mount, sapp_info()->id);
+    const sapp_info_t *i = sapp_info();
+    if (!i || !i->id[0]) {
+        ESP_LOGW(TAG, "no app id (sapp_init() or sapp_set_info()): no settings file to look for");
+        return 0;
+    }
+    snprintf(path, sizeof(path), "%s/sentinel/%s.ini", mount, i->id);
     FILE *f = fopen(path, "r+");
     if (!f) {
         return 0;
