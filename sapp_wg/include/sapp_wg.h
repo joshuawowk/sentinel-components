@@ -9,7 +9,7 @@
  * does not answer, so lab traffic does not fall back to the normal route; before that (while
  * waiting for the clock or the endpoint's address) it goes the usual way. IPv4 only; host
  * names resolve through the local network's DNS (a DNS line in the configuration is not used).
- * The peer's own name is always looked up outside the tunnel.
+ * The peer's own name is first looked up outside the tunnel.
  *
  * Set up, either:
  *  - a wg-quick file: `wg import [FILE]` (default /sdcard/sentinel/wg0.conf). The settings are
