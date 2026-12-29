@@ -580,6 +580,26 @@ three faults around it; an app has nothing to set.
   `the chip's DMA bus was dead at the start`. `esp_reset_reason()` keeps the reason from before (`bus_quiet.c`).
 - **Test:** `tests/host/test_bus_quiet.c`, `test_sd_bus.c`, `test_sd_wake.c`; on a Tab5 `test_apps/sd_stress`.
 
+## Hardware loops on the ESP32-P4
+
+- On ESP32-P4 chips before revision v3.0 (all Tab5s so far) a hardware loop (`esp.lp.setup`) can lose a turn: when its last instruction
+  needs the vector unit or the FPU while that unit is switched off after an interrupt. Nothing reports it, and the result is wrong. ESP-IDF
+  6.1 and 6.1.1 do nothing about it.
+- **Hit by it:** esp-dl, whose loops end in a vector instruction, so a model gives another answer for the same picture now and then.
+- **An app with esp-dl** sets `CONFIG_SAPP_HWLOOP_FIX=y`. It is off by default, and other apps don't need it. `sapp_core/hwloop_trap.S` then
+  wraps ESP-IDF's `rtos_int_exit` and `_panic_handler` at link time, so the app cannot wrap these two itself.
+- **ESP-IDF versions:** 6.1 and 6.1.1 only. The build stops with any other from 6.1 on, until somebody has checked it
+  (`sapp_core/CMakeLists.txt` says how).
+- **ESP-IDF 5.4.1 isn't safe for hardware loops or vector code in more than one task**, and the option doesn't exist there. After an
+  interrupt without a task switch it doesn't save the loop registers again at the next one; at a task switch it doesn't save the vector
+  register q3, and it brings SAR and FFT_BIT_WIDTH back swapped (its `portasm.S`).
+- **Not tested on v3.x chips:** a build for v3.0 and later leaves the wrappers out and says so.
+- **One turn can still get lost:** when an interrupt arrives exactly at the loop's last instruction and that instruction would have been the
+  task's first use of the unit since it was switched off outside the loop. Using the unit just before the loop, as esp-dl does, avoids it.
+- **Not covered:** ESP-IDF doesn't save the vector unit's CFG register (rounding, misaligned access) at a task switch. Don't let two tasks on
+  one core use different values, for example a model and a vector routine that sets its own rounding.
+- **Test:** `test_apps/hwloop_trap` on a Tab5; `-D FIX=0` shows the fault.
+
 ## Failed LVGL assertions
 
 LVGL checks its arguments and its allocations (a NULL object, no memory). Its own answer to a failed check is
