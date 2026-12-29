@@ -50,7 +50,7 @@ set_tests_properties(test_gfx_lock PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 add_executable(test_net_rpc test_net_rpc.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net/net_rpc.c ${RTOS}/tasks.c ${RTOS}/queue.c
                ${RTOS}/list.c ${RTOS}/portable/MemMang/heap_3.c ${RTOS}/portable/ThirdParty/GCC/Posix/port.c
                ${RTOS}/portable/ThirdParty/GCC/Posix/utils/wait_for_event.c)
-target_include_directories(test_net_rpc PRIVATE ${CMAKE_CURRENT_LIST_DIR}/net_rpc ${CMAKE_CURRENT_LIST_DIR}/gfxlock
+target_include_directories(test_net_rpc PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net ${CMAKE_CURRENT_LIST_DIR}/net_rpc ${CMAKE_CURRENT_LIST_DIR}/gfxlock
                            ${RTOS}/include ${RTOS}/portable/ThirdParty/GCC/Posix ${RTOS}/portable/ThirdParty/GCC/Posix/utils)
 target_compile_options(test_net_rpc PRIVATE -fno-sanitize=all -Wno-error)
 target_link_options(test_net_rpc PRIVATE -fno-sanitize=all)

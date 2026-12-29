@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 #define SUCCESS 0
+#define FAILURE (-1)
 typedef struct Ctrl_cmd_t {
     uint16_t msg_id;
     uint32_t uid;

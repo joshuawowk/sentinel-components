@@ -24,6 +24,7 @@
 #include "sapp_settings.h"
 #include "net_pick.h"
 #include "net_priv.h"
+#include "net_rpc.h"
 #include "net_c5_rule.h"
 
 static const char *TAG = "net";
@@ -692,7 +693,10 @@ void net_stop_for_launch(void)
         x->leave(x->ctx);
         vTaskDelay(pdMS_TO_TICKS(300));
     }
-    if (s_state != NET_OFF && !s_dead) {
+    /* A scan holds the C6 for seconds, and one that no longer answers for up to 30: then without a goodbye. It is
+     * switched off below anyway. */
+    bool talk = s_state != NET_OFF && !s_dead;
+    if (net_rpc_last(talk ? 2000 : 0) && talk) {
         s_want = false;
         esp_wifi_disconnect();
         esp_wifi_stop();
