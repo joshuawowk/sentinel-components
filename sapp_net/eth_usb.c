@@ -8,6 +8,8 @@
  *             (control transfers, reading configuration descriptors) happens here, never in
  *             eth-cli, which must keep running for those to complete.
  *   tcpip     calls eth_transmit() for every outgoing frame; it never waits
+ *   any other task may send a frame of its own with net_eth_send_raw(), through the same transfers.
+ *   An app's receive hook (net_eth_set_rx_hook) runs in eth-cli, with no lock held
  * One adapter is used at a time; others are left alone.
  *
  * Callbacks hand work to the worker through flags (new device addresses, "our device is
@@ -60,6 +62,8 @@ static const char *TAG = "eth";
 #define LINK_ASSUME_MS  2500        /* no link notification by then: assume the link is up */
 #define MAX_LEARNED     8
 #define RECOVER_LIMIT   10          /* endpoint recoveries per minute before giving up */
+#define BUSY_TRIES      5           /* more tries, a second apart, when another driver has the adapter's interfaces */
+#define BUSY_WAIT_US    1000000
 
 /* CDC class requests */
 #define REQ_SET_ETH_PACKET_FILTER   0x43
@@ -112,6 +116,10 @@ static volatile bool s_up;              /* running: transfers may be submitted *
 static volatile bool s_paused;          /* endpoints being recovered: submit nothing */
 static volatile bool s_link;
 static bool s_link_known;
+static bool s_busy;                     /* the last bring_up() failed because an interface was taken */
+static uint8_t s_retry_addr;
+static int s_retry_left;
+static int64_t s_retry_us;
 static int64_t s_link_deadline;
 static uint16_t s_seq;
 static int64_t s_recover_window;
@@ -127,12 +135,51 @@ static volatile net_eth_state_t s_state;
 static char s_ip[16];
 static char s_name[64];
 static volatile int s_mbps;
-static volatile uint32_t s_rx_frames, s_tx_frames, s_tx_drops, s_rx_bad, s_recoveries;
+static volatile uint32_t s_rx_frames, s_tx_frames, s_tx_drops, s_rx_bad, s_recoveries, s_link_changes;
+static volatile bool s_link_assumed;     /* the link is up because the adapter never said anything about it */
+static portMUX_TYPE s_diag_mux = portMUX_INITIALIZER_UNLOCKED;  /* what other tasks set and read as a whole: */
+static net_eth_rx_hook_t s_hook;        /* net_eth_set_rx_hook() */
+static void *s_hook_ctx;
+static int64_t s_link_us;               /* when s_link last changed */
 
 net_eth_state_t net_eth_state(void) { return s_state; }
 const char *net_eth_name(void) { return s_name; }
 int net_eth_mbps(void) { return s_mbps; }
 void net_eth_ip(char out[16]) { strlcpy(out, s_state == NET_ETH_UP ? s_ip : "", 16); }
+esp_netif_t *net_eth_netif(void) { return s_netif; }
+
+void net_eth_mac(uint8_t mac[6])
+{
+    portENTER_CRITICAL(&s_diag_mux);
+    memcpy(mac, s_mac, 6);
+    portEXIT_CRITICAL(&s_diag_mux);
+}
+
+static void set_mac(const uint8_t mac[6])
+{
+    portENTER_CRITICAL(&s_diag_mux);
+    memcpy(s_mac, mac, 6);
+    portEXIT_CRITICAL(&s_diag_mux);
+}
+
+void net_eth_counters(net_eth_counters_t *out)
+{
+    *out = (net_eth_counters_t){.rx_frames = s_rx_frames, .tx_frames = s_tx_frames, .tx_drops = s_tx_drops,
+                                .rx_bad = s_rx_bad, .recoveries = s_recoveries};
+    portENTER_CRITICAL(&s_diag_mux);
+    out->link_changes = s_link_changes;
+    out->link_changed_us = s_link_us;
+    out->link_assumed = s_link_assumed;
+    portEXIT_CRITICAL(&s_diag_mux);
+}
+
+void net_eth_set_rx_hook(net_eth_rx_hook_t hook, void *ctx)
+{
+    portENTER_CRITICAL(&s_diag_mux);
+    s_hook = hook;
+    s_hook_ctx = ctx;
+    portEXIT_CRITICAL(&s_diag_mux);
+}
 
 static void wake(void)
 {
@@ -335,6 +382,10 @@ static void link_set(bool up)
      * thread, which may be waiting for s_lock in eth_transmit. */
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_link = up;
+    portENTER_CRITICAL(&s_diag_mux);
+    s_link_changes++;
+    s_link_us = esp_timer_get_time();
+    portEXIT_CRITICAL(&s_diag_mux);
     if (up) {
         s_state = NET_ETH_DHCP;
     } else {
@@ -363,6 +414,13 @@ static void deliver(const uint8_t *frame, size_t len, void *ctx)
     if (len < 14 || len > 1600) {
         s_rx_bad++;
         return;
+    }
+    portENTER_CRITICAL(&s_diag_mux);
+    net_eth_rx_hook_t hook = s_hook;
+    void *hook_ctx = s_hook_ctx;
+    portEXIT_CRITICAL(&s_diag_mux);
+    if (hook) {
+        hook(frame, len, hook_ctx);
     }
     /* PSRAM when there is some: internal RAM is what the H.264 encoder runs short of */
     void *p = heap_caps_malloc_prefer(len, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
@@ -476,6 +534,18 @@ out:
         s_tx_drops++;
     }
     return ret;
+}
+
+esp_err_t net_eth_send_raw(const uint8_t *frame, size_t len)
+{
+    if (!frame || len < 14 || len > 1514) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (!s_lock || !s_up || !s_link) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* eth_transmit copies the frame into a transfer and drops it when none is free */
+    return eth_transmit(NULL, (void *)frame, len);
 }
 
 static void ctrl_cb(usb_transfer_t *t)
@@ -605,6 +675,7 @@ static void teardown(void)
     }
     tell(false);
     s_link_known = false;
+    s_link_assumed = false;
     s_paused = false;
     s_need_recover = false;
     atomic_store(&s_link_ev, -1);
@@ -754,10 +825,12 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
         goto fail;
     }
     if (usb_host_interface_claim(s_client, dev, s_f.ctrl_if, 0) != ESP_OK) {
+        s_busy = true;
         goto fail;
     }
     s_claimed_ctrl = true;
     if (usb_host_interface_claim(s_client, dev, s_f.data_if, s_f.data_alt) != ESP_OK) {
+        s_busy = true;
         goto fail;
     }
     s_claimed_data = true;
@@ -765,21 +838,23 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
     /* The adapter's own address: in ECM and NCM the host uses the device's MAC as its own,
      * and the adapter's filter passes frames for it. */
     bool own_mac = false;
+    uint8_t mac[6];
     if (s_f.mac_str) {
         uint8_t sd[64];
         size_t got = 0;
         if (ctrl(dev, 0x80, USB_B_REQUEST_GET_DESCRIPTOR, (uint16_t)(USB_W_VALUE_DT_STRING << 8 | s_f.mac_str), 0x0409, sd,
                  sizeof(sd), &got) == ESP_OK) {
-            own_mac = ethp_parse_mac(sd, got, s_mac);
+            own_mac = ethp_parse_mac(sd, got, mac);
         }
     }
     if (s_broken) {
         goto fail;
     }
     if (!own_mac) {
-        esp_read_mac(s_mac, ESP_MAC_ETH);
-        ESP_LOGW(TAG, "no MAC address from the adapter: using " MACSTR " and a promiscuous filter", MAC2STR(s_mac));
+        esp_read_mac(mac, ESP_MAC_ETH);
+        ESP_LOGW(TAG, "no MAC address from the adapter: using " MACSTR " and a promiscuous filter", MAC2STR(mac));
     }
+    set_mac(mac);
 
     size_t in_size = 1536;      /* ECM: one frame per transfer, a multiple of 512 */
     if (s_f.proto == ETHP_NCM) {
@@ -863,13 +938,14 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
     xSemaphoreGive(s_lock);
     s_state = NET_ETH_NO_LINK;
     s_link_known = false;
+    s_link_assumed = false;
     s_link_deadline = esp_timer_get_time() + (int64_t)LINK_ASSUME_MS * 1000;
     submit_in();
     ESP_LOGI(TAG, "adapter up, MAC " MACSTR, MAC2STR(s_mac));
     return true;
 
 fail:
-    ESP_LOGE(TAG, "could not bring the adapter up");
+    ESP_LOGE(TAG, "could not bring the adapter up%s", s_busy ? ": another driver has it" : "");
     teardown();
     return false;
 }
@@ -945,6 +1021,35 @@ static void probe(uint8_t addr)
     reenumerate();
 }
 
+/* A device that has just arrived. When another USB driver of the app has the adapter's interfaces (a serial driver that
+ * tried every device, say), it may let go of them: look again a few times instead of waiting for a replug. */
+static void probe_new(uint8_t addr)
+{
+    s_busy = false;
+    probe(addr);
+    if (s_busy) {
+        s_retry_addr = addr;
+        s_retry_left = BUSY_TRIES;
+        s_retry_us = esp_timer_get_time() + BUSY_WAIT_US;
+    }
+}
+
+static void probe_again(void)
+{
+    if (s_retry_left <= 0 || esp_timer_get_time() < s_retry_us) {
+        return;
+    }
+    s_retry_left--;
+    s_busy = false;
+    probe(s_retry_addr);            /* does nothing when the device has left or another adapter is in use */
+    s_retry_us = esp_timer_get_time() + BUSY_WAIT_US;
+    if (!s_busy) {
+        s_retry_left = 0;
+    } else if (!s_retry_left) {
+        ESP_LOGE(TAG, "another driver keeps the adapter: replug it to try again");
+    }
+}
+
 static void client_cb(const usb_host_client_event_msg_t *msg, void *arg)
 {
     (void)arg;
@@ -985,20 +1090,23 @@ static void worker_task(void *arg)
             portEXIT_CRITICAL(&s_ev_mux);
             for (int b = 0; m; b++, m >>= 1) {
                 if (m & 1) {
-                    probe((uint8_t)(w * 32 + b));
+                    probe_new((uint8_t)(w * 32 + b));
                 }
             }
         }
+        probe_again();
         if (s_need_recover) {
             recover();
         }
         int l = atomic_exchange(&s_link_ev, -1);
         if (l >= 0 && s_up) {
             s_link_known = true;
+            s_link_assumed = false;
             link_set(l != 0);
         }
         if (s_up && !s_link_known && esp_timer_get_time() > s_link_deadline) {
             s_link_known = true;    /* some adapters never notify: assume a link */
+            s_link_assumed = true;
             link_set(true);
         }
         tell(s_state == NET_ETH_UP);    /* re-sends what a full event queue may have dropped */
@@ -1068,6 +1176,11 @@ static void cmd_eth(int argc, char **argv)
         strcpy(learned, "-");
     }
     console_line("learned %s%s", learned, s_broken ? "  (stopped after a stuck transfer: restart)" : "");
+    net_eth_counters_t c;
+    net_eth_counters(&c);
+    console_line("link changes %lu, last %lld s ago%s", (unsigned long)c.link_changes,
+                 c.link_changes ? (long long)((esp_timer_get_time() - c.link_changed_us) / 1000000) : -1LL,
+                 c.link_assumed ? "  (assumed up: the adapter does not report its link)" : "");
     console_ok("eth %s ip %s mbps %d mac " MACSTR " adapter \"%s\" rx %lu tx %lu tx_drop %lu rx_bad %lu recover %lu",
                names[s_state], s_state == NET_ETH_UP ? s_ip : "-", s_mbps, MAC2STR(s_mac), s_name,
                (unsigned long)s_rx_frames, (unsigned long)s_tx_frames, (unsigned long)s_tx_drops,
