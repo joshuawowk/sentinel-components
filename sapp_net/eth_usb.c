@@ -62,6 +62,8 @@ static const char *TAG = "eth";
 #define LINK_ASSUME_MS  2500        /* no link notification by then: assume the link is up */
 #define MAX_LEARNED     8
 #define RECOVER_LIMIT   10          /* endpoint recoveries per minute before giving up */
+#define BUSY_TRIES      5           /* more tries, a second apart, when another driver has the adapter's interfaces */
+#define BUSY_WAIT_US    1000000
 
 /* CDC class requests */
 #define REQ_SET_ETH_PACKET_FILTER   0x43
@@ -114,6 +116,10 @@ static volatile bool s_up;              /* running: transfers may be submitted *
 static volatile bool s_paused;          /* endpoints being recovered: submit nothing */
 static volatile bool s_link;
 static bool s_link_known;
+static bool s_busy;                     /* the last bring_up() failed because an interface was taken */
+static uint8_t s_retry_addr;
+static int s_retry_left;
+static int64_t s_retry_us;
 static int64_t s_link_deadline;
 static uint16_t s_seq;
 static int64_t s_recover_window;
@@ -669,6 +675,7 @@ static void teardown(void)
     }
     tell(false);
     s_link_known = false;
+    s_link_assumed = false;
     s_paused = false;
     s_need_recover = false;
     atomic_store(&s_link_ev, -1);
@@ -818,10 +825,12 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
         goto fail;
     }
     if (usb_host_interface_claim(s_client, dev, s_f.ctrl_if, 0) != ESP_OK) {
+        s_busy = true;
         goto fail;
     }
     s_claimed_ctrl = true;
     if (usb_host_interface_claim(s_client, dev, s_f.data_if, s_f.data_alt) != ESP_OK) {
+        s_busy = true;
         goto fail;
     }
     s_claimed_data = true;
@@ -936,7 +945,7 @@ static bool bring_up(usb_device_handle_t dev, const usb_device_desc_t *dd)
     return true;
 
 fail:
-    ESP_LOGE(TAG, "could not bring the adapter up");
+    ESP_LOGE(TAG, "could not bring the adapter up%s", s_busy ? ": another driver has it" : "");
     teardown();
     return false;
 }
@@ -1012,6 +1021,35 @@ static void probe(uint8_t addr)
     reenumerate();
 }
 
+/* A device that has just arrived. When another USB driver of the app has the adapter's interfaces (a serial driver that
+ * tried every device, say), it may let go of them: look again a few times instead of waiting for a replug. */
+static void probe_new(uint8_t addr)
+{
+    s_busy = false;
+    probe(addr);
+    if (s_busy) {
+        s_retry_addr = addr;
+        s_retry_left = BUSY_TRIES;
+        s_retry_us = esp_timer_get_time() + BUSY_WAIT_US;
+    }
+}
+
+static void probe_again(void)
+{
+    if (s_retry_left <= 0 || esp_timer_get_time() < s_retry_us) {
+        return;
+    }
+    s_retry_left--;
+    s_busy = false;
+    probe(s_retry_addr);            /* does nothing when the device has left or another adapter is in use */
+    s_retry_us = esp_timer_get_time() + BUSY_WAIT_US;
+    if (!s_busy) {
+        s_retry_left = 0;
+    } else if (!s_retry_left) {
+        ESP_LOGE(TAG, "another driver keeps the adapter: replug it to try again");
+    }
+}
+
 static void client_cb(const usb_host_client_event_msg_t *msg, void *arg)
 {
     (void)arg;
@@ -1052,10 +1090,11 @@ static void worker_task(void *arg)
             portEXIT_CRITICAL(&s_ev_mux);
             for (int b = 0; m; b++, m >>= 1) {
                 if (m & 1) {
-                    probe((uint8_t)(w * 32 + b));
+                    probe_new((uint8_t)(w * 32 + b));
                 }
             }
         }
+        probe_again();
         if (s_need_recover) {
             recover();
         }

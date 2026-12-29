@@ -162,6 +162,7 @@ static struct fake_dev s_ecm = {{0x1234, 1, 0, 1}, ECM_CFG, "020000000001"};
 static struct fake_dev s_ncm = {{0x1234, 2, 0, 1}, NCM_CFG, "020000000002"};
 static struct fake_dev s_nomac = {{0x1234, 3, 0, 1}, ECM_CFG, "zz"};
 static struct fake_dev *s_plugged;
+static int s_open;                                  /* devices open */
 static int s_filter = -1, s_alt = -1, s_live;       /* the packet filter, the alternate setting, transfers allocated */
 static usb_transfer_t *s_pend[64];
 static int s_npend;
@@ -171,14 +172,24 @@ esp_err_t usb_host_client_register(const usb_host_client_config_t *c, usb_host_c
 esp_err_t usb_host_client_handle_events(usb_host_client_handle_t c, TickType_t w) { (void)c, (void)w; return ESP_OK; }
 esp_err_t usb_host_lib_set_root_port_power(bool on) { (void)on; return ESP_OK; }
 esp_err_t usb_host_device_addr_list_fill(int n, uint8_t *l, int *out) { (void)n, (void)l; *out = 0; return ESP_OK; }
-esp_err_t usb_host_device_open(usb_host_client_handle_t c, uint8_t a, usb_device_handle_t *out) { (void)c, (void)a; *out = s_plugged; return s_plugged ? ESP_OK : ESP_FAIL; }
-esp_err_t usb_host_device_close(usb_host_client_handle_t c, usb_device_handle_t d) { (void)c, (void)d; CHECK(s_npend == 0); return ESP_OK; }
+esp_err_t usb_host_device_open(usb_host_client_handle_t c, uint8_t a, usb_device_handle_t *out) { (void)c, (void)a; *out = s_plugged; s_open += s_plugged != NULL; return s_plugged ? ESP_OK : ESP_FAIL; }
+esp_err_t usb_host_device_close(usb_host_client_handle_t c, usb_device_handle_t d) { (void)c, (void)d; CHECK(s_npend == 0); s_open--; return ESP_OK; }
 esp_err_t usb_host_device_info(usb_device_handle_t d, usb_device_info_t *out) { (void)d; out->str_desc_product = NULL; return ESP_OK; }
 esp_err_t usb_host_get_device_descriptor(usb_device_handle_t d, const usb_device_desc_t **out) { *out = &d->dd; return ESP_OK; }
 esp_err_t usb_host_get_active_config_descriptor(usb_device_handle_t d, const usb_config_desc_t **out) { *out = (const void *)d->cfg; return ESP_OK; }
 esp_err_t usb_host_get_config_desc(usb_host_client_handle_t c, usb_device_handle_t d, uint8_t n, const usb_config_desc_t **out) { (void)c, (void)d, (void)n, (void)out; return ESP_FAIL; }
 esp_err_t usb_host_free_config_desc(const usb_config_desc_t *d) { (void)d; return ESP_OK; }
-esp_err_t usb_host_interface_claim(usb_host_client_handle_t c, usb_device_handle_t d, uint8_t i, uint8_t a) { (void)c, (void)d, (void)i, (void)a; return ESP_OK; }
+static int s_taken, s_taken_itf, s_claims;      /* another driver has interface s_taken_itf for the next s_taken claims */
+esp_err_t usb_host_interface_claim(usb_host_client_handle_t c, usb_device_handle_t d, uint8_t i, uint8_t a)
+{
+    (void)c, (void)d, (void)a;
+    if (s_taken && i == s_taken_itf) {
+        s_taken--;
+        s_claims++;
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ESP_OK;
+}
 esp_err_t usb_host_interface_release(usb_host_client_handle_t c, usb_device_handle_t d, uint8_t i) { (void)c, (void)d, (void)i; return ESP_OK; }
 esp_err_t usb_host_endpoint_halt(usb_device_handle_t d, uint8_t ep) { (void)d, (void)ep; return ESP_OK; }
 static int s_refused;
@@ -539,6 +550,60 @@ static void test_silent_adapter(void)
     link_says(1);                       /* it does speak after all */
     CHECK(!counters().link_assumed && counters().link_changes == ch + 1);
     unplug();
+    plug(&s_nomac);
+    s_now_us += (int64_t)LINK_ASSUME_MS * 1000 + 1;
+    worker();
+    CHECK(counters().link_assumed);
+    unplug();                           /* without an adapter nothing is assumed */
+    s_con[0] = 0;
+    s_cmd(1, NULL);
+    CHECK(!counters().link_assumed && !strstr(s_con, "assumed") && strstr(s_con, "eth none"));
+}
+
+/* Another driver of the app has one of the adapter's interfaces when it arrives. */
+static void test_interfaces_taken(void)
+{
+    for (int itf = 0; itf < 2; itf++) {
+        s_taken_itf = itf;
+        s_taken = 3;                    /* it lets go after the third look */
+        s_claims = 0;
+        plug(&s_ecm);
+        CHECK(net_eth_state() == NET_ETH_NONE && s_claims == 1 && s_open == 0 && s_live == 0);
+        worker();                       /* not before a second has passed */
+        CHECK(s_claims == 1);
+        for (int i = 0; i < 3; i++) {
+            s_now_us += BUSY_WAIT_US;
+            worker();
+        }
+        CHECK(net_eth_state() == NET_ETH_NO_LINK && s_claims == 3 && s_open == 1);
+        link_says(1);
+        CHECK(net_eth_state() == NET_ETH_DHCP);
+        unplug();
+        CHECK(s_open == 0);
+    }
+    s_taken = 1000;                     /* it never lets go: a few tries, then no more */
+    s_claims = 0;
+    plug(&s_ecm);
+    for (int i = 0; i < 30; i++) {
+        s_now_us += BUSY_WAIT_US;
+        worker();
+    }
+    CHECK(s_claims == 1 + BUSY_TRIES && s_open == 0 && s_live == 0);
+    s_plugged = NULL;
+    s_taken = 0;
+    plug(&s_ecm);                       /* a replug works again */
+    CHECK(net_eth_state() == NET_ETH_NO_LINK);
+    unplug();
+    s_taken = 1;                        /* the adapter leaves before the second look */
+    plug(&s_ecm);
+    s_plugged = NULL;
+    s_now_us += BUSY_WAIT_US;
+    worker();
+    s_plugged = &s_ecm;
+    s_now_us += BUSY_WAIT_US;
+    worker();
+    CHECK(net_eth_state() == NET_ETH_NONE && s_open == 0);
+    s_plugged = NULL;
 }
 
 int main(void)
@@ -549,6 +614,7 @@ int main(void)
     test_send();
     test_unplug_and_ncm();
     test_silent_adapter();
+    test_interfaces_taken();
     free(s_lock), free(s_tell_lock), free(s_ctrl_done), free(s_tx_free);
     return DONE();
 }
