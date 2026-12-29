@@ -216,7 +216,9 @@ token) keeps working when the Tab5 switches between the launcher and the app.
   the same. Lockout after wrong passwords and sign-outs made in the app last until the app exits
   (they are not written back to the launcher).
 - **API**: `info`, `login`, `logout`, `session`, `status` (`{"app": {...}}`), `return` (back to
-  Sentinel), `apps/start` (another app, by project or shown name, through the launcher's handoff),
+  Sentinel), `apps/start` (another app, by project or shown name, through the launcher's handoff; it and `return` answer 409
+  with the app's reason and `"confirm": true` while they would interrupt something, `sapp_remote_set_busy()`, and go on
+  when sent again with `"confirm": true`),
   and `/app/...`, the app's own pages (`sapp_remote_set_handler()`), reached only signed in, with
   the CSRF token on a browser's writes. Everything else answers 404 until the launcher is back.
 - **The page** is the launcher's (`sapp_remote/page/`, the same files): while an app answers it
@@ -233,7 +235,7 @@ token) keeps working when the Tab5 switches between the launcher and the app.
   32771: any other server of the app needs others (sapp_mirror has 8443 and 32770). The clock comes over from the launcher
   across the restart; sign-in needs it set.
 - Host tests: `test_webauth`, `test_remote` (the record), `test_json_flat` (the request parser),
-  `test_remote_feed` (positions and alerts), `test_remote_badge` (the sign and the settings panel).
+  `test_remote_feed` (positions and alerts), `test_remote_ask`, `test_page_leave` and `test_remote_client` (a yes before leaving), `test_remote_badge` (the sign and the settings panel).
 
 ## C5 radio service
 

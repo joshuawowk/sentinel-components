@@ -13,7 +13,9 @@
  *   POST /api/v1/return          back to Sentinel (sapp_return_to_launcher)
  *   POST /api/v1/apps/start      {"name": <project or shown name>}: another app, through the
  *                                 launcher (sapp_handoff). Return and start answer 409 while
- *                                 either is already under way.
+ *                                 either is already under way, and {"error": <text>, "confirm": true}
+ *                                 while the app says that it would interrupt something
+ *                                 (sapp_remote_set_busy): sent again with "confirm": true they go on
  *   POST /api/v1/location        {"lat", "lon", "acc_m", "time", "alt_m"?, "speed_mps"?,
  *                                 "course_deg"?}: the phone's position (time: Unix seconds of the
  *                                 fix). 204; 400 out of range; 404 unless the app turned it on
@@ -39,6 +41,7 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "esp_http_server.h"
@@ -76,6 +79,18 @@ lv_obj_t *sapp_remote_panel(lv_obj_t *parent);
 typedef esp_err_t (*sapp_remote_handler_t)(httpd_req_t *req, const char *path);
 void sapp_remote_set_handler(sapp_remote_handler_t fn);
 void sapp_remote_headers(httpd_req_t *req);
+
+/*
+ * What a return or a start from a browser or the phone would interrupt right now: true and a short sentence in `text`
+ * (cap 161 bytes with the NUL; UTF-8), "A series is running, 120 of 400 pictures.", or false for nothing. The client
+ * shows it and asks. It is only a question: with a yes the app leaves as always, exit functions and all. Called on the
+ * server's task for each such request, so it returns soon. Never gfx_lock() in it, only gfx_lock_timeout(); when that gives up,
+ * return true (`text` may stay empty: a general sentence is sent), never false. Clients that cannot say yes, such as a page
+ * opened from an older launcher, cannot leave while it returns true (docs/adopting-sapp-remote.md). Not for Return to
+ * Sentinel on the screen, where the app asks itself. NULL: none. Any task. Since v0.37.0.
+ */
+typedef bool (*sapp_remote_busy_t)(char *text, size_t cap);
+void sapp_remote_set_busy(sapp_remote_busy_t fn);
 
 /*
  * The phone's position, from the companion app (it sends one every 5 to 10 s while status says

@@ -97,6 +97,20 @@ target_include_directories(test_remote_feed PRIVATE ${REMOTE})
 target_link_libraries(test_remote_feed PRIVATE m)
 add_test(NAME test_remote_feed COMMAND test_remote_feed)
 
+add_executable(test_remote_ask test_remote_ask.c ${REMOTE}/remote_ask.c ${REMOTE}/json_flat.c)
+target_include_directories(test_remote_ask PRIVATE ${REMOTE})
+add_test(NAME test_remote_ask COMMAND test_remote_ask)
+# The page's side of it, where there is Node.js (the CI's machines have it).
+find_program(NODE node)
+if(NODE)
+    add_test(NAME test_page_leave COMMAND ${NODE} ${CMAKE_CURRENT_LIST_DIR}/test_page_leave.js ${REMOTE}/page/app.js)
+endif()
+# And that of tools/remote_client.py.
+find_program(PYTHON3 python3)
+if(PYTHON3)
+    add_test(NAME test_remote_client COMMAND ${PYTHON3} -B ${CMAKE_CURRENT_LIST_DIR}/test_remote_client.py)
+endif()
+
 add_executable(test_body_read test_body_read.c ${REMOTE}/body_read.c)
 target_include_directories(test_body_read PRIVATE ${REMOTE})
 add_test(NAME test_body_read COMMAND test_body_read)

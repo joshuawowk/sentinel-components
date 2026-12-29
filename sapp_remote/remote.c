@@ -21,6 +21,7 @@
 #include "gfx.h"
 #include "body_read.h"
 #include "json_flat.h"
+#include "remote_ask.h"
 #include "remote_badge.h"
 #include "remote_feed.h"
 #include "sapp.h"
@@ -52,6 +53,7 @@ static SemaphoreHandle_t s_mtx;             /* everything below */
 static sn_remote_t *s_rec;                  /* the launcher's record (PSRAM); NULL: not running */
 static httpd_handle_t s_srv;
 static sapp_remote_handler_t s_handler;
+static sapp_remote_busy_t s_busy;
 static sn_lock_t s_lockout;                 /* uptime seconds */
 static uint32_t s_floor;                    /* see the launcher's clock_now() */
 static uint32_t s_cut;                      /* sessions ending before this were ended here */
@@ -535,10 +537,34 @@ static void return_task(void *arg)
     sapp_return_to_launcher();
 }
 
+/* Leaving has been claimed; the app may want a yes first. True: answered with what it says, and no longer claimed. */
+static bool ask_first(httpd_req_t *req, const char *body, int len, esp_err_t *answered)
+{
+    lock();
+    sapp_remote_busy_t fn = s_busy;
+    unlock();
+    char j[RA_JSON_MAX];
+    if (!ra_ask(fn, body, len, j)) {
+        return false;
+    }
+    leave_release();
+    *answered = send_json(req, "409 Conflict", j);
+    return true;
+}
+
 static esp_err_t api_return(httpd_req_t *req, const auth_t *a)
 {
+    char body[BODY_MAX];
+    int n = read_body(req, body, sizeof(body));     /* none, or one that cannot be read: not confirmed */
+    if (n == READ_BODY_ANSWERED) {
+        return ESP_FAIL;
+    }
     if (!leave_claim()) {
         return send_err(req, "409 Conflict", "The app is already leaving.");
+    }
+    esp_err_t asked;
+    if (ask_first(req, body, n, &asked)) {
+        return asked;
     }
     audit(a->ip, "returned to Sentinel");
     esp_err_t e = send_json(req, "202 Accepted", "{}");
@@ -585,6 +611,11 @@ static esp_err_t api_start(httpd_req_t *req, const auth_t *a)
     if (!leave_claim()) {
         free(s);
         return send_err(req, "409 Conflict", "The app is already leaving.");
+    }
+    esp_err_t asked;
+    if (ask_first(req, body, n, &asked)) {
+        free(s);
+        return asked;
     }
     audit(a->ip, "started %s", s->name);
     char e1[160], j[200];
@@ -926,6 +957,16 @@ int sapp_remote_sessions(void)
 bool sapp_remote_active(void)
 {
     return sapp_remote_sessions() > 0;
+}
+
+void sapp_remote_set_busy(sapp_remote_busy_t fn)
+{
+    if (!s_mtx) {
+        s_mtx = xSemaphoreCreateRecursiveMutex();
+    }
+    lock();
+    s_busy = fn;
+    unlock();
 }
 
 void sapp_remote_set_handler(sapp_remote_handler_t fn)
