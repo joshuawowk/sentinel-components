@@ -9,6 +9,7 @@
  * does not answer, so lab traffic does not fall back to the normal route; before that (while
  * waiting for the clock or the endpoint's address) it goes the usual way. IPv4 only; host
  * names resolve through the local network's DNS (a DNS line in the configuration is not used).
+ * The peer's own name is always looked up outside the tunnel.
  *
  * Set up, either:
  *  - a wg-quick file: `wg import [FILE]` (default /sdcard/sentinel/wg0.conf). The settings are
@@ -47,7 +48,9 @@ esp_err_t wg_set_on(bool on);
 bool wg_is_on(void);
 
 /* Read a wg-quick file into the settings; on success the file becomes FILE.done with its keys
- * blanked, and a running tunnel restarts with the new settings. err gets the reason on failure. */
+ * overwritten, and a running tunnel restarts with the new settings. err gets the reason on failure.
+ * With ESP_OK, err is "" or says that the keys could not be overwritten (a read-only file): tell the
+ * owner. A flash card may keep old copies of what was overwritten. */
 esp_err_t wg_import(const char *path, char *err, size_t errcap);
 
 /* A new key pair for this Tab5 (the private key goes into wg_priv_key); out gets the public key. */

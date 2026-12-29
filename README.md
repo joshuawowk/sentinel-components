@@ -466,8 +466,8 @@ a cloud VM), without Tailscale. One peer, IPv4.
 
 - **Off by default.** Set it up from a `wg-quick` file: put it at `/sdcard/sentinel/wg0.conf` and
   press "Import wg0.conf from the SD card" on the app's settings page (`wg_panel_create()`), or
-  `wg import [FILE]` on the console. The keys go into the settings, and the file is renamed to
-  `wg0.conf.done` with its keys blanked. Or `wg genkey` makes the Tab5's key pair (the public key
+  `wg import [FILE]` on the console. The keys go into the settings, are overwritten in the file, and the file is renamed to
+  `wg0.conf.done`. If that fails (a read-only file) the panel and the console say so: delete the file. Flash cards may keep old copies. Or `wg genkey` makes the Tab5's key pair (the public key
   shows on the panel and with `wg pubkey`), and the settings `wg_peer`, `wg_addr`, `wg_endpoint`
   and `wg_allowed` are set by hand. Then the switch, or `wg on`.
 - **Routes:** packets for the peer's allowed IPs go through the tunnel, everything else the usual
@@ -475,7 +475,8 @@ a cloud VM), without Tailscale. One peer, IPv4.
   everything else through the tunnel. Once the tunnel is set up, packets for the allowed IPs
   wait for the peer rather than take the normal route; before that (waiting for the clock or the
   endpoint's address) they go the usual way. IPv6 entries and the `DNS` line are left out (names
-  resolve through the local network's DNS, which with `0.0.0.0/0` should be on the local network).
+  resolve through the local network's DNS, which with `0.0.0.0/0` should be on the local network). The peer's own name is
+  always looked up outside the tunnel.
 - From the file it takes `PrivateKey`, `Address`, `PublicKey`, `PresharedKey`, `Endpoint`,
   `AllowedIPs` and `PersistentKeepalive` (default 25 s); it ignores `ListenPort`, `MTU`, `Table`,
   `SaveConfig`, `FwMark` and the `Pre`/`Post` hooks, and takes one `[Peer]`.
@@ -491,7 +492,7 @@ a cloud VM), without Tailscale. One peer, IPv4.
 - On a Tab5 over Wi-Fi (2026-12-03, five runs): 4.8 to 5.9 Mbit/s out and 4.6 to 5.7 Mbit/s in
   through the tunnel, while the same link gave 2.8 to 8.8 Mbit/s directly. A peer that restarted
   is reached again within about 15 s.
-- The protocol code is esphome-libs/wireguard (BSD-3-Clause) with six fixes, listed in
+- The protocol code is esphome-libs/wireguard (BSD-3-Clause) with seven fixes, listed in
   `sapp_wg/wireguard/PROVENANCE.md`. `tests/host/test_wg_handshake.c` checks a whole handshake,
   byte for byte, against an independent implementation from the WireGuard paper
   (`tests/host/wg_vectors.py`).
