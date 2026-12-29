@@ -13,7 +13,8 @@ Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "
    - `CONFIG_LWIP_MAX_SOCKETS`: what the app uses, plus 7 (ESP-IDF's default is 10)
 3. **Start:** `sapp_remote_start()` once, after `sapp_init()` and `net_start()`, before `gfx_init()`. That gives status, Return to Sentinel
    and starting another app. It returns `ESP_ERR_NOT_FOUND` when web control is off in the launcher: not an error, show nothing. The
-   setting cannot change while the app runs, so there is nothing to follow.
+   setting cannot change while the app runs, so there is nothing to follow. An app with a start-up of its own that cannot call
+   `sapp_init()` calls `sapp_set_info()` first (since v0.37.0), or browser and phone show its project name.
 4. **Alerts:** `if (sapp_remote_running()) sapp_remote_notify(title, text);` where the app tells its user about something new, not for
    what it loads at start. Title up to 48 bytes, text up to 200. No secrets: a phone may show it on its lock screen.
 5. **Location:** `sapp_remote_location(true)` only while the user has chosen the phone as the source; `false` forgets the last one.
@@ -42,6 +43,9 @@ Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "
 From two builds each with ESP-IDF 6.1.1 (`idf.py size`), the app's own new code included. With web control on, expect the server
 task's 10 KB stack and a few KB more in internal RAM, and up to about 90 KB of PSRAM for four connections; that is from reading the code. Measure it
 with `info` on the console (`heap_internal`, `largest_dma`, `heap_psram`), off and on, with a session open and the app at its busiest.
+
+**An app that has no Wi-Fi yet** and gets it only for web control pays for Wi-Fi always: `esp_hosted` starts its tasks in a constructor
+before `app_main()`, about 35 KB of internal RAM, also while web control is off.
 
 ## What to test
 

@@ -33,6 +33,11 @@ typedef struct {
  * and such an app showed a garbled name once app_main returned.
  */
 esp_err_t sapp_init(const sapp_info_t *info);
+/* The app's info alone, for an app with a console and a start-up of its own that does not call sapp_init(): the other
+ * components take the app's name and id from it (web control, the host name, settings on the SD card). Before
+ * net_start() and sapp_remote_start(), once. NULL changes nothing. Since v0.37.0. */
+void sapp_set_info(const sapp_info_t *info);
+/* NULL before either of them. */
 const sapp_info_t *sapp_info(void);
 
 /* True when started by Sentinel Bootloader: an ota_0 image and no factory partition. */

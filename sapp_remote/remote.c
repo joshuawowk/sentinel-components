@@ -332,10 +332,17 @@ static bool csrf_ok(httpd_req_t *req, const auth_t *a)
     return ok;
 }
 
+/* The app's name for people; its project name when it has not said one (neither sapp_init() nor sapp_set_info()). */
+static const char *app_name(void)
+{
+    const sapp_info_t *i = sapp_info();
+    return i && i->name[0] ? i->name : esp_app_get_description()->project_name;
+}
+
 static esp_err_t api_info(httpd_req_t *req)
 {
     char name[96], proj[72], j[220];
-    jf_escape(sapp_info() ? sapp_info()->name : "", name, sizeof(name));
+    jf_escape(app_name(), name, sizeof(name));
     jf_escape(esp_app_get_description()->project_name, proj, sizeof(proj));
     lock();
     uint32_t wait = sn_lock_wait(&s_lockout, up_s());
@@ -476,7 +483,7 @@ static esp_err_t api_status(httpd_req_t *req)
 {
     const esp_app_desc_t *d = esp_app_get_description();
     char name[96], proj[72], ver[72], ip[16] = "", j[520];
-    jf_escape(sapp_info() ? sapp_info()->name : d->project_name, name, sizeof(name));
+    jf_escape(app_name(), name, sizeof(name));
     jf_escape(d->project_name, proj, sizeof(proj));
     jf_escape(d->version, ver, sizeof(ver));
     esp_netif_t *nif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
