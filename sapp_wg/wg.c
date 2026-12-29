@@ -338,7 +338,7 @@ static bool resolve_direct(const char *host, uint32_t *out)
         return resolve(host, out);          /* mDNS: no server */
     }
     if (!n || !h || esp_netif_get_netif_impl_name(h, name) != ESP_OK) {
-        return false;
+        return resolve(host, out);
     }
     strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
     for (int i = 0; i < 4; i++) {
@@ -362,7 +362,8 @@ static bool resolve_direct(const char *host, uint32_t *out)
             return true;
         }
     }
-    return false;
+    /* lwIP keeps one list of servers for all interfaces, and one may be IPv6: the usual way may still know. */
+    return resolve(host, out);
 }
 
 static void wg_task(void *arg)
