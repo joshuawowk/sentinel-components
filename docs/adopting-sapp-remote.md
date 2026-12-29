@@ -47,7 +47,7 @@ Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "
    - **Not sure is a no:** when `fn` cannot tell (`gfx_lock_timeout()` or a mutex gave up), it returns `SAPP_REMOTE_UNKNOWN`. With `refuse_unknown` true
      that refuses too. Better is an `fn` that needs no lock. The rules for `fn` in step 8 hold here as well.
    - **Set it before `sapp_remote_start()`**, and let it already answer then: from the stored setting while the app is still starting.
-   - **It is asked again** right before the app leaves, about 0.6 s after the answer, with `last` true. If `fn` says `SAPP_REMOTE_MAY_LEAVE` then,
+   - **It is asked again** right before the app leaves, with `last` true: once the client has the answer, usually within 0.2 s, at most 4 s later. If `fn` says `SAPP_REMOTE_MAY_LEAVE` then,
      it must also block, under the same lock, whatever could change that (arming by a button, a timer or MQTT). The app's first exit
      function is too late: until it runs, the app could be armed and leave all the same. Any later call with `last` false means that
      the app did not leave after all: allow it again. That call may come only once, so take the block back even when `fn` cannot get
