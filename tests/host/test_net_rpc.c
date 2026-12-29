@@ -17,6 +17,8 @@
 
 int __wrap_rpc_core_init(void);
 int __real_rpc_core_init(void);
+int __wrap_rpc_core_deinit(void);
+int __real_rpc_core_deinit(void);
 int __wrap_rpc_send_req(ctrl_cmd_t *req);
 ctrl_cmd_t *__wrap_rpc_wait_and_parse_sync_resp(ctrl_cmd_t *req);
 int __real_rpc_send_req(ctrl_cmd_t *req);
@@ -36,7 +38,8 @@ static void *create(uint32_t n, uint32_t size) { return xQueueCreate(n, size); }
 static int dequeue(void *q, void *item, int timeout) { return xQueueReceive((QueueHandle_t)q, item, timeout ? portMAX_DELAY : 0) == pdTRUE ? 0 : -1; }
 static void put_back(void *p) { taskENTER_CRITICAL(); free(p); s_freed++; taskEXIT_CRITICAL(); }
 static void *make(size_t n) { taskENTER_CRITICAL(); void *p = calloc(1, n); s_made++; taskEXIT_CRITICAL(); return p; }
-static hosted_osi_funcs_t s_funcs = {queue, create, dequeue, put_back};
+static void *make_n(size_t n, size_t size) { return make(n * size); }
+static hosted_osi_funcs_t s_funcs = {queue, create, dequeue, put_back, make_n};
 struct hosted_config_t g_h = {&s_funcs};
 
 int __real_rpc_core_init(void)
@@ -45,6 +48,8 @@ int __real_rpc_core_init(void)
     s_tx = g_h.funcs->_h_create_queue(16, sizeof(void *));
     return 0;
 }
+
+int __real_rpc_core_deinit(void) { return 0; }
 
 int __real_rpc_send_req(ctrl_cmd_t *req)
 {
@@ -142,6 +147,7 @@ static void c6(void *arg)               /* answers in order; a late one after it
 /* ---- the test ---- */
 static bool s_bare;
 enum { NONE = -1, SENT_NOT = -2 };
+static int s_null;
 static uint16_t s_id = 300;
 static int ask(int value)
 {
@@ -152,15 +158,23 @@ static int ask(int value)
         return SENT_NOT;
     }
     ctrl_cmd_t *a = (s_bare ? __real_rpc_wait_and_parse_sync_resp : __wrap_rpc_wait_and_parse_sync_resp)(req);
-    int v = a ? a->value : NONE;
+    if (!s_bare && !a) {
+        s_null++;                       /* never: callers in the library read it unasked */
+    }
+    int v = !a || a->resp_event_status == RPC_ERR_REQUEST_TIMEOUT ? NONE : a->resp_event_status ? SENT_NOT : a->value;
+    bool unsent = v == SENT_NOT;        /* then req is gone, too */
     if (a) {
-        put_back(a->app_free_buff_hdl);
+        if (a->app_free_buff_hdl) {
+            put_back(a->app_free_buff_hdl);
+        }
         if (a->u.custom_rpc.data) {
             put_back(a->u.custom_rpc.data);
         }
         put_back(a);
     }
-    put_back(req);
+    if (!unsent) {
+        put_back(req);
+    }
     return v;
 }
 
@@ -284,6 +298,15 @@ static void test(void *arg)
         vTaskDelay(40);
     }
     vTaskDelay(100);
+    if (!s_bare) {                      /* the library stopped, as after a lost link: refused at once, and it starts again */
+        __wrap_rpc_core_deinit();
+        TickType_t t = xTaskGetTickCount();
+        CHECK(ask(150) == SENT_NOT && xTaskGetTickCount() - t < 10);
+        QueueHandle_t tx = s_tx;
+        __wrap_rpc_core_init();
+        vQueueDelete(s_tx);
+        s_tx = tx;
+    }
     int right = 0;
     for (int i = 0; i < 10; i++) {
         right += ask(200 + i) == 200 + i;
@@ -317,7 +340,7 @@ static void test(void *arg)
     put_back(req);
     CHECK(s_made == s_freed);           /* the dropped answer, too */
     test_turns();
-    CHECK(s_made == s_freed);           /* the questions turned away, too */
+    CHECK(s_made == s_freed && !s_null);        /* the questions turned away, too */
     int r = DONE();
     fflush(NULL);
     _Exit(r);

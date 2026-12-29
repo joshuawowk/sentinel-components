@@ -7,11 +7,12 @@
  * gave up stays in the queue, and from then on every question gets the answer to the one before.
  *
  * The queue holds three; after three such answers in a row the library's receiving task waits for room for ever, and Wi-Fi
- * is dead until a restart.
+ * is dead until a restart. And a question without an answer gives its caller NULL, which rpc_wifi_ap_get_sta_list() and
+ * rpc_wifi_get_ps() read from: one slow answer crashed the app.
  *
  * So the functions around a question are wrapped at link time (CMakeLists.txt), and the library's function for that queue is
  * replaced in its table: the next question goes out when the one before has its answer or was given up, and only the answer to
- * the question under way gets into the queue. The managed component stays unmodified. Questions with a callback don't use that
+ * the question under way gets into the queue. Who gets none is given one that says "failed". The managed component stays unmodified. Questions with a callback don't use that
  * queue and pass as they are.
  *
  * Tasks get their turn in the order they asked. A mutex would not do: a task of higher priority that asks on and on
@@ -25,6 +26,7 @@
 #include "esp_log.h"
 #include "esp_hosted_os_abstraction.h"
 #include "rpc_core.h"
+#include "esp_hosted_rpc.h"
 #include "net_rpc.h"
 
 static const char *TAG = "net_rpc";
@@ -32,9 +34,11 @@ static const char *TAG = "net_rpc";
 #define TURN_MS 5000
 
 int __real_rpc_core_init(void);
+int __real_rpc_core_deinit(void);
 int __real_rpc_send_req(ctrl_cmd_t *req);
 ctrl_cmd_t *__real_rpc_wait_and_parse_sync_resp(ctrl_cmd_t *req);
 int __wrap_rpc_core_init(void);
+int __wrap_rpc_core_deinit(void);
 int __wrap_rpc_send_req(ctrl_cmd_t *req);
 ctrl_cmd_t *__wrap_rpc_wait_and_parse_sync_resp(ctrl_cmd_t *req);
 
@@ -52,7 +56,7 @@ static TickType_t s_since;              /* ... since then */
 
 static void *(*s_create)(uint32_t n, uint32_t size);
 static int (*s_queue)(void *q, void *item, int timeout);
-static void *s_answers;                 /* the library's queue */
+static void *volatile s_answers;        /* the library's queue, NULL while it is not running */
 static ctrl_cmd_t *volatile s_req;      /* the question about to leave */
 static volatile uint32_t s_uid;         /* the number of the one under way, 0 for none, and the kind of its answer */
 static volatile int s_kind;
@@ -116,6 +120,24 @@ int __wrap_rpc_core_init(void)
     int r = __real_rpc_core_init();
     g_h.funcs->_h_create_queue = s_create;
     return r;
+}
+
+int __wrap_rpc_core_deinit(void)
+{
+    s_answers = NULL;
+    return __real_rpc_core_deinit();
+}
+
+/* Its caller frees it like any other. */
+static ctrl_cmd_t *failed(int question, int why)
+{
+    ctrl_cmd_t *c = g_h.funcs->_h_calloc(1, sizeof(*c));
+    if (c) {
+        c->msg_type = RPC_TYPE__Resp;
+        c->msg_id = question - RPC_ID__Req_Base + RPC_ID__Resp_Base;
+        c->resp_event_status = why;
+    }
+    return c;
 }
 
 /* False when the turn did not come in time. */
@@ -199,18 +221,15 @@ int __wrap_rpc_send_req(ctrl_cmd_t *req)
         return __real_rpc_send_req(req);
     }
     bool turn = turn_take(pdMS_TO_TICKS(TURN_MS));
-    if (!turn || (s_last && s_last != xTaskGetCurrentTaskHandle())) {
+    if (!turn || !s_answers || (s_last && s_last != xTaskGetCurrentTaskHandle())) {
         if (turn) {
             turn_give();
         }
-        if (req->app_free_buff_func && req->app_free_buff_hdl) {        /* as the library does when it can't send */
-            req->app_free_buff_func(req->app_free_buff_hdl);
-        }
-        g_h.funcs->_h_free(req);
-        return FAILURE;
+        req->uid = 0;                   /* never sent: its caller asks for the answer below. Not FAILURE: that is a NULL for it */
+        return SUCCESS;
     }
     s_req = req;
-    int r = __real_rpc_send_req(req);   /* on failure it has freed req, and nobody waits */
+    int r = __real_rpc_send_req(req);   /* on failure (no memory) it has freed req, and nobody waits */
     if (r != SUCCESS) {
         s_req = NULL;
         s_uid = 0;
@@ -221,8 +240,16 @@ int __wrap_rpc_send_req(ctrl_cmd_t *req)
 
 ctrl_cmd_t *__wrap_rpc_wait_and_parse_sync_resp(ctrl_cmd_t *req)
 {
+    int question = req->msg_id;
+    if (!req->uid) {
+        if (req->app_free_buff_func && req->app_free_buff_hdl) {
+            req->app_free_buff_func(req->app_free_buff_hdl);
+        }
+        g_h.funcs->_h_free(req);
+        return failed(question, RPC_ERR_TRANSPORT_SEND);
+    }
     ctrl_cmd_t *resp = __real_rpc_wait_and_parse_sync_resp(req);
     s_uid = 0;
     turn_give();
-    return resp;
+    return resp ? resp : failed(question, RPC_ERR_REQUEST_TIMEOUT);
 }

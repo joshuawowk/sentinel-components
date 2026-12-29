@@ -13,7 +13,7 @@ idf_component_optional_requires(PRIVATE sapp_radio)
 # pinned in idf_component.yml, so look at net_rpc.c again when it changes.
 idf_component_get_property(hosted espressif__esp_hosted COMPONENT_LIB)
 set_source_files_properties(net_rpc.c PROPERTIES INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:${hosted},INCLUDE_DIRECTORIES>")
-target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=rpc_core_init" "-Wl,--wrap=rpc_send_req"
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=rpc_core_init" "-Wl,--wrap=rpc_core_deinit" "-Wl,--wrap=rpc_send_req"
                                                  "-Wl,--wrap=rpc_wait_and_parse_sync_resp"
                                                  "-Wl,-u,__wrap_rpc_send_req")
 

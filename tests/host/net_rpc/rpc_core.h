@@ -6,9 +6,12 @@
 #define RPC_RX_QUEUE_SIZE 3
 #define H_PEER_DATA_TRANSFER 1
 enum { RPC_ID__Req_Base = 256, RPC_ID__Resp_Base = 512, RPC_ID__Resp_CustomRpc = 644 };
+enum { RPC_TYPE__Resp = 2, RPC_ERR_REQUEST_TIMEOUT = 1, RPC_ERR_TRANSPORT_SEND };
 typedef struct Ctrl_cmd_t {
     uint16_t msg_id;
     uint32_t uid;
+    uint8_t msg_type;
+    int32_t resp_event_status;
     int (*rpc_rsp_cb)(struct Ctrl_cmd_t *resp);
     void *app_free_buff_hdl;
     void (*app_free_buff_func)(void *hdl);
