@@ -102,7 +102,9 @@ typedef struct {
 } console_usj_stats_t;
 void console_usj_stats(console_usj_stats_t *out);
 
-/* Start the console task and the USB-Serial-JTAG transport. Called by sapp_init(). */
+/* Start the console task and the USB-Serial-JTAG transport. Called by sapp_init(). The console has priority 3 and no core of
+ * its own, but the first command that uses floating point ties it to the core it runs on just then (ESP-IDF does that
+ * to every task). If that is a core which tasks of a higher priority keep busy, the console answers late from then on. */
 void console_start(void);
 /* The USB-Serial-JTAG transport, to tell it apart in console_current(). */
 console_tp_t *console_usj(void);

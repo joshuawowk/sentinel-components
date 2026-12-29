@@ -13,6 +13,7 @@
 #include "gfx.h"
 #include "gfx_theme.h"
 #include "gfx_kbd.h"
+#include "gfx_lock.h"
 #include "gfx_priv.h"
 #include "vid_geom.h"
 
@@ -33,7 +34,6 @@ static const char *TAG = "gfx";
  * every chunk: slower than the PSRAM bands. */
 _Static_assert(BAND_LINES_INTERNAL == 0 || BAND_LINES_INTERNAL >= 16, "CONFIG_SAPP_GFX_BAND_LINES is 0 or 16 to 40");
 
-static SemaphoreHandle_t s_lock;
 static lv_display_t *s_disp;
 static lv_indev_t *s_indev;
 static int s_rot = 1;
@@ -75,55 +75,20 @@ static void inj_finger(int i, int64_t t, int *x, int *y)
     }
 }
 
-/* The lock exists before anything can ask for it: the console starts before the display
- * does, and stays up when the panel is not found. */
-static StaticSemaphore_t s_lock_buf;
 static bool s_ui_running;               /* the UI task exists: injected input will be consumed */
 
-void gfx_early_init(void)
-{
-    if (!s_lock) {
-        s_lock = xSemaphoreCreateRecursiveMutexStatic(&s_lock_buf);
-    }
-}
-
 bool gfx_ready(void) { return s_disp != NULL && s_ui_running; }
-/* Tasks blocked in gfx_lock(): gfx_video_show() lets them in before it takes the lock again. */
-static volatile uint32_t s_lock_waiting;
-
-void gfx_lock(void)
-{
-    if (xSemaphoreTakeRecursive(s_lock, 0) == pdTRUE) {
-        return;
-    }
-    __atomic_fetch_add(&s_lock_waiting, 1, __ATOMIC_RELAXED);
-    xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
-    __atomic_fetch_sub(&s_lock_waiting, 1, __ATOMIC_RELAXED);
-}
-
-bool gfx_lock_timeout(uint32_t ms)
-{
-    if (xSemaphoreTakeRecursive(s_lock, 0) == pdTRUE) {
-        return true;
-    }
-    __atomic_fetch_add(&s_lock_waiting, 1, __ATOMIC_RELAXED);
-    bool got = xSemaphoreTakeRecursive(s_lock, pdMS_TO_TICKS(ms)) == pdTRUE;
-    __atomic_fetch_sub(&s_lock_waiting, 1, __ATOMIC_RELAXED);
-    return got;
-}
 
 /* The UI task draws and flushes only under the lock. A caller that is the UI task, or holds the lock, has it
  * already; one that another holder waits for gives up, and the restart goes on as it did without this. */
 #define EXIT_HOLD_MS 500
 void gfx_exit_hold(void)
 {
-    if (gfx_ready() && !gfx_lock_timeout(EXIT_HOLD_MS)) {
+    if (gfx_ready() && !gfx_priv_lock_last(EXIT_HOLD_MS)) {
         ESP_LOGW(TAG, "the UI is still busy; restarting anyway");
     }
 }
 
-bool gfx_priv_lock_wanted(void) { return __atomic_load_n(&s_lock_waiting, __ATOMIC_RELAXED) != 0; }
-void gfx_unlock(void) { xSemaphoreGiveRecursive(s_lock); }
 int gfx_rotation(void) { return s_rot; }
 uint32_t gfx_idle_ms(void) { return s_disp ? lv_display_get_inactive_time(s_disp) : 0; }
 
