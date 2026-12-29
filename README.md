@@ -505,6 +505,7 @@ host drivers. `usbser_start()` powers USB-A and installs the USB host library (o
 app installed it); `usbser_list()` and `usbser_changed()` follow what is plugged in;
 `usbser_open()` opens one port with its line settings and DTR/RTS, and received bytes go to a
 callback or to a 32 KB buffer read with `usbser_read()`. Serial console and ESP32 Flasher use it.
+USB network adapters are CDC devices too (ECM, NCM, RNDIS); they are not listed and not opened.
 
 `sapp_espflash` flashes ESP chips plugged into USB-A, with Espressif's esp-serial-flasher
 (Apache-2.0, from the registry) over `sapp_usbserial`: detect (chip, revision, MAC, flash size),
