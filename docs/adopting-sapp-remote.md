@@ -14,7 +14,8 @@ Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "
 3. **Start:** `sapp_remote_start()` once, after `sapp_init()` and `net_start()`, before `gfx_init()`. That gives status, Return to Sentinel
    and starting another app. It returns `ESP_ERR_NOT_FOUND` when web control is off in the launcher: not an error, show nothing. The
    setting cannot change while the app runs, so there is nothing to follow. An app with a start-up of its own that cannot call
-   `sapp_init()` calls `sapp_set_info()` first (since v0.37.0), or browser and phone show its project name.
+   `sapp_init()` calls `sapp_set_info()` in its place (since v0.37.0), before `net_start()`, which takes the host name from it, and so
+   before `sapp_remote_start()` too. Without it browser and phone show the project name, and the Tab5 is `sentinel-tab5.local`.
 4. **Alerts:** `if (sapp_remote_running()) sapp_remote_notify(title, text);` where the app tells its user about something new, not for
    what it loads at start. Title up to 48 bytes, text up to 200. No secrets: a phone may show it on its lock screen.
 5. **Location:** `sapp_remote_location(true)` only while the user has chosen the phone as the source; `false` forgets the last one.
