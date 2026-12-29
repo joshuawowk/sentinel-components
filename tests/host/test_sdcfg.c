@@ -11,7 +11,8 @@
 int sapp_sdcfg_import(const char *mount);
 
 static const sapp_info_t s_info = {.name = "Test", .id = "test"};
-const sapp_info_t *sapp_info(void) { return &s_info; }
+static const sapp_info_t *s_app = &s_info;
+const sapp_info_t *sapp_info(void) { return s_app; }
 
 static bool s_nvs_ok;
 static int s_stored;
@@ -231,6 +232,15 @@ int main(void)
     write_ini(doc);
     CHECK(run_import() == 1);
     CHECK(s_last_len == 1000 && strcmp(s_last_key, "note") == 0);
+
+    /* An app without an id has no file, and its sapp_info() may be NULL. */
+    write_ini("a=1\n");
+    s_app = NULL;
+    CHECK(sapp_sdcfg_import(s_dir) == 0);
+    s_app = &(sapp_info_t){.name = "", .id = ""};
+    CHECK(sapp_sdcfg_import(s_dir) == 0);
+    s_app = &s_info;
+    CHECK(sapp_sdcfg_import(s_dir) == 1);
 
     snprintf(cmd, sizeof(cmd), "rm -rf %s", s_dir);
     CHECK(system(cmd) == 0);

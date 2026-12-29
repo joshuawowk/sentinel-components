@@ -24,7 +24,8 @@ static void cmd_info(int argc, char **argv)
     esp_chip_info(&chip);
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_BASE);
-    console_line("app %s project %s version %s idf %s", sapp_info()->name, d->project_name, d->version, d->idf_ver);
+    const sapp_info_t *i = sapp_info();
+    console_line("app %s project %s version %s idf %s", i && i->name[0] ? i->name : d->project_name, d->project_name, d->version, d->idf_ver);
     console_line("built %s %s", d->date, d->time);
     console_line("chip esp32p4 v%d.%d cores %d mac %02x:%02x:%02x:%02x:%02x:%02x", chip.revision / 100,
                  chip.revision % 100, chip.cores, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
