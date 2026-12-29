@@ -22,7 +22,7 @@ typedef struct {
 } panel_t;
 
 static volatile bool s_busy;            /* an import or switch is running */
-static char s_note[112];                /* the last import's result, shown until the next one */
+static char s_note[128];                /* the last import's result, shown until the next one */
 
 static void set_task(void *arg)
 {
@@ -36,7 +36,11 @@ static void import_task(void *arg)
     (void)arg;
     char err[96];
     if (wg_import(WG_DEFAULT_CONF, err, sizeof(err)) == ESP_OK) {
-        snprintf(s_note, sizeof(s_note), "Imported wg0.conf; its keys were blanked on the card.");
+        if (err[0]) {
+            snprintf(s_note, sizeof(s_note), "Imported wg0.conf, but %s.", err);
+        } else {
+            snprintf(s_note, sizeof(s_note), "Imported wg0.conf; its keys were overwritten on the card.");
+        }
     } else {
         snprintf(s_note, sizeof(s_note), "Import failed: %s", err);
     }

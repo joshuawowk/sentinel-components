@@ -33,6 +33,9 @@ dependency (X25519 comes from `crypto/refc/x25519.c` instead).
    section on passive keepalive says (`data_wait_tx`). Upstream kept sending with the old keys
    until they were 120 s old, so a peer that had restarted stayed unreachable for up to two
    minutes.
+7. `wireguardif.c`, `wireguardif.h`: the device is found through `wireguardif_device()`, not in `netif->state`, and there is
+   one at a time. `wireguardif_fini()` wipes it, with the private key. ESP-IDF 6 takes `netif->state` for its own handle when an interface goes up or down or its link
+   changes, unless a bridge or PPP is built in, and crashed.
 
 ## Checks
 

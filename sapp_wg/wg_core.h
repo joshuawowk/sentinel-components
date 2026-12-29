@@ -78,6 +78,16 @@ bool wgc_parse_conf(const char *text, wgc_t *out, char *err, size_t errcap);
  * (the length stays the same). Returns how many it blanked. */
 int wgc_blank_secrets(char *text);
 
+/* Writes text over the start of an existing file, in the same place on the card (a new file would leave the old
+ * content behind), and has it written out. False when any of that failed. */
+bool wgc_overwrite(const char *path, const char *text, size_t n);
+
+/* A DNS question for host's IPv4 address; its length, 0 when host is no host name. */
+#define WGC_DNS_QUERY_MAX (12 + WGC_HOST_MAX + 2 + 4)
+size_t wgc_dns_query(const char *host, uint16_t id, uint8_t *out, size_t cap);
+/* The first address in an answer to that question. False for anything else. */
+bool wgc_dns_answer(const uint8_t *r, size_t n, const uint8_t *q, size_t qn, uint32_t *ip);
+
 #ifdef __cplusplus
 }
 #endif
