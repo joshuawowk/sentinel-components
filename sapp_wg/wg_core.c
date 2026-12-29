@@ -483,8 +483,8 @@ int wgc_blank_secrets(char *text)
         char *nl = strchr(p, '\n');
         char *end = nl ? nl : p + strlen(p);
         char *s = p;
-        while (s < end && isspace((unsigned char)*s)) {
-            s++;
+        while (s < end && (isspace((unsigned char)*s) || *s == '#' || *s == ';')) {
+            s++;                        /* a line that is commented out may hold a key, too */
         }
         char *eq = memchr(s, '=', (size_t)(end - s));
         if (eq) {

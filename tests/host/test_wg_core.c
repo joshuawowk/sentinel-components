@@ -261,6 +261,8 @@ static void test_blank(void)
     char err[96];
     CHECK(!wgc_parse_conf(t, &c, err, sizeof(err)));    /* the blanked file no longer has a key */
     free(t);
+    char old[] = "# PrivateKey = abc=\n;#presharedkey=def # why\n# a note = 1\n";
+    CHECK(wgc_blank_secrets(old) == 2 && !strstr(old, "abc") && !strstr(old, "def") && strstr(old, "# why") && strstr(old, "note = 1"));
     char none[] = "[Peer]\nEndpoint = a:1\n";
     CHECK(wgc_blank_secrets(none) == 0);
 }
