@@ -340,6 +340,52 @@ static void test_other_transport(void)
     console_tp_remove(&tcp);
 }
 
+/* The network console and an app that refuses to be left from afar (sapp_remote_set_refuse()). */
+static int s_ended;
+static bool s_refuses;
+static int s_claims;                        /* leaving claimed, less given back */
+static void cmd_end(int argc, char **argv) { (void)argc; (void)argv; s_ended++; console_ok("bye"); }
+static bool gate(char *text, size_t cap, bool leaving)
+{
+    s_claims += leaving ? !s_refuses : -1;
+    snprintf(text, cap, "Armed: 100%% no.");
+    return leaving && s_refuses;
+}
+
+static void test_remote_gate(void)
+{
+    static console_tp_t net = {.name = "net", .write = tcp_write, .authed = true, .peer_known = true};
+    static const char *const ends[] = {"launcher", "restart", "handoff files", "handoff files x", "crash panic"};
+    static const char *const names[] = {"launcher", "restart", "handoff", "crash"};
+    for (int i = 0; i < 4; i++) {
+        console_register(names[i], "", cmd_end);
+    }
+    console_tp_add(&net);
+    for (int g = 0; g < 3; g++) {           /* no gate, one that lets go, one that refuses */
+        console_set_remote_gate(g ? gate : NULL);
+        s_refuses = g == 2;
+        for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+            fresh();
+            s_ended = 0;
+            CHECK(run_on(&net, ends[i]) == 0);
+            CHECK(s_claims == 0);           /* given back after a command that returned */
+            CHECK(s_ended == (g < 2) && count("\n@err Armed: 100% no.\n") == (g == 2));
+            fresh();
+            run(ends[i]);                   /* USB: the cable is in the hand of who asks */
+            CHECK(s_ended == (g < 2) + 1);
+        }
+        fresh();
+        s_ended = 0;
+        CHECK(run_on(&net, "handoff") == 0 && s_ended == 1);        /* only prints */
+        CHECK(run_on(&net, "plain") == 0 && count("\n@ok plain\n") == 1);
+    }
+    net.authed = false;
+    fresh();
+    CHECK(run_on(&net, "launcher") == 0 && count("Armed") == 0 && count("\n@err auth required\n") == 1);
+    console_tp_remove(&net);
+    console_set_remote_gate(NULL);
+}
+
 int main(void)
 {
     for (size_t i = 0; i < sizeof(s_data); i++) {
@@ -358,5 +404,6 @@ int main(void)
     test_no_waiting_outside_replies();
     test_end_line();
     test_other_transport();
+    test_remote_gate();
     return DONE();
 }

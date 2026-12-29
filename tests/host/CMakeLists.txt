@@ -364,6 +364,14 @@ target_include_directories(test_fullscreen PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd
 target_link_libraries(test_fullscreen PRIVATE lvgl_host m)
 add_test(NAME test_fullscreen COMMAND test_fullscreen)
 
+# Web control's server (remote.c, included) over a fake one: every address that could end or replace the running app.
+add_executable(test_remote_http test_remote_http.c ${REMOTE}/remote_ask.c ${REMOTE}/json_flat.c ${REMOTE}/body_read.c ${REMOTE}/remote_feed.c
+               ${SHARED}/sn_webauth.c ${SHARED}/sn_remote.c ${SHARED}/sn_shared.c)
+target_include_directories(test_remote_http PRIVATE ${CMAKE_CURRENT_LIST_DIR}/remote/http ${REMOTE} ${REMOTE}/include ${GFX}/include ${CORE}/include
+                           ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_remote_http PRIVATE lvgl_host m)
+add_test(NAME test_remote_http COMMAND test_remote_http)
+
 # sapp_remote's "Remote" sign and settings panel (remote_badge.c, remote_panel.c) over the real kbd.c (included, as above) and LVGL: which
 # layer it is on, what it leaves alone, and the rows it asks the video window for.
 add_executable(test_remote_badge test_remote_badge.c ${REMOTE}/remote_badge.c ${REMOTE}/remote_panel.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)

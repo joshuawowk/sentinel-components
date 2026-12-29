@@ -31,3 +31,24 @@ bool ra_ask(bool (*busy)(char *text, size_t cap), const char *body, int len, cha
     snprintf(json, RA_JSON_MAX, "{\"error\":\"%s\",\"confirm\":true}", esc);
     return true;
 }
+
+bool ra_refused(int answer, bool refuse_unknown, char text[RA_TEXT_MAX + 1])
+{
+    if (answer == 0 || (answer != 1 && !refuse_unknown)) {
+        return false;
+    }
+    text[RA_TEXT_MAX] = 0;
+    trim(text);
+    if (!text[0]) {
+        snprintf(text, RA_TEXT_MAX + 1, "%s", answer == 1 ? "The app does not allow this now." :
+                                                            "The app cannot tell now whether it may be left. Try again.");
+    }
+    return true;
+}
+
+void ra_refusal_json(const char *text, char json[RA_JSON_MAX])
+{
+    char esc[6 * RA_TEXT_MAX + 1];
+    jf_escape(text, esc, sizeof(esc));
+    snprintf(json, RA_JSON_MAX, "{\"error\":\"%s\"}", esc);
+}

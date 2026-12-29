@@ -218,8 +218,8 @@ token) keeps working when the Tab5 switches between the launcher and the app.
 - **API**: `info`, `login`, `logout`, `session`, `status` (`{"app": {...}}`), `return` (back to
   Sentinel), `apps/start` (another app, by project or shown name, through the launcher's handoff; it and `return` answer 409
   with the app's reason and `"confirm": true` while they would interrupt something, `sapp_remote_set_busy()`, and go on
-  when sent again with `"confirm": true`),
-  and `/app/...`, the app's own pages (`sapp_remote_set_handler()`), reached only signed in, with
+  when sent again with `"confirm": true`; while the app refuses, `sapp_remote_set_refuse()`, they answer 409 with its reason alone,
+  `"confirm"` or not), and `/app/...`, the app's own pages (`sapp_remote_set_handler()`), reached only signed in, with
   the CSRF token on a browser's writes. Everything else answers 404 until the launcher is back.
 - **The page** is the launcher's (`sapp_remote/page/`, the same files): while an app answers it
   shows what runs, Return to Sentinel, the app's own pages, and Start.

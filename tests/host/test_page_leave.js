@@ -4,6 +4,7 @@
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 
 const els = {}, asked = [], sent = [];
+let refuse = '';     // the app's no, with or without "confirm" (sapp_remote_set_refuse())
 let yes = false, busy = 'A series is running.', confirms = true;
 const make = () => {
   const e = {on: {}, dataset: {}, hidden: false, value: '', kids: [], textContent: '', classList: {toggle() {}},
@@ -21,9 +22,11 @@ const ctx = vm.createContext({
     if (o.method === 'POST') sent.push([path, body]);
     let status = 401, j = {};
     if (o.method === 'POST') {
-      const no = busy && !(body && body.confirm);
+      const said = !!(body && body.confirm);
+      const no = refuse && (said || refuse !== 'later') || busy && !said;
       status = no ? 409 : 202;
-      j = no ? {error: busy, ...(confirms ? {confirm: true} : {})} : {};
+      const plain = refuse && (said || refuse !== 'later');
+      j = plain ? {error: 'Armed.'} : no ? {error: busy, ...(confirms ? {confirm: true} : {})} : {};
     }
     return {ok: status < 300, status, json: async () => j};
   },
@@ -55,6 +58,22 @@ async function press(what) {
   confirms = false;
   assert.equal(await press('return'), busy);
   assert.equal(asked.length + sent.length, 1);
+  // Refused: the sentence, no question, nothing sent again.
+  refuse = 'now';
+  confirms = true;
+  for (const what of ['return', 'start']) {
+    assert.equal(await press(what), 'Armed.');
+    assert.equal(asked.length, 0);
+    assert.equal(sent.length, 1);
+  }
+  // Asked, and refused at the yes: asked once, then only the sentence.
+  refuse = 'later';
+  for (const what of ['return', 'start']) {
+    assert.equal(await press(what), 'Armed.');
+    assert.equal(asked.length, 1);
+    assert.equal(sent.length, 2);
+  }
+  refuse = '';
   // Nothing to lose: no question.
   busy = '';
   assert.match(await press('return'), /^Returning to Sentinel/);

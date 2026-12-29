@@ -15,7 +15,9 @@
  *                                 launcher (sapp_handoff). Return and start answer 409 while
  *                                 either is already under way, and {"error": <text>, "confirm": true}
  *                                 while the app says that it would interrupt something
- *                                 (sapp_remote_set_busy): sent again with "confirm": true they go on
+ *                                 (sapp_remote_set_busy): sent again with "confirm": true they go on.
+ *                                 409 and {"error": <text>} alone while the app refuses
+ *                                 (sapp_remote_set_refuse): "confirm" changes nothing then
  *   POST /api/v1/location        {"lat", "lon", "acc_m", "time", "alt_m"?, "speed_mps"?,
  *                                 "course_deg"?}: the phone's position (time: Unix seconds of the
  *                                 fix). 204; 400 out of range; 404 unless the app turned it on
@@ -91,6 +93,29 @@ void sapp_remote_headers(httpd_req_t *req);
  */
 typedef bool (*sapp_remote_busy_t)(char *text, size_t cap);
 void sapp_remote_set_busy(sapp_remote_busy_t fn);
+
+/*
+ * Whether the app may be left from afar at all right now, for an app whose own screen does not let everyone leave (a PIN).
+ * SAPP_REMOTE_REFUSED with a short sentence in `text` (cap 161 bytes with the NUL; UTF-8) that says why and what to do,
+ * "Room Sentry is armed. Disarm it on the Tab5 first.": the client shows it as an error, and a yes does not get past it. It
+ * comes before the question of sapp_remote_set_busy(). SAPP_REMOTE_UNKNOWN when the callback cannot tell (a lock's time ran
+ * out): refused too with `refuse_unknown`, else as SAPP_REMOTE_MAY_LEAVE. An empty `text` gets a general sentence.
+ *
+ * Asked at every return and start, with a yes in it or without, and again about 0.6 s later with `last` true, after the answer has
+ * gone out and right before the app leaves: if it refuses only then, the app stays, though the client was told that it leaves.
+ * With `last` and SAPP_REMOTE_MAY_LEAVE it leaves for good, so the app must stop in the same step, under the lock with which it
+ * looked, whatever could change its answer (arming itself). An exit function is too late for that: others run first, and the
+ * camera is stopped before all of them. Should the app not leave after all (no memory for the start), the next call has `last` false:
+ * take it back then, also when the callback cannot get its lock, as that call may be the only one.
+ * The network console (sapp_net.h, netcon_start) asks too, before launcher, restart, handoff and crash. Not asked: USB's console,
+ * the screen, touches from sapp_mirror (they meet the app's own screen), and what the app's own /app/ pages do.
+ *
+ * Called on the server's, the console's and a short-lived task, so as for sapp_remote_set_busy(): soon back, never
+ * gfx_lock(). Set it before sapp_remote_start(), when it can already answer. NULL: none. Any task. Since v0.38.0.
+ */
+typedef enum { SAPP_REMOTE_MAY_LEAVE = 0, SAPP_REMOTE_REFUSED = 1, SAPP_REMOTE_UNKNOWN = 2 } sapp_remote_leave_t;
+typedef sapp_remote_leave_t (*sapp_remote_refuse_t)(char *text, size_t cap, bool last);
+void sapp_remote_set_refuse(sapp_remote_refuse_t fn, bool refuse_unknown);
 
 /*
  * The phone's position, from the companion app (it sends one every 5 to 10 s while status says

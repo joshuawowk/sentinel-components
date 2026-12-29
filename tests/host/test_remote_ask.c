@@ -46,5 +46,20 @@ int main(void)
     CHECK(ask("{}") && strlen(j) == RA_TEXT_MAX - 2 + strlen("{\"error\":\"\",\"confirm\":true}") && !strchr(j, '\xe2'));
     strcpy(t + RA_TEXT_MAX - 3, "\xe2\x82\xac");
     CHECK(ask("{}") && strstr(j, "\xe2\x82\xac\""));
+
+    /* A refusal: 0 may leave, 1 no, anything else cannot tell. Never "confirm". */
+    char x[RA_TEXT_MAX + 1] = "";
+    CHECK(!ra_refused(0, false, x) && !ra_refused(0, true, x) && !ra_refused(2, false, x) && !ra_refused(-1, false, x));
+    CHECK(ra_refused(2, true, x) && strstr(x, "cannot tell"));
+    x[0] = 0;
+    CHECK(ra_refused(1, false, x) && !strcmp(x, "The app does not allow this now."));
+    strcpy(x, "Armed.");
+    CHECK(ra_refused(-1, true, x) && !strcmp(x, "Armed."));
+    ra_refusal_json(x, j);
+    CHECK(!strcmp(j, "{\"error\":\"Armed.\"}"));
+    memset(x, 1, sizeof(x));                /* no NUL, and every byte escaped */
+    CHECK(ra_refused(1, true, x) && strlen(x) == RA_TEXT_MAX);
+    ra_refusal_json(x, j);
+    CHECK(strlen(j) == 6 * RA_TEXT_MAX + strlen("{\"error\":\"\"}") && j[strlen(j) - 1] == '}');
     return DONE();
 }
