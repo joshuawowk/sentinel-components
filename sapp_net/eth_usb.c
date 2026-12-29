@@ -119,6 +119,7 @@ static bool s_link_known;
 static bool s_busy;                     /* the last bring_up() failed because an interface was taken */
 static uint8_t s_retry_addr;
 static int s_retry_left;
+static volatile bool s_adapter_taken;            /* the device at s_retry_addr is an adapter that another driver has */
 static int64_t s_retry_us;
 static int64_t s_link_deadline;
 static uint16_t s_seq;
@@ -165,7 +166,8 @@ static void set_mac(const uint8_t mac[6])
 void net_eth_counters(net_eth_counters_t *out)
 {
     *out = (net_eth_counters_t){.rx_frames = s_rx_frames, .tx_frames = s_tx_frames, .tx_drops = s_tx_drops,
-                                .rx_bad = s_rx_bad, .recoveries = s_recoveries};
+                                .rx_bad = s_rx_bad, .recoveries = s_recoveries,
+                                .adapter_taken = s_adapter_taken, .needs_restart = s_broken};
     portENTER_CRITICAL(&s_diag_mux);
     out->link_changes = s_link_changes;
     out->link_changed_us = s_link_us;
@@ -1028,10 +1030,22 @@ static void probe_new(uint8_t addr)
     s_busy = false;
     probe(addr);
     if (s_busy) {
+        s_adapter_taken = true;
         s_retry_addr = addr;
         s_retry_left = BUSY_TRIES;
         s_retry_us = esp_timer_get_time() + BUSY_WAIT_US;
     }
+}
+
+/* The device was closed again, so nobody tells when it leaves: look for it on the list. */
+static void check_taken(void)
+{
+    uint8_t addrs[16];
+    int n = 0;
+    if (!s_adapter_taken || usb_host_device_addr_list_fill(sizeof(addrs), addrs, &n) != ESP_OK) {
+        return;
+    }
+    s_adapter_taken = !s_dev && memchr(addrs, s_retry_addr, (size_t)n) != NULL;
 }
 
 static void probe_again(void)
@@ -1095,6 +1109,7 @@ static void worker_task(void *arg)
             }
         }
         probe_again();
+        check_taken();
         if (s_need_recover) {
             recover();
         }
@@ -1175,7 +1190,8 @@ static void cmd_eth(int argc, char **argv)
     if (!cfg_get_str("eth_cfgs", learned, sizeof(learned)) || !learned[0]) {
         strcpy(learned, "-");
     }
-    console_line("learned %s%s", learned, s_broken ? "  (stopped after a stuck transfer: restart)" : "");
+    console_line("learned %s%s", learned, s_broken ? "  (stopped after a stuck transfer: restart)"
+                                        : s_adapter_taken ? "  (another driver has the adapter: replug it)" : "");
     net_eth_counters_t c;
     net_eth_counters(&c);
     console_line("link changes %lu, last %lld s ago%s", (unsigned long)c.link_changes,

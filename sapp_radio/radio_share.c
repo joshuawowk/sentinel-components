@@ -38,11 +38,15 @@ bool rshare_usb_match(uint16_t want_vid, uint16_t want_pid, uint16_t vid, uint16
 }
 
 int rshare_usb_open(uint16_t want_vid, uint16_t want_pid, const rshare_usb_id_t *ports, int n,
-                    bool (*open)(int port, void *ctx), void *ctx)
+                    rshare_open_t (*open)(int port, void *ctx), void *ctx)
 {
     for (int i = 0; i < n; i++) {
-        if (rshare_usb_match(want_vid, want_pid, ports[i].vid, ports[i].pid) && open(i, ctx)) {
-            return i;
+        if (!rshare_usb_match(want_vid, want_pid, ports[i].vid, ports[i].pid)) {
+            continue;
+        }
+        rshare_open_t r = open(i, ctx);
+        if (r != RSHARE_NEXT) {
+            return r == RSHARE_OPENED ? i : -1;
         }
     }
     return -1;

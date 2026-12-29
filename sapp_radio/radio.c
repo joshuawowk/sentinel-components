@@ -129,7 +129,7 @@ static void usb_lost(void *arg)
 static uint32_t io_now(void *ctx);
 
 /* One port of the list, for rshare_usb_open(). */
-static bool usb_open_port(int i, void *ctx)
+static rshare_open_t usb_open_port(int i, void *ctx)
 {
     const usbser_port_t *p = (const usbser_port_t *)ctx + i;
     const usbser_cfg_t uc = {.rx = usb_rx, .lost = usb_lost, .dtr = false, .rts = false};
@@ -139,7 +139,7 @@ static bool usb_open_port(int i, void *ctx)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "C5 USB port %04x:%04x: %s", p->vid, p->pid, esp_err_to_name(err));
     }
-    return err == ESP_OK;
+    return err == ESP_OK ? RSHARE_OPENED : err == ESP_ERR_NOT_FOUND ? RSHARE_STOP : RSHARE_NEXT;
 }
 
 /* Opens the C5's port if it is closed and present. Called with the lock held. */

@@ -84,11 +84,12 @@ static void test_broken(void)
 
 /* ---- the search for the C5 among the ports */
 static int s_tried[8], s_ntried, s_opens;       /* s_opens: the port that opens, -1 none */
-static bool open_port(int i, void *ctx)
+static int s_absent = -1;                       /* listed, but no longer there */
+static rshare_open_t open_port(int i, void *ctx)
 {
     CHECK(ctx == s_tried);
     s_tried[s_ntried++] = i;
-    return i == s_opens;
+    return i == s_absent ? RSHARE_STOP : i == s_opens ? RSHARE_OPENED : RSHARE_NEXT;
 }
 static int look(uint16_t vid, uint16_t pid, const rshare_usb_id_t *p, int n, int opens)
 {
@@ -114,6 +115,13 @@ static void test_search(void)
     CHECK(look(0x303a, 0x1001, P, 5, 4) == 4 && s_ntried == 1);  /* pinned: only that one */
     CHECK(look(A, A, P, 1, 0) == -1 && s_ntried == 0);          /* only an Ethernet adapter */
     CHECK(look(A, A, P, 0, 0) == -1 && s_ntried == 0);
+    /* A C5 on its own USB port restarts: its old entry is not there any more. The receiver beside it must not be opened in
+     * its place; the next round finds the C5. */
+    static const rshare_usb_id_t OLD[] = {{0x303a, 0x1001}, {0x10c4, 0xea60}};
+    s_absent = 0;
+    CHECK(look(A, A, OLD, 2, 1) == -1 && s_ntried == 1 && s_tried[0] == 0);
+    s_absent = -1;
+    CHECK(look(A, A, OLD, 2, 0) == 0 && s_ntried == 1);
 }
 
 int main(void)

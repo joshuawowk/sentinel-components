@@ -42,13 +42,20 @@ bool rshare_wifi_ok(const rshare_t *s, bool hello, uint32_t caps);
 #define RSHARE_USB_ANY 0xffffu
 bool rshare_usb_match(uint16_t want_vid, uint16_t want_pid, uint16_t vid, uint16_t pid);
 
-/* Tries the matching adapters in order until open() takes one: one that does not open must not hide a C5
- * behind it (on a hub). The index of the port that opened, or -1. */
+/*
+ * Tries the matching adapters in order until open() takes one: one that does not open (RSHARE_NEXT) must not hide a C5
+ * behind it (on a hub). The index of the port that opened, or -1.
+ *
+ * RSHARE_STOP ends the round: the port was on the list but is not there. That is a C5 on its own USB port that has just
+ * restarted; its old entry stays listed for up to half a second. Going on would open some other adapter on the hub (a
+ * GNSS receiver, say), and an open port is kept. The next round finds the C5 again.
+ */
+typedef enum { RSHARE_OPENED, RSHARE_NEXT, RSHARE_STOP } rshare_open_t;
 typedef struct {
     uint16_t vid, pid;
 } rshare_usb_id_t;
 int rshare_usb_open(uint16_t want_vid, uint16_t want_pid, const rshare_usb_id_t *ports, int n,
-                    bool (*open)(int port, void *ctx), void *ctx);
+                    rshare_open_t (*open)(int port, void *ctx), void *ctx);
 
 /* The adapter in the console's `radio` line; port_vid and port_pid are the open port's.
  *            open                                       not open
