@@ -106,7 +106,7 @@ void sapp_remote_set_busy(sapp_remote_busy_t fn);
  * With `last` and SAPP_REMOTE_MAY_LEAVE it leaves for good, so the app must stop in the same step, under the lock with which it
  * looked, whatever could change its answer (arming itself). An exit function is too late for that: others run first, and the
  * camera is stopped before all of them. Should the app not leave after all (no memory for the start), the next call has `last` false:
- * take it back then.
+ * take it back then, also when the callback cannot get its lock, as that call may be the only one.
  * The network console (sapp_net.h, netcon_start) asks too, before launcher, restart, handoff and crash. Not asked: USB's console,
  * the screen, touches from sapp_mirror (they meet the app's own screen), and what the app's own /app/ pages do.
  *

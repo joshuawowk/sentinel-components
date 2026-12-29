@@ -50,7 +50,8 @@ Sentinel TAK (location, alerts) and CCTV Monitor (alerts). What it is: README, "
    - **It is asked again** right before the app leaves, about 0.6 s after the answer, with `last` true. If `fn` says `SAPP_REMOTE_MAY_LEAVE` then,
      it must also block, under the same lock, whatever could change that (arming by a button, a timer or MQTT). The app's first exit
      function is too late: until it runs, the app could be armed and leave all the same. Any later call with `last` false means that
-     the app did not leave after all: allow it again. Return on the screen needs the same step, with the same function.
+     the app did not leave after all: allow it again. That call may come only once, so take the block back even when `fn` cannot get
+     its lock and returns `SAPP_REMOTE_UNKNOWN`. Return on the screen needs the same step, with the same function.
    - **What it covers:** return, start of another app, and `launcher`, `restart`, `handoff` and `crash` on the network console. While an app
      runs, there is no other address that ends it: no restart, power-off, install or update, and none that stops web control.
    - **What it does not cover:** the console on USB; the rest of the network console, which can also change settings (`cfg`), so an
