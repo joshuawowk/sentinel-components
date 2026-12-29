@@ -25,6 +25,26 @@ add_executable(test_vid_geom test_vid_geom.c ${GFX}/vid_geom.c)
 target_include_directories(test_vid_geom PRIVATE ${GFX})
 add_test(NAME test_vid_geom COMMAND test_vid_geom)
 
+# sapp_gfx's screen lock (gfx_lock.c) on the real FreeRTOS kernel, its port for POSIX systems: who gets the lock when
+# three tasks of different priorities want it. The kernel's tasks are threads that stop each other with signals, so
+# without the sanitizers.
+include(FetchContent)
+FetchContent_Declare(freertos_kernel GIT_REPOSITORY https://github.com/FreeRTOS/FreeRTOS-Kernel.git GIT_TAG V11.1.0
+                     GIT_SHALLOW TRUE SOURCE_SUBDIR none)
+FetchContent_MakeAvailable(freertos_kernel)
+set(RTOS ${freertos_kernel_SOURCE_DIR})
+find_package(Threads REQUIRED)
+add_executable(test_gfx_lock test_gfx_lock.c ${GFX}/gfx_lock.c ${RTOS}/tasks.c ${RTOS}/queue.c ${RTOS}/list.c
+               ${RTOS}/portable/MemMang/heap_3.c ${RTOS}/portable/ThirdParty/GCC/Posix/port.c
+               ${RTOS}/portable/ThirdParty/GCC/Posix/utils/wait_for_event.c)
+target_include_directories(test_gfx_lock PRIVATE ${CMAKE_CURRENT_LIST_DIR}/gfxlock ${GFX} ${RTOS}/include
+                           ${RTOS}/portable/ThirdParty/GCC/Posix ${RTOS}/portable/ThirdParty/GCC/Posix/utils)
+target_compile_options(test_gfx_lock PRIVATE -fno-sanitize=all -Wno-error)
+target_link_options(test_gfx_lock PRIVATE -fno-sanitize=all)
+target_link_libraries(test_gfx_lock PRIVATE Threads::Threads)
+add_test(NAME test_gfx_lock COMMAND test_gfx_lock)
+set_tests_properties(test_gfx_lock PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
 set(SHARED ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/shared)
 add_executable(test_shared test_shared.c ${SHARED}/sn_shared.c)
 target_include_directories(test_shared PRIVATE ${SHARED})

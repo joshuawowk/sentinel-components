@@ -29,6 +29,7 @@
 #include "board.h"
 #include "sapp_console.h"
 #include "gfx.h"
+#include "gfx_lock.h"
 #include "gfx_priv.h"
 #include "vid_geom.h"
 
