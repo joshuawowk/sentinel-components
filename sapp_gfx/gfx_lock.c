@@ -5,8 +5,11 @@
  * not hand it over: whoever runs first takes it. With a page redrawn every frame the UI task (5) and a drawing task (4)
  * then pass it to each other, and the console (3) waits for as long as they go on: 31 s were seen.
  *
- * So a task that asks while others already wait lets those go first. It sleeps meanwhile, which also gives them the
- * core. It does not wait on the mutex then, so its priority is not lent to the task that holds it; that is one reason for
+ * One waiting task is enough for that, if it shares its core with the UI and another busy task: it is given the lock, but
+ * gets no time to take it before the UI does.
+ *
+ * So a task that asks while others already wait lets those go first, until they really have the lock and not only the
+ * right to it. It sleeps meanwhile, which also gives them the core. It does not wait on the mutex then, so its priority is not lent to the task that holds it; that is one reason for
  * the limit, TURN_MS. After it the task waits on the mutex as before, where priority decides. With one task
  * waiting at most nothing is different from the plain mutex.
  *

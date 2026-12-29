@@ -5,6 +5,10 @@
  * Issue 184: the UI task (5) draws slow frames with 2 ms between them, a drawing task (4) takes the lock for each of its
  * pictures and does not pause, the console (3) asks for the lock now and then. The same with a plain mutex, as gfx_lock()
  * was until v0.36.0, shows that the test can see the fault.
+ *
+ * And as seen in Room Sentry: a camera task (5) that computes for most of the time and hardly holds the lock. The console is
+ * then the only one that waits. It is given the lock, but gets no time on the core before the UI takes it again. On the
+ * Tab5 that takes a console tied to the UI's core, which its first use of floating point can do.
  */
 #include <stdlib.h>
 #include "freertos/FreeRTOS.h"
@@ -19,6 +23,7 @@ static void give(void) { s_plain ? (void)xSemaphoreGiveRecursive(s_plain) : gfx_
 
 static volatile bool s_stop;
 static volatile unsigned s_frames, s_pics, s_cmds, s_live;
+static unsigned s_hold, s_work;         /* the drawing task's times with and without the lock */
 static volatile TickType_t s_worst, s_asked;    /* the console's longest wait; when it asked, 0: it does not wait */
 
 /* On the CPU for `ms`. */
@@ -47,9 +52,9 @@ static void drawing(void *a)
     (void)a;
     for (; !s_stop; s_pics++) {
         take();
-        busy(8);
+        busy(s_hold);
         give();
-        busy(5);
+        busy(s_work);
     }
     s_live--;
     vTaskDelete(NULL);
@@ -71,14 +76,16 @@ static void console(void *a)
     vTaskDelete(NULL);
 }
 
-static void run(const char *name, unsigned ms)
+static void run(const char *name, unsigned ms, unsigned prio, unsigned hold, unsigned work)
 {
+    s_hold = hold;
+    s_work = work;
     s_stop = false;
     s_frames = s_pics = s_cmds = 0;
     s_worst = s_asked = 0;
     s_live = 3;
     xTaskCreate(ui, "ui", 16384, NULL, 5, NULL);
-    xTaskCreate(drawing, "draw", 16384, NULL, 4, NULL);
+    xTaskCreate(drawing, "draw", 16384, NULL, prio, NULL);
     xTaskCreate(console, "console", 16384, NULL, 3, NULL);
     vTaskDelay(ms);
     if (s_asked && xTaskGetTickCount() - s_asked > s_worst) {
@@ -164,12 +171,19 @@ static void tests(void *a)
     CHECK(xTaskGetTickCount() - t < 3000);
     CHECK(!gfx_priv_lock_wanted());
 
-    s_plain = xSemaphoreCreateRecursiveMutex();
-    run("plain mutex (v0.36.0)", 3000);
+    SemaphoreHandle_t plain = s_plain = xSemaphoreCreateRecursiveMutex();
+    run("drawing task, plain mutex (v0.36.0)", 3000, 4, 8, 5);
     CHECK(s_worst > 1000);                  /* the fault is there */
     s_plain = NULL;
-    run("gfx_lock()", 3000);
+    run("drawing task, gfx_lock()", 3000, 4, 8, 5);
     CHECK(s_worst < 250);                   /* one frame of the UI and one picture, with room for a slow PC */
+    CHECK(s_cmds > 10 && s_frames > 25 && s_pics > 25);
+    s_plain = plain;
+    run("camera task, plain mutex (v0.36.0)", 3000, 5, 1, 18);
+    CHECK(s_worst > 1000);
+    s_plain = NULL;
+    run("camera task, gfx_lock()", 3000, 5, 1, 18);
+    CHECK(s_worst < 250);
     CHECK(s_cmds > 10 && s_frames > 25 && s_pics > 25);
     int r = DONE();
     fflush(NULL);

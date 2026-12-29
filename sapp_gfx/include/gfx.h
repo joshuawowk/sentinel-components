@@ -29,7 +29,10 @@ bool gfx_ready(void);
 
 /* LVGL is not thread safe: hold the lock around any lv_* call outside the UI task. Tasks get it in the order they asked,
  * whatever their priority (since v0.37.0; only after 250 ms does priority decide). So a task that draws every frame
- * no longer keeps the console waiting; it still holds up the UI for as long as it holds the lock. */
+ * no longer keeps the console waiting; it still holds up the UI for as long as it holds the lock.
+ * The UI task is on core 0. ESP-IDF ties a task to the core on which it first uses floating point, for good: a busy
+ * task that does (a camera's, a decoder's) is better pinned to core 1 when it is created. While core 0 is full, a task tied to
+ * it that waits for the lock slows the UI down, as the UI waits for it. */
 void gfx_lock(void);
 void gfx_unlock(void);
 /* gfx_lock() that gives up after `ms` milliseconds: true when the lock is held (then call
