@@ -7,6 +7,9 @@
  *   other task      every second interrupt also wakes a task of higher priority on the same core
  *   ... with units  and that task uses the vector unit and the FPU
  *
+ * Before that, with interrupts masked: loops whose last instruction finds its unit switched off in one turn, for each turn, also
+ * with two nested loops that end at the same instruction.
+ *
  * Meanwhile core 0 reads the flash without a pause, so many interrupts come while core 1 waits with the cache off: whatever runs
  * then must be in internal RAM.
  *
@@ -31,7 +34,22 @@ int loop_float1(int turns);
 int loop_float_branch(int turns);
 int loop_vector(int turns, const int32_t *ones, int32_t *out);
 int loop_vector_nop(int turns, const int32_t *ones, int32_t *out);
+int loop_flw(int turns, const float *one);
 void touch_units(void);
+
+#define COLD(name) int cold_##name##_0(int, int, int, const void *), cold_##name##_1(int, int, int, const void *), cold_##name##_nested(int, int, int, const void *)
+COLD(plain);
+COLD(vector);
+COLD(float);
+COLD(flw);
+static const struct {
+    const char *name;
+    int (*f)(int outer, int inner, int off_at, const void *data);
+    bool nested;
+} s_cold[] = {
+#define ROWS(name) {#name " last, loop 0", cold_##name##_0, false}, {#name " last, loop 1", cold_##name##_1, false}, {#name " last, both loops", cold_##name##_nested, true}
+    ROWS(plain), ROWS(vector), ROWS(float), ROWS(flw),
+};
 
 static TaskHandle_t s_other;
 static volatile bool s_wake, s_units;
@@ -78,19 +96,50 @@ static void flash_task(void *arg)
 static int run(int kind)
 {
     static const int32_t ones[4] __attribute__((aligned(16))) = {1, 1, 1, 1};
+    static const float one = 1;
     static int32_t out[4] __attribute__((aligned(16)));
     switch (kind) {
     case 0: return loop_float_branch(TURNS);
     case 1: return loop_float(TURNS);
     case 2: return loop_float1(TURNS);
+    case 5: return loop_flw(TURNS, &one);
     case 3: return loop_vector_nop(TURNS, ones, out);
     default: return loop_vector(TURNS, ones, out);
     }
 }
 
+/* The unit is off at the loop's last instruction, in each turn in turn, with every small number of turns. */
+static int cold(void)
+{
+    static const float data[4] __attribute__((aligned(16))) = {1, 1, 1, 1};
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    int wrong_all = 0;
+    for (size_t i = 0; i < sizeof(s_cold) / sizeof(s_cold[0]); i++) {
+        int runs = 0, wrong = 0;
+        char first[80] = "";
+        for (int outer = 1; outer <= (s_cold[i].nested ? 5 : 1); outer++) {
+            for (int inner = 1; inner <= 6; inner++) {
+                for (int off_at = 0; off_at <= outer * inner; off_at++) {
+                    int want = s_cold[i].nested ? outer << 16 | outer * inner : inner;
+                    portENTER_CRITICAL(&mux);
+                    int got = s_cold[i].f(outer, inner, off_at, data);
+                    portEXIT_CRITICAL(&mux);
+                    runs++;
+                    if (got != want && !wrong++) {
+                        snprintf(first, sizeof(first), " (%d x %d, off in turn %d: %d and %d turns)", outer, inner, off_at, got >> 16, got & 0xffff);
+                    }
+                }
+            }
+        }
+        printf("hwloop: %-22s %-20s runs %d, wrong %d%s\n", "unit off in one turn", s_cold[i].name, runs, wrong, first);
+        wrong_all += wrong;
+    }
+    return wrong_all;
+}
+
 static void test_task(void *arg)
 {
-    static const char *const kinds[] = {"float, branch", "float last, loop 0", "float last, loop 1", "vector, plain last", "vector last, loop 0"};
+    static const char *const kinds[] = {"float, branch", "float last, loop 0", "float last, loop 1", "vector, plain last", "vector last, loop 0", "flw last, loop 0"};
     static const char *const loads[] = {"interrupts", "other task", "other task with units"};
     gptimer_handle_t t;
     gptimer_config_t c = {.clk_src = GPTIMER_CLK_SRC_DEFAULT, .direction = GPTIMER_COUNT_UP, .resolution_hz = 10000000};
@@ -99,11 +148,11 @@ static void test_task(void *arg)
     ESP_ERROR_CHECK(gptimer_register_event_callbacks(t, &cb, NULL));
     ESP_ERROR_CHECK(gptimer_enable(t));
     while (1) {
-        int wrong_all = 0;
+        int wrong_all = cold();
         for (int load = 0; load < 3; load++) {
             s_wake = load > 0;
             s_units = load > 1;
-            for (int k = 0; k < 5; k++) {
+            for (int k = 0; k < 6; k++) {
                 gptimer_alarm_config_t first = {.alarm_count = 1000};
                 gptimer_set_raw_count(t, 0);
                 gptimer_set_alarm_action(t, &first);

@@ -139,17 +139,20 @@ jobs:
             test "$(calls __wrap_esp_clk_tree_initialize)" -ge 1
           fi
 
-  # Without the wrappers, hardware loops lose turns and nothing says so (sapp_core/hwloop_trap.S): they must be linked and called.
+  # Without the wrappers, hardware loops lose turns and nothing says so (sapp_core/hwloop_trap.S): with CONFIG_SAPP_HWLOOP_FIX they
+  # must be linked and called, and the exception vector must lead to the second one. The build itself compares ESP-IDF's portasm.S
+  # and vectors.S with the versions the wrappers were written for. Without the option nothing of it may be in the image.
   hwloop-trap:
     name: Hardware loops keep their turns (ESP-IDF ${{ matrix.idf }}, link check)
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        idf: [v5.4.1, v6.1.1]
+        idf: [v6.1, v6.1.1]
     container: espressif/idf:${{ matrix.idf }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build test_apps/hwloop_trap
+      - name: Build test_apps/hwloop_trap with the option and without
         shell: bash
         working-directory: test_apps/hwloop_trap
         run: |
@@ -157,9 +160,22 @@ jobs:
           idf.py -B build build
           riscv32-esp-elf-objdump -d --no-show-raw-insn build/sentinel-hwloop-trap.elf > build/app.dis
           body() { sed -n "/<$1>:\$/,/^\$/p" build/app.dis; }
+          body _vector_table | grep -q "<__wrap__panic_handler>"
           body _interrupt_handler | grep -q "<__wrap_rtos_int_exit>"
           body __wrap_rtos_int_exit | grep -q "<rtos_int_exit>"
           body __wrap__panic_handler | grep -q "<_panic_handler>"
+          sed 's/^CONFIG_SAPP_HWLOOP_FIX=y$/CONFIG_SAPP_HWLOOP_FIX=n/' sdkconfig.defaults > build/off.defaults
+          idf.py -B build-off -D SDKCONFIG=build-off/sdkconfig -D SDKCONFIG_DEFAULTS=build/off.defaults build
+          riscv32-esp-elf-nm build-off/sentinel-hwloop-trap.elf > build-off/app.nm
+          if grep -E '__wrap_(rtos_int_exit|_panic_handler)' build-off/app.nm; then echo "linked without the option"; exit 1; fi
+      - name: An ESP-IDF that nobody has checked stops the build
+        shell: bash
+        working-directory: test_apps/hwloop_trap
+        run: |
+          . "$IDF_PATH/export.sh"
+          echo "/* changed */" >> "$IDF_PATH/components/freertos/FreeRTOS-Kernel/portable/riscv/portasm.S"
+          if idf.py -B build-changed -D SDKCONFIG=build-changed/sdkconfig reconfigure > changed.txt 2>&1; then echo "not noticed"; exit 1; fi
+          grep "not checked with this ESP-IDF" changed.txt
 
   # Apps are released with 6.1.1. The versions and what uses each: README.md, "Supported ESP-IDF versions".
   build-all-idf611:

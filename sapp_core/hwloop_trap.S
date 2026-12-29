@@ -7,8 +7,12 @@
  * ESP-IDF switches both units off for every interrupt. Afterwards the vector unit stays off when another task has run, and
  * the FPU in any case, until the next instruction that needs it traps (rtos_int_enter and rtos_int_exit in FreeRTOS's
  * portasm.S). So a loop that ends in a float instruction lost a turn in nearly every interrupt, and one that ends in a
- * vector instruction, as all of esp-dl's do, now and then when the task was preempted: a neural network then gave another
- * answer for the same picture. The same in ESP-IDF 5.4.1, 6.1.1 and its main branch of 2026-12-29. Test: test_apps/hwloop_trap.
+ * vector instruction, as esp-dl's do, now and then when the task was preempted: a neural network then gave another answer for
+ * the same picture. Test: test_apps/hwloop_trap.
+ *
+ * Only with CONFIG_SAPP_HWLOOP_FIX, and only for ESP-IDF 6.1 and 6.1.1 (CMakeLists.txt compares portasm.S and vectors.S). Not for
+ * 5.4.1: its rtos_int_enter leaves the loop state CLEAN, so the first part would never see a loop, and it loses loop registers
+ * by itself. Not tested on chips from v3.0 on.
  *
  * Two parts, both linked with --wrap:
  *  - rtos_int_exit: a task gets its units back switched on when they still hold its registers. If another task has used them
@@ -17,11 +21,14 @@
  *  - _panic_handler: what still traps at the end address of a loop (the task's very first use of the unit) gets the turn
  *    counted back. Outside a loop that does no harm: the counter goes from 0 to 1, and the repeated instruction takes it back
  *    to 0 without a jump.
+ *
+ * What remains: an interrupt that arrives exactly at the loop's last instruction, when that instruction would have been the
+ * task's first use of the unit since it was switched off outside the loop. The chip has counted the turn and nothing has
+ * trapped, so one turn is still lost. A loop whose unit was used just before it, as in esp-dl, doesn't meet this.
  */
 #include "sdkconfig.h"
-#include "soc/soc_caps.h"
 
-#if CONFIG_IDF_TARGET_ESP32P4 && SOC_CPU_HAS_HWLOOP && CONFIG_ESP32P4_REV_MIN_FULL < 300
+#if CONFIG_SAPP_HWLOOP_FIX && CONFIG_ESP32P4_REV_MIN_FULL < 300
 
 #include "riscv/rvruntime-frames.h"
 
@@ -39,7 +46,8 @@
     .balign 4
 
 /* a0: mstatus for the return, a1: ESP-IDF's note of the units; returns the mstatus to use. sp is the resumed task's afterwards.
- * Interrupts are off. ESP-IDF's caller needs only s1 and s5 after this; it takes the other registers from the task's frame. */
+ * Interrupts are off. This changes s0, s2 to s4 and s6 to s8, and relies on the caller, _interrupt_handler in ESP-IDF's vectors.S: after this call it
+ * needs only s1 (mcause) and s5 (the interrupt threshold) and takes all other registers from the task's frame. */
     .global __wrap_rtos_int_exit
     .type __wrap_rtos_int_exit, @function
 __wrap_rtos_int_exit:
@@ -125,12 +133,16 @@ __wrap__panic_handler:
     csrr    t0, HWLP_STATE
     andi    t0, t0, 3
     beqz    t0, 9f
+    /* Two nested loops may end at the same instruction. The chip then counts loop 1 only in the last turn of loop 0, so loop 1
+     * gets a turn back only when loop 0 is at 0 now. */
     csrr    t0, mepc
     csrr    t1, LOOP0_END
     bne     t0, t1, 1f
     csrr    t1, LOOP0_COUNT
     addi    t1, t1, 1
     csrw    LOOP0_COUNT, t1
+    addi    t1, t1, -1
+    bnez    t1, 9f
 1:  csrr    t1, LOOP1_END
     bne     t0, t1, 9f
     csrr    t1, LOOP1_COUNT
