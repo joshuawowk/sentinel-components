@@ -85,6 +85,9 @@ typedef struct {
     uint32_t link_changes;  /* link up/down transitions since start; an adapter unplugged with its link up is one */
     int64_t link_changed_us;    /* esp_timer_get_time() at the last of them; 0 before the first */
     bool link_assumed;      /* up only because this adapter never reported a link state: a pulled cable goes unseen */
+    /* Why there is no adapter (NET_ETH_NONE) although one is plugged in: */
+    bool adapter_taken;     /* another USB driver of the app has its interfaces; after a few tries only a replug helps */
+    bool needs_restart;     /* a transfer got stuck: USB Ethernet is off until the app starts again */
 } net_eth_counters_t;
 void net_eth_counters(net_eth_counters_t *out);
 

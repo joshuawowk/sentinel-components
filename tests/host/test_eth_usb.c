@@ -171,7 +171,7 @@ static int pending(uint8_t ep) { int n = 0; for (int i = 0; i < s_npend; i++) { 
 esp_err_t usb_host_client_register(const usb_host_client_config_t *c, usb_host_client_handle_t *out) { (void)c; *out = &s_plugged; return ESP_OK; }
 esp_err_t usb_host_client_handle_events(usb_host_client_handle_t c, TickType_t w) { (void)c, (void)w; return ESP_OK; }
 esp_err_t usb_host_lib_set_root_port_power(bool on) { (void)on; return ESP_OK; }
-esp_err_t usb_host_device_addr_list_fill(int n, uint8_t *l, int *out) { (void)n, (void)l; *out = 0; return ESP_OK; }
+esp_err_t usb_host_device_addr_list_fill(int n, uint8_t *l, int *out) { CHECK(n >= 1); l[0] = 5; *out = s_plugged != NULL; return ESP_OK; }
 esp_err_t usb_host_device_open(usb_host_client_handle_t c, uint8_t a, usb_device_handle_t *out) { (void)c, (void)a; *out = s_plugged; s_open += s_plugged != NULL; return s_plugged ? ESP_OK : ESP_FAIL; }
 esp_err_t usb_host_device_close(usb_host_client_handle_t c, usb_device_handle_t d) { (void)c, (void)d; CHECK(s_npend == 0); s_open--; return ESP_OK; }
 esp_err_t usb_host_device_info(usb_device_handle_t d, usb_device_info_t *out) { (void)d; out->str_desc_product = NULL; return ESP_OK; }
@@ -569,6 +569,7 @@ static void test_interfaces_taken(void)
         s_claims = 0;
         plug(&s_ecm);
         CHECK(net_eth_state() == NET_ETH_NONE && s_claims == 1 && s_open == 0 && s_live == 0);
+        CHECK(counters().adapter_taken && !counters().needs_restart);
         worker();                       /* not before a second has passed */
         CHECK(s_claims == 1);
         for (int i = 0; i < 3; i++) {
@@ -576,6 +577,7 @@ static void test_interfaces_taken(void)
             worker();
         }
         CHECK(net_eth_state() == NET_ETH_NO_LINK && s_claims == 3 && s_open == 1);
+        CHECK(!counters().adapter_taken);
         link_says(1);
         CHECK(net_eth_state() == NET_ETH_DHCP);
         unplug();
@@ -589,7 +591,13 @@ static void test_interfaces_taken(void)
         worker();
     }
     CHECK(s_claims == 1 + BUSY_TRIES && s_open == 0 && s_live == 0);
-    s_plugged = NULL;
+    CHECK(counters().adapter_taken);    /* still, long after the last try */
+    s_con[0] = 0;
+    s_cmd(1, NULL);
+    CHECK(strstr(s_con, "another driver has the adapter"));
+    s_plugged = NULL;                   /* pulled: no event tells the driver, it had closed the device */
+    worker();
+    CHECK(!counters().adapter_taken);
     s_taken = 0;
     plug(&s_ecm);                       /* a replug works again */
     CHECK(net_eth_state() == NET_ETH_NO_LINK);

@@ -31,7 +31,25 @@ bool rshare_usb_match(uint16_t want_vid, uint16_t want_pid, uint16_t vid, uint16
     if (want_vid != RSHARE_USB_ANY || want_pid != RSHARE_USB_ANY) {
         return vid == want_vid && pid == want_pid;
     }
+    if (vid == 0x1a86 && pid >= 0x5394 && pid <= 0x5397) {
+        return false;       /* WCH's USB Ethernet chips */
+    }
     return (vid == 0x303a && pid == 0x1001) || vid == 0x1a86 || vid == 0x10c4;
+}
+
+int rshare_usb_open(uint16_t want_vid, uint16_t want_pid, const rshare_usb_id_t *ports, int n,
+                    rshare_open_t (*open)(int port, void *ctx), void *ctx)
+{
+    for (int i = 0; i < n; i++) {
+        if (!rshare_usb_match(want_vid, want_pid, ports[i].vid, ports[i].pid)) {
+            continue;
+        }
+        rshare_open_t r = open(i, ctx);
+        if (r != RSHARE_NEXT) {
+            return r == RSHARE_OPENED ? i : -1;
+        }
+    }
+    return -1;
 }
 
 void rshare_usb_text(uint16_t want_vid, uint16_t want_pid, bool open, uint16_t port_vid, uint16_t port_pid,

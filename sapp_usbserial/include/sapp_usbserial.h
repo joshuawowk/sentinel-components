@@ -1,6 +1,6 @@
 /*
  * USB serial adapters on the Tab5's USB-A port: CDC-ACM devices (an ESP chip's own USB-Serial-JTAG
- * too) and the FTDI, CP210x and CH34x chips, through Espressif's esp-usb host drivers. Lists what is
+ * too; not USB network adapters, which are CDC as well) and the FTDI, CP210x and CH34x chips, through Espressif's esp-usb host drivers. Lists what is
  * plugged in, opens one port at a time, sets line settings and DTR/RTS, sends, and receives either
  * through a callback or into a 32 KB buffer read with usbser_read().
  *
@@ -24,6 +24,7 @@ typedef struct {
     uint16_t vid, pid;
     char chip[12];          /* "CDC-ACM", "FTDI", "CP210x", "CH34x" */
     char name[40];          /* product string, or the chip */
+    uint8_t itf;            /* CDC-ACM: the USB interface with the port, not always 0 in a device with several functions */
 } usbser_port_t;
 
 typedef struct {

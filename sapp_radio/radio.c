@@ -128,6 +128,20 @@ static void usb_lost(void *arg)
 
 static uint32_t io_now(void *ctx);
 
+/* One port of the list, for rshare_usb_open(). */
+static rshare_open_t usb_open_port(int i, void *ctx)
+{
+    const usbser_port_t *p = (const usbser_port_t *)ctx + i;
+    const usbser_cfg_t uc = {.rx = usb_rx, .lost = usb_lost, .dtr = false, .rts = false};
+    xStreamBufferReset(s_usb_rx);
+    s_usb_lost = false;
+    esp_err_t err = usbser_open(p, &USBSER_LINE_8N1(SRP_BOOT_BAUD), &uc);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "C5 USB port %04x:%04x: %s", p->vid, p->pid, esp_err_to_name(err));
+    }
+    return err == ESP_OK ? RSHARE_OPENED : err == ESP_ERR_NOT_FOUND ? RSHARE_STOP : RSHARE_NEXT;
+}
+
 /* Opens the C5's port if it is closed and present. Called with the lock held. */
 static bool usb_ready(void)
 {
@@ -146,33 +160,27 @@ static bool usb_ready(void)
     }
     s_usb_next_try = now + USB_RETRY_MS;
     usbser_port_t ports[USBSER_MAX_PORTS];
+    rshare_usb_id_t ids[USBSER_MAX_PORTS];
     int n = usbser_list(ports, USBSER_MAX_PORTS);
     for (int i = 0; i < n; i++) {
-        if (!rshare_usb_match(s_cfg.usb_vid, s_cfg.usb_pid, ports[i].vid, ports[i].pid)) {
-            continue;
-        }
-        const usbser_cfg_t uc = {.rx = usb_rx, .lost = usb_lost, .dtr = false, .rts = false};
-        xStreamBufferReset(s_usb_rx);
-        s_usb_lost = false;
-        esp_err_t err = usbser_open(&ports[i], &USBSER_LINE_8N1(SRP_BOOT_BAUD), &uc);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "C5 USB port %04x:%04x: %s", ports[i].vid, ports[i].pid, esp_err_to_name(err));
-            return false;
-        }
-        s_usb_port = ports[i];
-        s_usb_open = true;
-        if (usb_is_jtag()) {
-            s_cfg.baud = SRP_BOOT_BAUD;     /* the C5's own USB has no rate */
-        }
-        if (s_cl && has_rate()) {
-            /* The bridge starts at the boot rate; the C5 may still be at the last one (connect() looks). */
-            s_cl->baud = SRP_BOOT_BAUD;
-            s_cl->rtscts = false;
-        }
-        ESP_LOGI(TAG, "C5 USB port open: %s (%s)", ports[i].id, ports[i].name);
-        return true;
+        ids[i] = (rshare_usb_id_t){.vid = ports[i].vid, .pid = ports[i].pid};
     }
-    return false;
+    int i = rshare_usb_open(s_cfg.usb_vid, s_cfg.usb_pid, ids, n, usb_open_port, ports);
+    if (i < 0) {
+        return false;
+    }
+    s_usb_port = ports[i];
+    s_usb_open = true;
+    if (usb_is_jtag()) {
+        s_cfg.baud = SRP_BOOT_BAUD;     /* the C5's own USB has no rate */
+    }
+    if (s_cl && has_rate()) {
+        /* The bridge starts at the boot rate; the C5 may still be at the last one (connect() looks). */
+        s_cl->baud = SRP_BOOT_BAUD;
+        s_cl->rtscts = false;
+    }
+    ESP_LOGI(TAG, "C5 USB port open: %s (%s)", ports[i].id, ports[i].name);
+    return true;
 }
 
 static int usb_write(const uint8_t *data, size_t len)

@@ -127,6 +127,7 @@ CONFIG_HEAP_POISONING_LIGHT=y
 # CONFIG_USB_HOST_HUBS_SUPPORTED, CONFIG_USB_HOST_ENABLE_ENUM_FILTER_CALLBACK and a 4096-byte
 # control-transfer buffer (copied from apps with USB Ethernet), the probe never saw the kit
 # ("link: down, USB 1a86:55d3 not plugged in") while the launcher did (2026-12-05).
+# Tried again on 2026-12-29, with the app installing the host library first: found in 4 of 4 starts with all three.
 # mDNS has 3 interface slots; the predefined soft-AP and default-Ethernet ones are unused
 # here and would leave none for the USB Ethernet netif (registered by sapp_net).
 CONFIG_MDNS_PREDEF_NETIF_AP=n

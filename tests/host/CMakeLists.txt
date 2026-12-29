@@ -157,6 +157,12 @@ add_test(NAME test_eth_usb COMMAND test_eth_usb)
 add_executable(test_radio_share test_radio_share.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)
 target_include_directories(test_radio_share PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
 add_test(NAME test_radio_share COMMAND test_radio_share)
+# Serial port or network adapter: sapp_usbserial's rule on real descriptors, and sapp_radio's search for the C5.
+add_executable(test_usbser_desc test_usbser_desc.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_usbserial/usbser_desc.c
+               ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)
+target_include_directories(test_usbser_desc PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_usbserial
+                           ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
+add_test(NAME test_usbser_desc COMMAND test_usbser_desc)
 set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
 add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/authlock.c)
 target_include_directories(test_mirror_core PRIVATE ${MIRROR} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include)
