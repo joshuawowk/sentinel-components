@@ -54,7 +54,13 @@ void sapp_auth_ok_src(const sapp_auth_src_t *src);
 int sapp_auth_lockout_s(void);
 bool sapp_auth_fail(const char *who);
 void sapp_auth_ok(void);
-/* Fill `out` with `nbytes` random bytes as lower-case hex (2 * nbytes + 1 chars). */
+/*
+ * Random bytes for keys, passwords and tokens. esp_random() alone is not enough for those: the ESP32-P4 has no radio that would feed it
+ * noise. This has a generator of its own, seeded from true random numbers in sapp_init(). Safe from any task at the same time, not from
+ * an interrupt or a critical section. About 1.5 ms; before sapp_init() the first call seeds, which takes some 12 ms and SAR ADC 1. Since v0.39.0.
+ */
+void sapp_random(void *out, size_t len);
+/* Fill `out` with `nbytes` of them as lower-case hex (2 * nbytes + 1 chars). */
 void sapp_random_hex(char *out, size_t nbytes);
 
 #ifdef __cplusplus

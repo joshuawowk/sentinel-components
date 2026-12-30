@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
-#include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -14,8 +13,12 @@
 
 void sapp_random_hex(char *out, size_t nbytes)
 {
+    uint8_t b[32];
     for (size_t i = 0; i < nbytes; i++) {
-        snprintf(out + 2 * i, 3, "%02x", (unsigned)(esp_random() & 0xFF));
+        if (i % sizeof(b) == 0) {
+            sapp_random(b, sizeof(b));
+        }
+        snprintf(out + 2 * i, 3, "%02x", b[i % sizeof(b)]);
     }
     out[2 * nbytes] = 0;
 }
@@ -37,14 +40,22 @@ void sapp_auth_password(char *out, size_t len)
     }
     /* No look-alike characters: it is read off the screen and typed. */
     static const char A[] = "abcdefghjkmnpqrstuvwxyz23456789";
+    enum { N = sizeof(A) - 1, FAIR = 256 / N * N };
     bool made = false;
+    char fresh[sizeof(s_gen)] = "";
+    uint8_t b[32];
+    for (int i = 0, k = 0; i < 10; k++) {   /* before the lock: sapp_random() may wait. Another task's may win below */
+        if (k % (int)sizeof(b) == 0) {
+            sapp_random(b, sizeof(b));
+        }
+        if (b[k % (int)sizeof(b)] < FAIR) { /* every character is as likely as the others */
+            fresh[i++] = A[b[k % (int)sizeof(b)] % N];
+        }
+    }
     char pw[sizeof(s_gen)];
     portENTER_CRITICAL(&s_pw_mux);
     if (!s_gen_set) {
-        for (int i = 0; i < 10; i++) {
-            s_gen[i] = A[esp_random() % (sizeof(A) - 1)];
-        }
-        s_gen[10] = 0;
+        memcpy(s_gen, fresh, sizeof(s_gen));
         s_gen_set = true;
         made = true;
     }

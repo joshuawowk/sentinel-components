@@ -332,6 +332,12 @@ add_executable(test_auth test_auth.c ${CORE}/auth.c ${CORE}/authlock.c)
 target_include_directories(test_auth PRIVATE ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_auth COMMAND test_auth)
 
+# Random numbers for keys: the generator against NIST's example, and how sapp_core seeds and shares it (random.c) over a fake chip.
+add_executable(test_random test_random.c ${CORE}/random.c ${SHARED}/sn_drbg.c ${SHARED}/sn_webauth.c)
+target_include_directories(test_random PRIVATE ${CMAKE_CURRENT_LIST_DIR}/random/stub ${CORE}/include ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_random PRIVATE pthread)
+add_test(NAME test_random COMMAND test_random)
+
 # sapp_core's console (console.c, included) over a fake USB-Serial-JTAG driver: replies while the port
 # looks unconnected for a moment, a host that goes away, and the "bytes=N crc=HEX" end line (issue 133).
 add_executable(test_console test_console.c)

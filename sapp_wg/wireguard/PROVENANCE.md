@@ -36,6 +36,8 @@ dependency (X25519 comes from `crypto/refc/x25519.c` instead).
 7. `wireguardif.c`, `wireguardif.h`: the device is found through `wireguardif_device()`, not in `netif->state`, and there is
    one at a time. `wireguardif_fini()` wipes it, with the private key. ESP-IDF 6 takes `netif->state` for its own handle when an interface goes up or down or its link
    changes, unless a bridge or PPP is built in, and crashed.
+8. `wireguard-platform.c`: random numbers come from `sapp_random()` (`sapp_core`). Upstream takes them from mbedTLS or PSA, which on the
+   ESP32-P4 end at a random number generator without a guaranteed noise source.
 
 ## Checks
 

@@ -23,7 +23,7 @@ SemaphoreHandle_t xSemaphoreCreateRecursiveMutex(void) { return 1; }
 static int s_held;
 void xSemaphoreTakeRecursive(SemaphoreHandle_t s, TickType_t t) { (void)s; (void)t; s_held++; }
 void xSemaphoreGiveRecursive(SemaphoreHandle_t s) { (void)s; s_held--; }
-void esp_fill_random(void *p, size_t n) { memset(p, 0x5a, n); }
+void sapp_random(void *p, size_t n) { memset(p, 0x5a, n); }
 const esp_app_desc_t *esp_app_get_description(void)
 {
     static const esp_app_desc_t d = {"sentinel-x", "v1"};

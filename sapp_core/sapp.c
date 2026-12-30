@@ -310,6 +310,7 @@ const char *sapp_reset_reason_str(void)
 void cmds_core_register(void);
 void crashlog_persist(void);
 void handoff_load(void);
+void sapp_random_init(void);
 
 /* The time zone, when the app or the launcher (a shared setting) sets tz_h: whole hours from UTC.
  * An app that sets TZ itself afterwards overrides this. */
@@ -349,6 +350,7 @@ esp_err_t sapp_init(const sapp_info_t *info)
         sapp_usb_c_to_console();
     }
     logring_init();
+    sapp_random_init();     /* before the console and the servers, which make passwords, and before the app uses the ADC */
     /* An app never erases NVS, not even when nvs_flash_init() asks for it (no free pages, or
      * pages written by a newer NVS format): that would throw away the app password, the TLS
      * and WireGuard keys and every setting without asking. The app runs on without its

@@ -1,9 +1,9 @@
-idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "authlock.c" "sdcfg.c" "app_info.c" "handoff.c" "hwloop_trap.S" "shared/sn_shared.c" "shared/sn_handoff.c"
+idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "random.c" "authlock.c" "sdcfg.c" "app_info.c" "handoff.c" "hwloop_trap.S" "shared/sn_shared.c" "shared/sn_handoff.c" "shared/sn_webauth.c" "shared/sn_drbg.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "shared"
                        REQUIRES esp_system
                        PRIV_REQUIRES nvs_flash esp_partition spi_flash esp_driver_usb_serial_jtag esp_timer
-                                     esp_app_format app_update heap esp_hw_support esp_rom riscv)
+                                     esp_app_format app_update heap esp_hw_support esp_rom riscv bootloader_support)
 
 # Record the panic reason and PC in the RTC crash block before ESP-IDF's handler resets.
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
