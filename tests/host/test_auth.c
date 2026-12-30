@@ -12,6 +12,17 @@ static char s_val[32];
 static int s_have, s_fail_writes, s_sets;
 
 int64_t esp_timer_get_time(void) { return 0; }
+/* The only source of what must not be guessed: bytes 0, 1, 2, ... and first some that would favour a few letters. */
+static uint8_t s_next = 246;
+static int s_locked_draws;
+extern int t_critical;                      /* stubs: inside a critical section */
+void sapp_random(void *out, size_t len)
+{
+    s_locked_draws += t_critical;
+    for (size_t i = 0; i < len; i++) {
+        ((uint8_t *)out)[i] = s_next++;
+    }
+}
 bool cfg_get_str(const char *key, char *out, size_t len)
 {
     if (strcmp(key, "admin_pass") || !s_have) {
@@ -52,6 +63,12 @@ int main(void)
     sapp_auth_password(b, sizeof(b));
     sapp_auth_password(c, sizeof(c));
     CHECK(alphabet_ok(a));
+    /* 246 and 247 are the last fair ones of 256 (8 x 31), 248 to 255 are left out. */
+    CHECK(!strcmp(a, "89abcdefgh") && !s_locked_draws);
+    char hex[2 * 40 + 1];
+    s_next = 0;
+    sapp_random_hex(hex, 40);
+    CHECK(strlen(hex) == 80 && !strncmp(hex, "000102030405", 12) && !strcmp(hex + 74, "252627"));
     CHECK(!strcmp(a, b) && !strcmp(b, c));
     CHECK(s_sets == 1);
     CHECK(sapp_auth_check(a));

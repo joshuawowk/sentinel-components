@@ -25,6 +25,7 @@
 #include "remote_badge.h"
 #include "remote_feed.h"
 #include "sapp.h"
+#include "sapp_auth.h"
 #include "sapp_handoff.h"
 #include "sn_remote.h"
 #include "sn_shared.h"
@@ -400,7 +401,7 @@ static esp_err_t api_login(httpd_req_t *req, const char *ip)
         return send_err_wait(req, "401 Unauthorized", "Wrong password.", wait);
     }
     uint8_t id[8];
-    esp_fill_random(id, sizeof(id));
+    sapp_random(id, sizeof(id));
     uint32_t expires = now + SESSION_S;
     char token[SN_TOKEN_LEN + 1], csrf[SN_CSRF_LEN + 1];
     lock();

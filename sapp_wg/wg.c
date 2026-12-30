@@ -29,6 +29,7 @@
 #include "lwip/priv/tcpip_priv.h"
 #include "lwip/tcpip.h"
 #include "ping/ping_sock.h"
+#include "sapp_auth.h"
 #include "sapp_console.h"
 #include "sapp_net.h"
 #include "sapp_settings.h"
@@ -563,7 +564,7 @@ esp_err_t wg_genkey(char out[45])
     char b64[WGC_KEY_B64];
     esp_err_t err = ESP_FAIL;
     out[0] = 0;
-    esp_fill_random(priv, sizeof(priv));
+    sapp_random(priv, sizeof(priv));
     wgc_key_clamp(priv);
     if (wgc_key_public(priv, pub)) {
         wgc_key_encode(priv, b64);

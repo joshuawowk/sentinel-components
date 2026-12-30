@@ -160,6 +160,7 @@ bool cfg_get_str(const char *k, char *o, size_t n) { (void)k; (void)o; (void)n; 
 void logring_init(void) {}
 void crashlog_persist(void) {}
 void cmds_core_register(void) {}
+void sapp_random_init(void) {}
 void console_start(void) {}
 
 static void app_exit(void) { step("app-saves"); }

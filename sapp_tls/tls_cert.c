@@ -5,10 +5,10 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_mac.h"
-#include "esp_random.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "mbedtls/platform_util.h"
 #include "mbedtls/version.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/x509_crt.h"
@@ -18,6 +18,7 @@
 #include "mbedtls/ecp.h"
 #include "mbedtls/sha256.h"
 #endif
+#include "sapp_auth.h"
 #include "sapp_settings.h"
 
 static const char *TAG = "tls_cert";
@@ -51,7 +52,7 @@ static void unlock(void)
 static int rng(void *ctx, unsigned char *buf, size_t len)
 {
     (void)ctx;
-    esp_fill_random(buf, len);
+    sapp_random(buf, len);
     return 0;
 }
 #endif
@@ -67,8 +68,17 @@ static int make_key(mbedtls_pk_context *pk)
     psa_set_key_bits(&a, 256);
     psa_set_key_usage_flags(&a, PSA_KEY_USAGE_SIGN_HASH | PSA_KEY_USAGE_SIGN_MESSAGE | PSA_KEY_USAGE_EXPORT);
     psa_set_key_algorithm(&a, PSA_ALG_ECDSA(PSA_ALG_SHA_256));
+    /* Not psa_generate_key(): ESP-IDF's PSA takes its random numbers straight from esp_fill_random(). Any 32 bytes are a key, except
+     * zero and the few (1 in 2^32) from the curve's order on, which the import refuses: then others. */
     mbedtls_svc_key_id_t id;
-    if (psa_generate_key(&a, &id) != PSA_SUCCESS) {
+    psa_status_t st = PSA_ERROR_INVALID_ARGUMENT;
+    for (int i = 0; i < 4 && st == PSA_ERROR_INVALID_ARGUMENT; i++) {
+        uint8_t d[32];
+        sapp_random(d, sizeof(d));
+        st = psa_import_key(&a, d, sizeof(d), &id);
+        mbedtls_platform_zeroize(d, sizeof(d));
+    }
+    if (st != PSA_SUCCESS) {
         return -1;
     }
     int r = mbedtls_pk_copy_from_psa(id, pk);
@@ -96,7 +106,7 @@ static esp_err_t make_cert(void)
         char name[96];
         snprintf(name, sizeof(name), "CN=Sentinel Tab5 %02X%02X%02X,O=Sentinel", mac[3], mac[4], mac[5]);
         unsigned char serial[16];
-        esp_fill_random(serial, sizeof(serial));
+        sapp_random(serial, sizeof(serial));
         serial[0] &= 0x7f;              /* a positive number */
         serial[0] |= 0x01;              /* and not starting with a zero byte */
         mbedtls_x509write_crt_set_version(&crt, MBEDTLS_X509_CRT_VERSION_3);
