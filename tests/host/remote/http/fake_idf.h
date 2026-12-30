@@ -2,6 +2,7 @@
  * only include this one. */
 #pragma once
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -98,6 +99,7 @@ esp_err_t httpd_resp_set_hdr(httpd_req_t *r, const char *k, const char *v);
 esp_err_t httpd_resp_set_status(httpd_req_t *r, const char *s);
 esp_err_t httpd_resp_set_type(httpd_req_t *r, const char *t);
 esp_err_t httpd_resp_send(httpd_req_t *r, const char *b, long n);
+int httpd_send(httpd_req_t *r, const char *b, size_t n);
 esp_err_t httpd_resp_send_err(httpd_req_t *r, int code, const char *m);
 int httpd_req_recv(httpd_req_t *r, char *b, size_t n);
 int httpd_req_to_sockfd(httpd_req_t *r);

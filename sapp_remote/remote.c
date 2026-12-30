@@ -21,6 +21,7 @@
 #include "gfx.h"
 #include "body_read.h"
 #include "json_flat.h"
+#include "leave_wait.h"
 #include "remote_ask.h"
 #include "remote_badge.h"
 #include "remote_feed.h"
@@ -62,6 +63,7 @@ static uint32_t s_floor;                    /* see the launcher's clock_now() */
 static uint32_t s_cut;                      /* sessions ending before this were ended here */
 static bool s_stopping;                     /* sapp_remote_stop() is waiting for the server */
 static bool s_leaving;                      /* a return or another app's start is under way */
+static uint16_t s_here, s_peer;             /* the ports of the connection its answer went out on; whoever claimed leaving has them */
 static struct {
     uint8_t id[8];
     int64_t last_us;
@@ -146,14 +148,20 @@ static void audit(const char *ip, const char *fmt, ...)
 
 /* ------------------------------------------------------------------ answers */
 
+static const char *const HEADERS[][2] = {
+    {"Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; "
+                                "form-action 'self'"},
+    {"X-Frame-Options", "DENY"},
+    {"X-Content-Type-Options", "nosniff"},
+    {"Referrer-Policy", "no-referrer"},
+};
+#define N_HEADERS (sizeof(HEADERS) / sizeof(HEADERS[0]))
+
 static void headers_c(httpd_req_t *req, const char *cache)
 {
-    httpd_resp_set_hdr(req, "Content-Security-Policy",
-                       "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; "
-                       "form-action 'self'");
-    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
-    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
-    httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
+    for (size_t i = 0; i < N_HEADERS; i++) {
+        httpd_resp_set_hdr(req, HEADERS[i][0], HEADERS[i][1]);
+    }
     httpd_resp_set_hdr(req, "Cache-Control", cache);
 }
 
@@ -168,6 +176,58 @@ static esp_err_t send_json(httpd_req_t *req, const char *status, const char *jso
     httpd_resp_set_status(req, status);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
+}
+
+static uint16_t port_of(const struct sockaddr_storage *a)
+{
+    return a->ss_family == AF_INET ? ntohs(((const struct sockaddr_in *)a)->sin_port) :
+#if LWIP_IPV6
+           a->ss_family == AF_INET6 ? ntohs(((const struct sockaddr_in6 *)a)->sin6_port) :
+#endif
+                                      0;
+}
+
+/*
+ * The 202 to a return or a start, the last thing the app sends. httpd_resp_send() hands it over in some twenty pieces, and TCP holds all but
+ * the first back until the client has confirmed that one: with a slow confirmation the app was gone first. So it goes out in one
+ * piece that waits for nothing (TCP_NODELAY: not for the confirmation of anything sent before it either). Leaving is claimed.
+ */
+static esp_err_t send_leaving(httpd_req_t *req, const char *json)
+{
+    int fd = httpd_req_to_sockfd(req);
+    struct sockaddr_storage a;
+    socklen_t al = sizeof(a);
+    s_here = getsockname(fd, (struct sockaddr *)&a, &al) == 0 ? port_of(&a) : 0;
+    al = sizeof(a);
+    s_peer = getpeername(fd, (struct sockaddr *)&a, &al) == 0 ? port_of(&a) : 0;
+
+    size_t cap = 640 + strlen(json);
+    char *b = malloc(cap);
+    int n = b ? snprintf(b, cap, "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: %u\r\nCache-Control: no-store\r\n",
+                         (unsigned)strlen(json)) : -1;
+    for (size_t i = 0; i < N_HEADERS && n > 0 && (size_t)n < cap; i++) {
+        n += snprintf(b + n, cap - (size_t)n, "%s: %s\r\n", HEADERS[i][0], HEADERS[i][1]);
+    }
+    if (n > 0 && (size_t)n < cap) {
+        n += snprintf(b + n, cap - (size_t)n, "\r\n%s", json);
+    }
+    if (n < 0 || (size_t)n >= cap) {
+        free(b);
+        return send_json(req, "202 Accepted", json);
+    }
+    int now = 1, later = 0;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &now, sizeof(now));
+    esp_err_t e = ESP_OK;
+    for (int at = 0, k; at < n; at += k) {
+        k = httpd_send(req, b + at, (size_t)(n - at));
+        if (k <= 0) {
+            e = ESP_FAIL;
+            break;
+        }
+    }
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &later, sizeof(later));    /* the app may stay after all */
+    free(b);
+    return e;
 }
 
 static esp_err_t send_err(httpd_req_t *req, const char *status, const char *msg)
@@ -558,11 +618,14 @@ static void not_leaving(void)
     leave_release();
 }
 
-/* The answer has gone out and nothing has stopped yet: the last look, as the app may have changed its mind meanwhile. True: it
- * stays, and leaving is no longer claimed. */
+/* Once the answer has arrived (or cannot any more) and nothing has stopped yet: the last look, as the app may have changed its mind
+ * meanwhile. True: it stays, and leaving is no longer claimed. Waits, so on the leaving task only. */
 static bool stays(void)
 {
     char text[RA_TEXT_MAX + 1];
+    if (!lw_wait(s_here, s_peer)) {
+        ESP_LOGW(TAG, "leaving, though the client has not confirmed the answer");
+    }
     if (!refused(text, sizeof(text), true)) {
         return false;
     }
@@ -592,7 +655,6 @@ static bool console_gate(char *text, size_t cap, bool leaving)
 static void return_task(void *arg)
 {
     (void)arg;
-    vTaskDelay(pdMS_TO_TICKS(600));         /* let the answer leave first */
     if (!stays()) {
         sapp_return_to_launcher();
     }
@@ -633,7 +695,7 @@ static esp_err_t api_return(httpd_req_t *req, const auth_t *a)
         return asked;
     }
     audit(a->ip, "returned to Sentinel");
-    esp_err_t e = send_json(req, "202 Accepted", "{}");
+    esp_err_t e = send_leaving(req, "{}");
     if (xTaskCreate(return_task, "remote_ret", LEAVE_STACK, NULL, 5, NULL) != pdPASS) {
         leave_release();
     }
@@ -647,7 +709,6 @@ typedef struct {
 static void start_task(void *arg)
 {
     start_t *s = arg;
-    vTaskDelay(pdMS_TO_TICKS(600));
     if (!stays()) {
         esp_err_t e = sapp_handoff(s->name, NULL);  /* returns only when it failed */
         ESP_LOGE(TAG, "handoff to %s: %s", s->name, esp_err_to_name(e));
@@ -689,7 +750,7 @@ static esp_err_t api_start(httpd_req_t *req, const auth_t *a)
     char e1[160], j[200];
     jf_escape(s->name, e1, sizeof(e1));
     snprintf(j, sizeof(j), "{\"starting\":\"%s\"}", e1);
-    esp_err_t e = send_json(req, "202 Accepted", j);
+    esp_err_t e = send_leaving(req, j);
     if (xTaskCreate(start_task, "remote_start", LEAVE_STACK, s, 5, NULL) != pdPASS) {
         free(s);
         leave_release();

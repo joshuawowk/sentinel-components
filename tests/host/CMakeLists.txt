@@ -404,6 +404,11 @@ target_include_directories(test_remote_http PRIVATE ${CMAKE_CURRENT_LIST_DIR}/re
 target_link_libraries(test_remote_http PRIVATE lvgl_host m)
 add_test(NAME test_remote_http COMMAND test_remote_http)
 
+# The wait for the client's confirmation before the app leaves (leave_wait.c) over a fake lwIP and clock.
+add_executable(test_leave_wait test_leave_wait.c ${REMOTE}/leave_wait.c)
+target_include_directories(test_leave_wait PRIVATE ${CMAKE_CURRENT_LIST_DIR}/remote/wait ${REMOTE})
+add_test(NAME test_leave_wait COMMAND test_leave_wait)
+
 # sapp_remote's "Remote" sign and settings panel (remote_badge.c, remote_panel.c) over the real kbd.c (included, as above) and LVGL: which
 # layer it is on, what it leaves alone, and the rows it asks the video window for.
 add_executable(test_remote_badge test_remote_badge.c ${REMOTE}/remote_badge.c ${REMOTE}/remote_panel.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
