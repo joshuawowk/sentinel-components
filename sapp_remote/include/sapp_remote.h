@@ -101,8 +101,9 @@ void sapp_remote_set_busy(sapp_remote_busy_t fn);
  * comes before the question of sapp_remote_set_busy(). SAPP_REMOTE_UNKNOWN when the callback cannot tell (a lock's time ran
  * out): refused too with `refuse_unknown`, else as SAPP_REMOTE_MAY_LEAVE. An empty `text` gets a general sentence.
  *
- * Asked at every return and start, with a yes in it or without, and again about 0.6 s later with `last` true, after the answer has
- * gone out and right before the app leaves: if it refuses only then, the app stays, though the client was told that it leaves.
+ * Asked at every return and start, with a yes in it or without, and again with `last` true right before the app leaves: once the client has
+ * the answer, usually within 0.2 s, at most 4 s later (up to v0.38.1: always about 0.6 s). If it refuses only then, the app stays, though
+ * the client was told that it leaves.
  * With `last` and SAPP_REMOTE_MAY_LEAVE it leaves for good, so the app must stop in the same step, under the lock with which it
  * looked, whatever could change its answer (arming itself). An exit function is too late for that: others run first, and the
  * camera is stopped before all of them. Should the app not leave after all (no memory for the start), the next call has `last` false:

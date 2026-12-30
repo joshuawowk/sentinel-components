@@ -5,6 +5,7 @@
  */
 #include <setjmp.h>
 #include <time.h>
+#include <unistd.h>
 #include "fake_idf.h"
 const uint8_t fake_page[6][1] asm("fake_page");
 #define EMPTY(sym) asm(".global " sym "\n.set " sym ", fake_page")
@@ -59,7 +60,56 @@ esp_err_t httpd_resp_send(httpd_req_t *r, const char *b, long n)
 }
 esp_err_t httpd_resp_send_err(httpd_req_t *r, int code, const char *m) { (void)m; sprintf(r->status, "%d", code); return ESP_OK; }
 int httpd_req_recv(httpd_req_t *r, char *b, size_t n) { memcpy(b, r->body, n); return (int)n; }
-int httpd_req_to_sockfd(httpd_req_t *r) { (void)r; return -1; }
+
+/* The client's connection: a real one on this PC, so that the ports and TCP_NODELAY are the socket's own. */
+static int s_fd = -1, s_client = -1;
+static void connection(void)
+{
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t al = sizeof(a);
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    s_client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(!bind(l, (struct sockaddr *)&a, al) && !listen(l, 1) && !getsockname(l, (struct sockaddr *)&a, &al) &&
+          !connect(s_client, (struct sockaddr *)&a, al) && (s_fd = accept(l, NULL, NULL)) >= 0);
+    close(l);
+}
+static uint16_t port(int fd)
+{
+    struct sockaddr_in a;
+    socklen_t al = sizeof(a);
+    return getsockname(fd, (struct sockaddr *)&a, &al) ? 0 : ntohs(a.sin_port);
+}
+static bool nodelay(void)
+{
+    int on = 0;
+    socklen_t l = sizeof(on);
+    return !getsockopt(s_fd, IPPROTO_TCP, TCP_NODELAY, &on, &l) && on;
+}
+int httpd_req_to_sockfd(httpd_req_t *r) { (void)r; return s_fd; }
+
+/* An answer made by sapp_remote itself. It must be whole, and wait for nothing. */
+static int s_pieces, s_at_once;             /* how many httpd_send() had; how many bytes it takes in one call (0: all) */
+static bool s_send_fails;
+static char s_raw[2400];
+int httpd_send(httpd_req_t *r, const char *b, size_t n)
+{
+    CHECK(!s_held && nodelay());
+    if (s_send_fails) {
+        return -1;
+    }
+    if (!s_pieces++) {
+        s_raw[0] = 0;
+    }
+    n = s_at_once && n > (size_t)s_at_once ? (size_t)s_at_once : n;
+    CHECK(strlen(s_raw) + n < sizeof(s_raw));
+    strncat(s_raw, b, n);
+    const char *body = strstr(s_raw, "\r\n\r\n"), *len = strstr(s_raw, "\r\nContent-Length: ");
+    if (body && len && (size_t)atoi(len + 18) == strlen(body + 4)) {
+        CHECK(sscanf(s_raw, "HTTP/1.1 %39[^\r]", r->status) == 1);
+        snprintf(r->answer, sizeof(r->answer), "%s", body + 4);
+    }
+    return (int)n;
+}
 esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *r, const char *k, char *v, size_t n)
 {
     if (!strcmp(k, "Authorization") && r->token) {
@@ -139,21 +189,28 @@ static bool app_busy(char *text, size_t cap)
     snprintf(text, cap, "A clip is being written.");
     return s_busy_now;
 }
-/* When the client's 0.6 s are over and the app looks again: what happens meanwhile. */
-static bool s_arm_meanwhile;
-void vTaskDelay(TickType_t t)
+/* While the answer is on its way, before the app looks again: what happens meanwhile. */
+static bool s_arm_meanwhile, s_never_confirmed;
+static int s_waits;
+static uint16_t s_w_here, s_w_peer;
+bool lw_wait(uint16_t here, uint16_t peer)
 {
-    CHECK(t >= 500);
+    s_waits++;
+    s_w_here = here;
+    s_w_peer = peer;
     if (s_arm_meanwhile) {
         s_ans = SAPP_REMOTE_REFUSED;
     }
+    return !s_never_confirmed;
 }
+void vTaskDelay(TickType_t t) { (void)t; CHECK(!"no fixed time in the way out"); }
 
 static char s_token[SN_TOKEN_LEN + 1];
 static httpd_req_t r;
 static int ask_m(int method, const char *uri, const char *body)
 {
     r = (httpd_req_t){.method = method, .uri = uri, .body = body, .content_len = body ? strlen(body) : 0, .token = s_token};
+    s_pieces = 0;
     s_handler_fn(&r);
     CHECK(!s_held);
     return atoi(r.status);
@@ -220,6 +277,7 @@ int main(void)
     CHECK(sn_remote_encode(&rec, s_shared + SN_REMOTE_AT, SN_REMOTE_SIZE) > 0);
     sn_token_make(rec.key, (const uint8_t *)"12345678", (uint32_t)time(NULL) + 3600, s_token);
     CHECK(sapp_remote_start() == ESP_OK && s_handler_fn);
+    connection();
 
     /* No callback, or v0.37.0's alone: as before. */
     CHECK(ask(RET, NULL) == 202 && !strcmp(run(), "return"));
@@ -240,6 +298,29 @@ int main(void)
     restart_app();
     CHECK(ask(START, "{\"name\":\"files\"}") == 202 && !strcmp(run(), "start files") && s_asked == 2);
     CHECK(ask(RET, NULL) == 409 && sentence("The app is already leaving.") && s_asked == 2);
+
+    /* The answer to either goes out in one piece that does not wait for the client (issue 209), with the headers of every other answer;
+     * the app leaves only after waiting for it on the connection it went out on, confirmed or not, and also when it could not be sent. */
+    restart_app();
+    s_waits = 0;
+    CHECK(!nodelay() && ask(RET, NULL) == 202 && !strcmp(r.answer, "{}") && s_pieces == 1 && !nodelay() && !s_waits);
+    CHECK(strstr(s_raw, "\r\nContent-Type: application/json\r\n") && strstr(s_raw, "\r\nCache-Control: no-store\r\n") &&
+          strstr(s_raw, "\r\nX-Frame-Options: DENY\r\n") && strstr(s_raw, "\r\nX-Content-Type-Options: nosniff\r\n") &&
+          strstr(s_raw, "\r\nReferrer-Policy: no-referrer\r\n") && strstr(s_raw, "\r\nContent-Security-Policy: default-src 'self'; "));
+    CHECK(!strcmp(run(), "return") && s_waits == 1 && s_w_here == port(s_fd) && s_w_peer == port(s_client) && s_w_here && s_w_peer);
+    restart_app();
+    s_never_confirmed = true;
+    CHECK(ask(START, "{\"name\":\"files\"}") == 202 && !strcmp(r.answer, "{\"starting\":\"files\"}") && s_pieces == 1 && !nodelay());
+    CHECK(!strcmp(run(), "start files") && s_waits == 2);
+    s_never_confirmed = false;
+    restart_app();
+    s_at_once = 100;                        /* TLS may take less than it is given */
+    CHECK(ask(RET, NULL) == 202 && !strcmp(r.answer, "{}") && s_pieces > 1 && !strcmp(run(), "return"));
+    s_at_once = 0;
+    restart_app();
+    s_send_fails = true;
+    CHECK(ask(RET, NULL) == 0 && !nodelay() && !strcmp(run(), "return"));
+    s_send_fails = false;
 
     /* Refused: no body gets past it, also while the app is busy. */
     restart_app();
