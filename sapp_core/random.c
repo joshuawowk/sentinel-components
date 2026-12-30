@@ -6,6 +6,9 @@
  * ADC cannot stay on, nor be switched on for each key: enabling resets the ADC under an app that measures with it. So it runs once, for
  * some 12 ms at the start of the app (sapp_init(), before the app had a chance to set the ADC up), to seed a generator from which
  * everything else comes.
+ *
+ * Whether the seeding worked cannot be noticed: bootloader_random_enable() and esp_fill_random() return nothing, and bytes from a source that
+ * stayed off look just as random. So there is no check here that would only pretend to know.
  */
 #include "sdkconfig.h"
 #include "bootloader_random.h"

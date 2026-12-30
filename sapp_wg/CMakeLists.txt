@@ -10,14 +10,11 @@ idf_component_register(SRCS "wg.c" "wg_core.c" "wg_ui.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "." "${WG}"
                        REQUIRES sapp_gfx
-                       PRIV_REQUIRES sapp_core sapp_net lwip esp_netif esp_timer mbedtls)
+                       PRIV_REQUIRES sapp_core sapp_net lwip esp_netif esp_timer)
 
 # The peer's allowed IPs (wg_core.h WGC_ROUTES_MAX). Every file that includes wireguard.h must
 # see the same value: it sizes struct wireguard_peer.
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CONFIG_WIREGUARD_MAX_SRC_IPS=8)
-# The upstream sources ignore mbedtls_ctr_drbg_random()'s result in places.
-set_source_files_properties("${WG}/wireguard-platform.c" "${WG}/wireguard.c" "${WG}/wireguardif.c"
-                            PROPERTIES COMPILE_OPTIONS "-Wno-unused-result")
 # x25519.c passes the one-limb constant a24 where a full field element is declared, with its
 # length (mul(..., a24, 1)); GCC 12 and later warn that it might read 32 bytes.
 set_source_files_properties("${WG}/crypto/refc/x25519.c" PROPERTIES COMPILE_OPTIONS "-Wno-stringop-overread")
