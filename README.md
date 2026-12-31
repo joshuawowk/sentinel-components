@@ -200,7 +200,7 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
 
 ## Web control while an app runs
 
-The launcher's web control (sentinel-bootloader `docs/web-control.md`, ClickUp CLKUP-3801) answers
+The launcher's web control (sentinel-bootloader `docs/web-control.md`, ClickUp SENTINEL-122) answers
 at `https://<Tab5>/` while the launcher is on screen. `sapp_remote` lets an app answer at the same
 address, with the same certificate, password and sessions, so a browser (or a script with a
 token) keeps working when the Tab5 switches between the launcher and the app.
@@ -536,7 +536,7 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   transfer, and the driver aborts the program then. Don't close from the rx callback.
 - The rules (image kinds, `flasher_args.json`, reset sequences per adapter, baud steps, progress,
   MD5, deflate) are plain C with host tests in `tests/host/espflash`.
-- The launcher's companion radio firmware manager (ClickUp CLKUP-3772) builds `sapp_usbserial`
+- The launcher's companion radio firmware manager (ClickUp SENTINEL-93) builds `sapp_usbserial`
   and two files of `sapp_espflash` (`flash_port.c`, the loader port, and `resetseq.c`) with only
   esp-serial-flasher's ESP32-C5 stub, to stay small; the field probes are meant to share it. `CONFIG_SAPP_USBSERIAL_FTDI=n` leaves the FTDI driver out (1.4 KB).
 

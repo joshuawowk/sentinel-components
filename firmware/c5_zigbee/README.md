@@ -2,7 +2,7 @@
 
 Sentinel's second C5 image: the C5 radio service's core and link (`../c5_radio`, built here from the same
 source files: `svc.c`, `modes.c`, `main.c`) with one mode, the Zigbee stack (esp-zigbee-lib 2.1.0), and
-nothing else. It is the C5 side of the Zigbee mesh doctor (ClickUp CLKUP-3780). The protocol (message types
+nothing else. It is the C5 side of the Zigbee mesh doctor (ClickUp SENTINEL-101). The protocol (message types
 0x90 to 0x9F, `SRP_MODE_ZIGBEE`, `SRP_CAP_ZIGBEE`) is in `../../sapp_radio/shared/srp_msg.h` and `srp_zigbee.h`;
 the Tab5's calls are `sapp_radio/radio_zigbee.c`. A separate image, because the stack cannot be unloaded
 (leaving the mode restarts the C5) and its static RAM would cost every other mode heap.

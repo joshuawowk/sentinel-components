@@ -19,7 +19,7 @@ section for your own line of work rather than starting a second file.
 - **Pins:** sentinel-bootloader (the launcher) is at v0.21.0 since its v0.1.19 (2026-12-05).
   sentinel-timelapse is still at v0.20.0 and sentinel-openmanet at v0.18.0.
 - **Open PRs:** #50 (`sapp_net` raw frame hook and raw send for USB Ethernet). It stays open and
-  waits on parts (ClickUp CLKUP-3812, to do): the USB Ethernet adapters are not bought, and the
+  waits on parts (ClickUp SENTINEL-133, to do): the USB Ethernet adapters are not bought, and the
   PR is compile-checked only.
 - **Next:** a follow-up PR with the open items below, then v0.22.0 (with #76); merge #50 after it
   has a device result and green CI.
@@ -80,7 +80,7 @@ also owns sentinel-bootloader (the launcher) and reviews and releases other thre
 
 | PR | What | Waits on |
 |---|---|---|
-| #50 | `sapp_net`: raw frame hook and raw send for USB Ethernet | The USB Ethernet adapters (not bought yet; CLKUP-3812); compile-checked only |
+| #50 | `sapp_net`: raw frame hook and raw send for USB Ethernet | The USB Ethernet adapters (not bought yet; SENTINEL-133); compile-checked only |
 
 ### Next
 
@@ -89,7 +89,7 @@ block at the top for what is next.
 
 ## Two Wi-Fi radios: C6/C5 choice and failover (#55)
 
-State on 2026-12-05; merged as #55 and released in v0.21.0. ClickUp CLKUP-3773 part 2, "5 GHz Wi-Fi for apps"; part 1 was #36. Branch
+State on 2026-12-05; merged as #55 and released in v0.21.0. ClickUp SENTINEL-94 part 2, "5 GHz Wi-Fi for apps"; part 1 was #36. Branch
 `claude/project-thread-g8qfsb`. This section replaces the branch's own RESUME.md, which the merge
 of main into the branch dropped.
 
