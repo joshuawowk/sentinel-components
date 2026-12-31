@@ -64,6 +64,11 @@ add_executable(test_shared test_shared.c ${SHARED}/sn_shared.c)
 target_include_directories(test_shared PRIVATE ${SHARED})
 add_test(NAME test_shared COMMAND test_shared)
 
+# The saved networks (sn_wifilist.c), and what fits where: the sizes in docs/shared-settings.md come from its output.
+add_executable(test_wifilist test_wifilist.c ${SHARED}/sn_wifilist.c ${SHARED}/sn_shared.c)
+target_include_directories(test_wifilist PRIVATE ${SHARED})
+add_test(NAME test_wifilist COMMAND test_wifilist)
+
 add_executable(test_handoff test_handoff.c ${SHARED}/sn_handoff.c ${SHARED}/sn_shared.c)
 target_include_directories(test_handoff PRIVATE ${SHARED})
 add_test(NAME test_handoff COMMAND test_handoff)

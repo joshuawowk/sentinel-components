@@ -52,7 +52,8 @@ static uint32_t get32(const uint8_t *p)
     return get16(p) | get16(p + 2) << 16;
 }
 
-int sn_shared_encode(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap)
+/* The pairs into out; `fit`: leave out those that break the rules or do not fit, else any of them is -1. */
+static int encode(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap, bool fit, int *left_out)
 {
     if (!out || n < 0 || (n > 0 && !kv)) {
         return -1;
@@ -65,12 +66,13 @@ int sn_shared_encode(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap)
     }
     size_t at = SN_SHARED_HDR;
     for (int i = 0; i < n; i++) {
-        if (!kv[i].key || !kv[i].val) {
-            return -1;
-        }
-        size_t kn = strlen(kv[i].key), vn = strlen(kv[i].val);
-        if (!key_ok(kv[i].key, kn) || vn > SN_SHARED_VAL_MAX || at + kn + 1 + vn + 1 > cap) {
-            return -1;
+        size_t kn = kv[i].key ? strlen(kv[i].key) : 0, vn = kv[i].val ? strlen(kv[i].val) : 0;
+        if (!kv[i].key || !kv[i].val || !key_ok(kv[i].key, kn) || vn > SN_SHARED_VAL_MAX || at + kn + 1 + vn + 1 > cap) {
+            if (!fit) {
+                return -1;
+            }
+            ++*left_out;
+            continue;
         }
         memcpy(out + at, kv[i].key, kn + 1);
         at += kn + 1;
@@ -84,6 +86,19 @@ int sn_shared_encode(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap)
     put16(out + 6, (uint32_t)body);
     put32(out + 8, sn_shared_crc32(out + SN_SHARED_HDR, body));
     return (int)at;
+}
+
+int sn_shared_encode(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap)
+{
+    return encode(kv, n, out, cap, false, NULL);
+}
+
+int sn_shared_encode_fit(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap, int *left_out)
+{
+    int none = 0;
+    left_out = left_out ? left_out : &none;
+    *left_out = 0;
+    return encode(kv, n, out, cap, true, left_out);
 }
 
 size_t sn_shared_block_len(const uint8_t *hdr, size_t len)
