@@ -279,8 +279,9 @@ M-Bus wiring (GPIO 37 and 38) from a Tab5, and the CC1101 and nRF24 modules.
   The search never takes a USB serial port the app has open, asks an adapter that stays silent only
   every 30 s after 10 looks, and starts the USB host only when it gets to USB-A.
   `radio_absent_text()` names what was tried.
-  See `sapp_radio.h`, "The route". `radio_init()` with a `radio_cfg_t` works as before. Not run on a
-  Tab5 yet (2026-12-28).
+  See `sapp_radio.h`, "The route". `radio_init()` with a `radio_cfg_t` works as before. Tried on
+  Tab5s with the C5 on USB-A behind a CP2102N and a CH343 bridge (2026-12-28 and 31); M-Bus, Grove and the
+  C5's own USB port under Auto have not been.
 - **Protocol** (`sapp_radio/shared/srp.h`, `srp_msg.h`): binary frames with a sync word, a header
   with its own CRC-8, up to 2048 bytes of payload and a CRC-32. Each request gets one reply with
   the same sequence number; the C5 also sends events (its hello when it starts, and later captured
