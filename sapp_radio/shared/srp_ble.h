@@ -56,8 +56,12 @@
  *                     u8 properties (characteristic: the property bits; else 0), u8 UUID length
  *                     (2 or 16; 0 for done), uuid[16] (the first `length` bytes used).
  *                     Order: each service, then its characteristics, each followed by its
- *                     descriptors. At most SRP_BLE_DISC_MAX attributes; past that, done with
- *                     status 0xFE.
+ *                     descriptors. C5 images up to v0.35.0 send all services first, and then the
+ *                     characteristics of each (with their descriptors) in the same order. To work
+ *                     with both, find a characteristic's service by handle, not by the service
+ *                     that came last: first handle <= declaration <= last handle.
+ *                     At most SRP_BLE_DISC_MAX attributes; past that, done with status 0xFE, and
+ *                     the services after that point are missing.
  *   0x34 BLE_READ     req: u16 handle. reply: empty, or SRP_ERR_BUSY while another read or write
  *                     waits. event, same type: u16 handle, u8 status (0 ok, else the ATT error,
  *                     0xFF timeout or lost connection), u16 length, data (long reads joined, at

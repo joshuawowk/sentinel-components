@@ -29,6 +29,7 @@
 #include "board.h"
 #include "sapp_console.h"
 #include "gfx.h"
+#include "gfx_lock.h"
 #include "gfx_priv.h"
 #include "vid_geom.h"
 
@@ -55,7 +56,9 @@ static struct {
     bool open, live, broken, repaint, pending;
     lv_area_t app;              /* logical: the window as opened */
     lv_area_t win;              /* logical: the part that shows pictures, below a full-screen header's rows */
-    int32_t header_h;           /* rows at the top of the screen a full-screen header covers (vid_header) */
+    int32_t header_h;           /* rows at the top of the screen left to LVGL: the larger of the next two */
+    int32_t bar_h;              /* ... a full-screen header covers (vid_header) */
+    int32_t top_h;              /* ... an indicator on the system layer asks for (gfx_video_top_rows) */
     lv_obj_t *screen;           /* the screen when opened: another one loaded steps the window aside */
     int64_t pending_us;         /* when an LVGL refresh started waiting for a picture */
     bool regrow;                /* the header gave rows back and no picture has filled them yet */
@@ -219,7 +222,7 @@ static esp_err_t blit(const gfx_video_pic_t *p, int stride, const vid_fit_t *f, 
 
 /* ------------------------------------------------------------ state */
 
-/* The window as shown: the app's, less the rows of a full-screen header over its top (vid_header),
+/* The window as shown: the app's, less the rows left to LVGL at its top (vid_header, gfx_video_top_rows),
  * unless that leaves too little of it (then the header covers it and the window steps aside). */
 static void set_win(void)
 {
@@ -267,8 +270,9 @@ static void stop_showing(void)
     memset(s_vid.key_ok, 0, sizeof(s_vid.key_ok));
 }
 
-void vid_header(int32_t rows)
+static void set_top(void)
 {
+    int32_t rows = s_vid.bar_h > s_vid.top_h ? s_vid.bar_h : s_vid.top_h;
     if (rows == s_vid.header_h) {
         return;
     }
@@ -288,6 +292,19 @@ void vid_header(int32_t rows)
     }
     s_vid.regrow = s_vid.live && s_vid.win.y1 < old.y1;
     s_vid.regrow_us = esp_timer_get_time();
+}
+
+void vid_header(int32_t rows)
+{
+    s_vid.bar_h = rows;
+    set_top();
+}
+
+bool gfx_video_top_rows(int32_t rows)
+{
+    s_vid.top_h = rows;
+    set_top();
+    return s_vid.live && rows > s_vid.bar_h && s_vid.app.y1 < rows && s_vid.win.y1 == rows;
 }
 
 bool vid_clip(lv_area_t *win)

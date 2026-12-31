@@ -7,9 +7,9 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | Component | What |
 |---|---|
 | `tab5_board/` | Tab5 board support: IO expanders, panel, touch, keyboard, SD, battery, RTC |
-| `sapp_core/` | App lifecycle, console, settings, app password, crash log, SD-card settings import, app handoff |
+| `sapp_core/` | App lifecycle, console, settings, app password, random numbers for keys, crash log, SD-card settings import, app handoff |
 | `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, a video window that bypasses LVGL, screenshot and input-injection commands |
-| `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted) and, as a second radio with failover, the C5; USB Ethernet, extra interfaces, network console, mDNS |
+| `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted) and, as a second radio with failover, the C5; USB Ethernet (with every received frame and raw sending for diagnostic apps), extra interfaces, network console, mDNS |
 | `sapp_netui/` | The shared Wi-Fi screen: scan with both radios, join, forget, and the Wi-Fi radio choice (Auto, C6, C5) per network |
 | `sapp_usbhid/` | USB-C as a keyboard and mouse (TinyUSB), CDC console, mouse jiggler |
 | `sapp_blehid/` | Bluetooth LE keyboard and mouse through the ESP32-C6, with passkey pairing |
@@ -128,8 +128,9 @@ A host compares both and asks again when they differ (Sentinel KVM's `tools/sapp
 components send neither or only `bytes=N`, so a host must take a reply without them.
 
 A reply over USB-C waits up to 200 ms a line for a host that seems gone, because ESP-IDF's "connected" flag drops for a
-few milliseconds when the computer is late (issue 133). Without the computer taking anything, one command waits 1 s at
-most. Log lines do not wait for the flag. `info` counts all of it since the start:
+few milliseconds when the computer is late (issue 133). It also waits for a program that does not read for a moment.
+Without the computer taking anything, one command waits 1 s at most, and then drops lines. Log lines do not wait for the
+flag. `info` counts all of it since the start:
 `usb_console held 3 held_max_ms 4 dropped_gone 0 dropped_full 0 dropped_log 12`. `held` are the replies that waited and
 went out; `dropped_gone` and `dropped_full` are replies lost because the port stayed unconnected or nobody read it.
 `dropped_log` also counts up while no computer is attached.
@@ -181,6 +182,8 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
 - **Input:** a click is a tap as long as the press, a drag is a drag, the wheel scrolls (a short
   drag), keys go to the app as if typed on the A164 (`gfx_kbd_remote_key()`: the keyboard then
   counts as attached for a minute, so the focus outlines show and on-screen keyboards hide).
+  Keys go to the Tab5 only while the picture has the focus, which it gets when the page opens;
+  Ctrl+Alt on their own, or a click outside, release them and move the focus to the checkbox.
   Keys typed while a request is out go together in the next one (the Tab5 serves one request at
   a time). Input needs the header `X-Requested-With: sentinel-mirror`, so another site's page cannot send
   it with the browser's stored password. Five wrong passwords in a minute from one address
@@ -197,7 +200,7 @@ app's other HTTPS servers (Sentinel Files' web file manager) share: an app shows
 
 ## Web control while an app runs
 
-The launcher's web control (sentinel-bootloader `docs/web-control.md`, ClickUp CLKUP-3801) answers
+The launcher's web control (sentinel-bootloader `docs/web-control.md`, ClickUp SENTINEL-122) answers
 at `https://<Tab5>/` while the launcher is on screen. `sapp_remote` lets an app answer at the same
 address, with the same certificate, password and sessions, so a browser (or a script with a
 token) keeps working when the Tab5 switches between the launcher and the app.
@@ -213,21 +216,26 @@ token) keeps working when the Tab5 switches between the launcher and the app.
   the same. Lockout after wrong passwords and sign-outs made in the app last until the app exits
   (they are not written back to the launcher).
 - **API**: `info`, `login`, `logout`, `session`, `status` (`{"app": {...}}`), `return` (back to
-  Sentinel), `apps/start` (another app, by project or shown name, through the launcher's handoff),
-  and `/app/...`, the app's own pages (`sapp_remote_set_handler()`), reached only signed in, with
+  Sentinel), `apps/start` (another app, by project or shown name, through the launcher's handoff; it and `return` answer 409
+  with the app's reason and `"confirm": true` while they would interrupt something, `sapp_remote_set_busy()`, and go on
+  when sent again with `"confirm": true`; while the app refuses, `sapp_remote_set_refuse()`, they answer 409 with its reason alone,
+  `"confirm"` or not), and `/app/...`, the app's own pages (`sapp_remote_set_handler()`), reached only signed in, with
   the CSRF token on a browser's writes. Everything else answers 404 until the launcher is back.
 - **The page** is the launcher's (`sapp_remote/page/`, the same files): while an app answers it
   shows what runs, Return to Sentinel, the app's own pages, and Start.
-- **On the Tab5**: "Remote" in the top-right corner while a session is active (a signed-in request
-  in the last 30 s); a tap there ends every session for the rest of the run.
+- **On the Tab5**: "Remote" at the top left, in the 16 px above the header's buttons, while a session is active (a
+  signed-in request in the last 30 s). It takes no taps. It is on the system layer, so the Tab5 Keyboard and the app's
+  dialogs do not notice it, and a video window leaves it its 16 rows.
+- **Ending sessions**: `sapp_remote_panel()` on the app's settings page (state and an End sessions button), for the rest of the run.
 - **Audit**: sign-ins and actions go to `/sdcard/sentinel/remote-control.log`, as the launcher
   writes them, when the app has the SD card mounted.
-- **For an app**: add `sapp_remote` to its components, set `CONFIG_ESP_HTTPS_SERVER_ENABLE=y` and
+- **For an app** (step by step: [docs/adopting-sapp-remote.md](docs/adopting-sapp-remote.md)): add `sapp_remote` to its components, set `CONFIG_ESP_HTTPS_SERVER_ENABLE=y` and
   `CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048` (a browser's headers with the session cookie), and call
-  `sapp_remote_start()` after `sapp_init()` and `gfx_init()`. Port 443 and control port 32771:
-  sapp_mirror must keep its own port (8443 by default). The clock comes over from the launcher
+  `sapp_remote_start()` after `sapp_init()` and `net_start()`, before `gfx_init()`. It takes port 443 and control port
+  32771: any other server of the app needs others (sapp_mirror has 8443 and 32770). The clock comes over from the launcher
   across the restart; sign-in needs it set.
-- Host tests: `test_webauth`, `test_remote` (the record), `test_json_flat` (the request parser).
+- Host tests: `test_webauth`, `test_remote` (the record), `test_json_flat` (the request parser),
+  `test_remote_feed` (positions and alerts), `test_remote_ask`, `test_page_leave` and `test_remote_client` (a yes before leaving), `test_remote_badge` (the sign and the settings panel).
 
 ## C5 radio service
 
@@ -427,7 +435,9 @@ Wi-Fi radios").
   `radio_init()`, `radio_set_mode()` or `radio_on_event()` claims the C5 and sapp_net leaves it
   alone from then on (`sapp_radio.h`, "Sharing the C5 with sapp_net"). The cost, measured on two
   apps (SSH, Screen Streamer): about 130 KB of flash and 9 KB of static internal RAM, plus the
-  task stacks of the C5 link and the USB host (about 24 KB, internal RAM). Once opted in,
+  task stacks of the C5 link and the USB host (about 20 KB of internal RAM and 4 KB of PSRAM; before v0.36.0 all
+  internal). The link task's stack stays internal: apps' event callbacks run on it, and a task with its stack in
+  PSRAM must not touch the flash. Once opted in,
   `net_scan()` asks the C5 too: up to 20 s longer and about 3 KB more stack on the calling task.
 - **By hand (before v0.30.0, still works):** `sapp_radio_wifi_netif.h` has the lines an app adds
   to register the bridge itself.
@@ -464,8 +474,8 @@ a cloud VM), without Tailscale. One peer, IPv4.
 
 - **Off by default.** Set it up from a `wg-quick` file: put it at `/sdcard/sentinel/wg0.conf` and
   press "Import wg0.conf from the SD card" on the app's settings page (`wg_panel_create()`), or
-  `wg import [FILE]` on the console. The keys go into the settings, and the file is renamed to
-  `wg0.conf.done` with its keys blanked. Or `wg genkey` makes the Tab5's key pair (the public key
+  `wg import [FILE]` on the console. The keys go into the settings, are overwritten in the file, and the file is renamed to
+  `wg0.conf.done`. If that fails (a read-only file) the panel and the console say so: delete the file. Flash cards may keep old copies. Or `wg genkey` makes the Tab5's key pair (the public key
   shows on the panel and with `wg pubkey`), and the settings `wg_peer`, `wg_addr`, `wg_endpoint`
   and `wg_allowed` are set by hand. Then the switch, or `wg on`.
 - **Routes:** packets for the peer's allowed IPs go through the tunnel, everything else the usual
@@ -473,7 +483,8 @@ a cloud VM), without Tailscale. One peer, IPv4.
   everything else through the tunnel. Once the tunnel is set up, packets for the allowed IPs
   wait for the peer rather than take the normal route; before that (waiting for the clock or the
   endpoint's address) they go the usual way. IPv6 entries and the `DNS` line are left out (names
-  resolve through the local network's DNS, which with `0.0.0.0/0` should be on the local network).
+  resolve through the local network's DNS, which with `0.0.0.0/0` should be on the local network). The peer's own name is
+  first looked up outside the tunnel.
 - From the file it takes `PrivateKey`, `Address`, `PublicKey`, `PresharedKey`, `Endpoint`,
   `AllowedIPs` and `PersistentKeepalive` (default 25 s); it ignores `ListenPort`, `MTU`, `Table`,
   `SaveConfig`, `FwMark` and the `Pre`/`Post` hooks, and takes one `[Peer]`.
@@ -489,7 +500,7 @@ a cloud VM), without Tailscale. One peer, IPv4.
 - On a Tab5 over Wi-Fi (2026-12-03, five runs): 4.8 to 5.9 Mbit/s out and 4.6 to 5.7 Mbit/s in
   through the tunnel, while the same link gave 2.8 to 8.8 Mbit/s directly. A peer that restarted
   is reached again within about 15 s.
-- The protocol code is esphome-libs/wireguard (BSD-3-Clause) with six fixes, listed in
+- The protocol code is esphome-libs/wireguard (BSD-3-Clause) with seven fixes, listed in
   `sapp_wg/wireguard/PROVENANCE.md`. `tests/host/test_wg_handshake.c` checks a whole handshake,
   byte for byte, against an independent implementation from the WireGuard paper
   (`tests/host/wg_vectors.py`).
@@ -502,6 +513,7 @@ host drivers. `usbser_start()` powers USB-A and installs the USB host library (o
 app installed it); `usbser_list()` and `usbser_changed()` follow what is plugged in;
 `usbser_open()` opens one port with its line settings and DTR/RTS, and received bytes go to a
 callback or to a 32 KB buffer read with `usbser_read()`. Serial console and ESP32 Flasher use it.
+USB network adapters are CDC devices too (ECM, NCM, RNDIS); they are not listed and not opened.
 
 `sapp_espflash` flashes ESP chips plugged into USB-A, with Espressif's esp-serial-flasher
 (Apache-2.0, from the registry) over `sapp_usbserial`: detect (chip, revision, MAC, flash size),
@@ -532,7 +544,7 @@ restarts. Jobs run on their own task (`include/espflash/flasher.h`); images are 
   transfer, and the driver aborts the program then. Don't close from the rx callback.
 - The rules (image kinds, `flasher_args.json`, reset sequences per adapter, baud steps, progress,
   MD5, deflate) are plain C with host tests in `tests/host/espflash`.
-- The launcher's companion radio firmware manager (ClickUp CLKUP-3772) builds `sapp_usbserial`
+- The launcher's companion radio firmware manager (ClickUp SENTINEL-93) builds `sapp_usbserial`
   and two files of `sapp_espflash` (`flash_port.c`, the loader port, and `resetseq.c`) with only
   esp-serial-flasher's ESP32-C5 stub, to stay small; the field probes are meant to share it. `CONFIG_SAPP_USBSERIAL_FTDI=n` leaves the FTDI driver out (1.4 KB).
 
@@ -544,6 +556,12 @@ Four video streams with a 32 KB window held 133 KB, with 63 KB of internal RAM l
 133). An app that keeps several connections open sets a 16 KB window, as CCTV Monitor does since its v0.3.3:
 `CONFIG_LWIP_TCP_WND_DEFAULT=16384` and `CONFIG_LWIP_TCP_RECVMBOX_SIZE=16`. The 65534 in `test_apps/` suits one fast
 download at a time.
+
+The next large user is the UI: 80 KiB while something scrolls or a live picture is on (`gfx_live_view()`).
+`CONFIG_SAPP_GFX_BAND_LINES=0` keeps it out of internal RAM. The cost is frame rate: on a Tab5 a long list of
+rows scrolled at about 7 frames a second with the default 16 lines and at 5 to 6 with 0, and a camera view took
+about 50 ms a frame instead of 20; compare `perf` on the console. 1 to 15 lines do not build: the accelerator does
+not take bands that thin, and with 8 the same list scrolled at 3 frames a second.
 
 ## SD card and Wi-Fi on one controller
 
@@ -570,6 +588,26 @@ three faults around it; an app has nothing to set.
   sleeps for a hundredth of a second, once, and the same app starts again about a second later with the log line
   `the chip's DMA bus was dead at the start`. `esp_reset_reason()` keeps the reason from before (`bus_quiet.c`).
 - **Test:** `tests/host/test_bus_quiet.c`, `test_sd_bus.c`, `test_sd_wake.c`; on a Tab5 `test_apps/sd_stress`.
+
+## Hardware loops on the ESP32-P4
+
+- On ESP32-P4 chips before revision v3.0 (all Tab5s so far) a hardware loop (`esp.lp.setup`) can lose a turn: when its last instruction
+  needs the vector unit or the FPU while that unit is switched off after an interrupt. Nothing reports it, and the result is wrong. ESP-IDF
+  6.1 and 6.1.1 do nothing about it.
+- **Hit by it:** esp-dl, whose loops end in a vector instruction, so a model gives another answer for the same picture now and then.
+- **An app with esp-dl** sets `CONFIG_SAPP_HWLOOP_FIX=y`. It is off by default, and other apps don't need it. `sapp_core/hwloop_trap.S` then
+  wraps ESP-IDF's `rtos_int_exit` and `_panic_handler` at link time, so the app cannot wrap these two itself.
+- **ESP-IDF versions:** 6.1 and 6.1.1 only. The build stops with any other from 6.1 on, until somebody has checked it
+  (`sapp_core/CMakeLists.txt` says how).
+- **ESP-IDF 5.4.1 isn't safe for hardware loops or vector code in more than one task**, and the option doesn't exist there. After an
+  interrupt without a task switch it doesn't save the loop registers again at the next one; at a task switch it doesn't save the vector
+  register q3, and it brings SAR and FFT_BIT_WIDTH back swapped (its `portasm.S`).
+- **Not tested on v3.x chips:** a build for v3.0 and later leaves the wrappers out and says so.
+- **One turn can still get lost:** when an interrupt arrives exactly at the loop's last instruction and that instruction would have been the
+  task's first use of the unit since it was switched off outside the loop. Using the unit just before the loop, as esp-dl does, avoids it.
+- **Not covered:** ESP-IDF doesn't save the vector unit's CFG register (rounding, misaligned access) at a task switch. Don't let two tasks on
+  one core use different values, for example a model and a vector routine that sets its own rounding.
+- **Test:** `test_apps/hwloop_trap` on a Tab5; `-D FIX=0` shows the fault.
 
 ## Failed LVGL assertions
 
@@ -894,14 +932,25 @@ sensor's configuration (8 KB over I2C) and starts the accelerometer (+/-4 g) and
 
 ## Building and testing
 
-History preserved from the original `sentinel-apps` monorepo. Builds with ESP-IDF **v5.4.1** (what
-the apps release with today) and **v6.1** (where every repo is moving; see the launcher's
-`docs/research/idf-6.1.md`). An app on 6.1 needs `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`: the Tab5's
-P4 is revision v1.x.
+History preserved from the original `sentinel-apps` monorepo.
 
-CI builds every component into one Tab5 image (`test_apps/build_all`, the apps' shared settings)
-on both versions, builds the C5 radio service for the ESP32-C5 on v6.1, and runs the host unit
-tests (`tests/host`) on each pull request. Locally: `cd test_apps/build_all && idf.py build`;
+### Supported ESP-IDF versions
+
+Use **v6.1.1** for a new app. The supported versions are these; the launcher's
+`docs/research/idf-6.1.md` has the background of the move to 6.
+
+| ESP-IDF | What uses it |
+|---|---|
+| **6.1.1** | New app releases (on 2026-12-28 some apps still build with 6.1). CI builds every component (`test_apps/build_all`), the theme gallery, the card-less link check (`test_apps/wraps`) and the Thread host with it. The C5 `thread-rcp` images are built and released with it |
+| 6.1 | The C5 radio service and Zigbee images are built and released with it (CI builds them the same way), and CI builds the Thread host with it |
+| 5.4.1 | Apps that have not moved to 6. CI builds every component and `test_apps/wraps` with it. `sapp_thread`'s OpenThread host needs 6.1 or later |
+
+6.1.0 can crash in its SPI driver when internal memory is short ([tab5_board](tab5_board/README.md)),
+so release apps with 6.1.1. An app on ESP-IDF 6 needs `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`: the
+Tab5's P4 is revision v1.x.
+
+CI also runs the host unit tests (`tests/host`) on each pull request. Locally:
+`cd test_apps/build_all && idf.py build`;
 `cmake -S tests/host -B build/host && cmake --build build/host && ctest --test-dir build/host`.
 
 Releases: tag `vX.Y.Z` on `main` and add its notes as `docs/releases/vX.Y.Z.md`, with the title on

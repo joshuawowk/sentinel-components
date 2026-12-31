@@ -2,6 +2,8 @@
  * cipher vectors are RFC 7748's, or made by wg_vectors.py with Python's own crypto. */
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "crypto.h"
 #include "t.h"
 #include "wg_core.h"
@@ -259,8 +261,78 @@ static void test_blank(void)
     char err[96];
     CHECK(!wgc_parse_conf(t, &c, err, sizeof(err)));    /* the blanked file no longer has a key */
     free(t);
+    char old[] = "# PrivateKey = abc=\n;#presharedkey=def # why\n# a note = 1\n";
+    CHECK(wgc_blank_secrets(old) == 2 && !strstr(old, "abc") && !strstr(old, "def") && strstr(old, "# why") && strstr(old, "note = 1"));
     char none[] = "[Peer]\nEndpoint = a:1\n";
     CHECK(wgc_blank_secrets(none) == 0);
+}
+
+static void test_overwrite(void)
+{
+    char path[] = "/tmp/wg_core_XXXXXX", got[64] = "";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0 && write(fd, "PrivateKey = secret\nrest", 24) == 24);
+    struct stat a, b;
+    CHECK(fstat(fd, &a) == 0);
+    CHECK(wgc_overwrite(path, "PrivateKey =       \nrest", 24));
+    CHECK(stat(path, &b) == 0 && a.st_ino == b.st_ino && b.st_size == 24);         /* in place */
+    CHECK(pread(fd, got, sizeof(got), 0) == 24 && !strcmp(got, "PrivateKey =       \nrest"));
+    close(fd);
+    unlink(path);
+    CHECK(!wgc_overwrite(path, "x", 1));                                            /* not there: no new file */
+    CHECK(stat(path, &b) != 0);
+    CHECK(!wgc_overwrite("/dev/full", "x", 1));                                     /* a write that fails */
+}
+
+static void test_dns(void)
+{
+    uint8_t q[WGC_DNS_QUERY_MAX], r[512];
+    uint32_t ip = 0;
+    size_t qn = wgc_dns_query("vpn.example.org", 0x1234, q, sizeof(q));
+    CHECK(qn == 12 + 17 + 4 && !memcmp(q + 12, "\3vpn\7example\3org\0\0\1\0\1", 21));
+    CHECK(!wgc_dns_query("", 1, q, sizeof(q)) && !wgc_dns_query("a..b", 1, q, sizeof(q)) && !wgc_dns_query("a.b", 1, q, 8));
+    char most[WGC_HOST_MAX];
+    memset(most, 'a', sizeof(most));
+    most[30] = '.';
+    most[sizeof(most) - 1] = 0;
+    CHECK(wgc_dns_query(most, 1, r, WGC_DNS_QUERY_MAX) == 12 + 63 + 2 + 4 - 0);
+
+    /* an alias, then the address */
+    static const uint8_t tail[] = {0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 9, 0, 4, 1, 'x', 0xc0, 16,
+                                   0xc0, 33, 0, 1, 0, 1, 0, 0, 0, 9, 0, 4, 192, 0, 2, 7};
+    qn = wgc_dns_query("vpn.example.org", 0x1234, q, sizeof(q));
+    memcpy(r, q, qn);
+    r[2] |= 0x80;
+    r[7] = 2;
+    r[13] = 'V';                                                                    /* the case may differ */
+    memcpy(r + qn, tail, sizeof(tail));
+    size_t n = qn + sizeof(tail);
+    CHECK(wgc_dns_answer(r, n, q, qn, &ip) && ip == 0xc0000207u);
+    for (size_t cut = 0; cut < n; cut++) {
+        uint8_t *exact = malloc(cut ? cut : 1);                                     /* ASan sees a read behind it */
+        memcpy(exact, r, cut);
+        CHECK(!wgc_dns_answer(exact, cut, q, qn, &ip));
+        free(exact);
+    }
+    r[1] ^= 1;
+    CHECK(!wgc_dns_answer(r, n, q, qn, &ip));                                       /* another question's */
+    r[1] ^= 1;
+    r[3] = 3;
+    CHECK(!wgc_dns_answer(r, n, q, qn, &ip));                                       /* no such name */
+    r[3] = 0;
+    r[14] = 'x';
+    CHECK(!wgc_dns_answer(r, n, q, qn, &ip));                                       /* another name */
+    r[14] = 'p';
+    srand(7);
+    for (int i = 0; i < 200000; i++) {                                              /* damaged ones: no read outside */
+        uint8_t *d = malloc(n);
+        memcpy(d, r, n);
+        for (int k = rand() % 6; k >= 0; k--) {
+            d[(size_t)rand() % n] = (uint8_t)rand();
+        }
+        wgc_dns_answer(d, n, q, qn, &ip);
+        free(d);
+    }
 }
 
 int main(void)
@@ -272,5 +344,7 @@ int main(void)
     test_routes();
     test_conf();
     test_blank();
+    test_overwrite();
+    test_dns();
     return DONE();
 }

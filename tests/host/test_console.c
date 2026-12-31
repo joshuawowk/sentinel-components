@@ -15,6 +15,7 @@
 static TickType_t s_now;
 static TickType_t s_down_from, s_down_to;       /* "not connected" in [from, to) */
 static TickType_t s_stop_from, s_stop_to;       /* the host reads nothing in [from, to) */
+static TickType_t s_stop_every, s_stop_for;     /* and nothing in the first `for` ticks of every `every` */
 static TickType_t s_per_line;                   /* time one write takes the sender */
 static bool s_otg;
 static char s_got[400000];                      /* what the host received */
@@ -32,7 +33,7 @@ int usb_serial_jtag_write_bytes(const void *src, size_t size, uint32_t ticks)
     const TickType_t end = s_now + ticks;
     s_now += s_per_line;
     for (;;) {
-        bool reads = s_now < s_stop_from || s_now >= s_stop_to;
+        bool reads = (s_now < s_stop_from || s_now >= s_stop_to) && (!s_stop_every || s_now % s_stop_every >= s_stop_for);
         if (reads) {
             s_ring = 0;
         }
@@ -87,7 +88,7 @@ static void fresh(void)
 {
     s_now = 1000;
     s_down_from = s_down_to = s_stop_from = s_stop_to = 0;
-    s_per_line = 0;
+    s_stop_every = s_stop_for = s_per_line = 0;
     s_otg = false;
     s_ngot = s_ring = 0;
     s_got[0] = 0;
@@ -192,22 +193,36 @@ static void test_flag_down_for_a_moment(void)
 
 static void test_host_pauses(void)
 {
-    /* The host stops reading for 150 ms: nothing is lost. */
+    /* The host stops reading for a moment, or for most of the second a command waits: nothing is
+     * lost, and the command takes no longer than the pause. */
+    static const TickType_t pauses[] = {150, 500, 900};
+    for (size_t i = 0; i < sizeof(pauses) / sizeof(pauses[0]); i++) {
+        fresh();
+        s_stop_from = s_now;
+        s_stop_to = s_now + pauses[i];
+        CHECK(run("pull") <= pauses[i] + 5);
+        CHECK(count("@data ") == BLOB_LINES);
+        CHECK(count("\n@ok bytes=106025 crc=") == 1);
+        CHECK(s_usj_stats.dropped_full == 0);
+    }
+
+    /* Again and again, 600 ms each time, and it takes a few lines in between: whole all the same. */
     fresh();
-    s_stop_from = s_now;
-    s_stop_to = s_now + 150;
+    s_per_line = 2;
+    s_stop_every = 650;
+    s_stop_for = 600;
     run("pull");
     CHECK(count("@data ") == BLOB_LINES);
-    CHECK(s_usj_stats.dropped_full == 0);
-
-    /* For 500 ms: lines are lost, the rest and the end line are not. */
-    fresh();
-    s_stop_from = s_now;
-    s_stop_to = s_now + 500;
-    run("pull");
-    CHECK(s_usj_stats.dropped_full >= 1 && s_usj_stats.dropped_full <= 3);
-    CHECK(count("@data ") == BLOB_LINES - (int)s_usj_stats.dropped_full);
     CHECK(count("\n@ok bytes=106025 crc=") == 1);
+
+    /* For 1.2 s: longer than a command waits. Lines are lost, the counter has them all. */
+    fresh();
+    s_per_line = 2;
+    s_stop_from = s_now;
+    s_stop_to = s_now + 1200;
+    CHECK(run("pull") <= 1000 + 2 * (BLOB_LINES + 1) + 5);
+    CHECK(s_usj_stats.dropped_full >= 1);
+    CHECK(count("@data ") + count("\n@ok ") == BLOB_LINES + 1 - (int)s_usj_stats.dropped_full);
 }
 
 static void test_host_gone(void)
@@ -221,6 +236,13 @@ static void test_host_gone(void)
     CHECK(run("pull") <= 40 + 1000 + 5);
     CHECK(s_usj_stats.dropped_gone >= 90);
     CHECK(count("@ok") == 0);
+
+    /* A short reply to a host that looks gone waits 200 ms a line, not the second. */
+    fresh();
+    s_down_from = s_now;
+    s_down_to = FOREVER;
+    CHECK(run("fail") <= 2 * 200 + 5);
+    CHECK(s_usj_stats.dropped_gone == 2 && s_ngot == 0);
 
     /* Still "connected", and nobody reads the port. */
     fresh();
@@ -318,6 +340,52 @@ static void test_other_transport(void)
     console_tp_remove(&tcp);
 }
 
+/* The network console and an app that refuses to be left from afar (sapp_remote_set_refuse()). */
+static int s_ended;
+static bool s_refuses;
+static int s_claims;                        /* leaving claimed, less given back */
+static void cmd_end(int argc, char **argv) { (void)argc; (void)argv; s_ended++; console_ok("bye"); }
+static bool gate(char *text, size_t cap, bool leaving)
+{
+    s_claims += leaving ? !s_refuses : -1;
+    snprintf(text, cap, "Armed: 100%% no.");
+    return leaving && s_refuses;
+}
+
+static void test_remote_gate(void)
+{
+    static console_tp_t net = {.name = "net", .write = tcp_write, .authed = true, .peer_known = true};
+    static const char *const ends[] = {"launcher", "restart", "handoff files", "handoff files x", "crash panic"};
+    static const char *const names[] = {"launcher", "restart", "handoff", "crash"};
+    for (int i = 0; i < 4; i++) {
+        console_register(names[i], "", cmd_end);
+    }
+    console_tp_add(&net);
+    for (int g = 0; g < 3; g++) {           /* no gate, one that lets go, one that refuses */
+        console_set_remote_gate(g ? gate : NULL);
+        s_refuses = g == 2;
+        for (size_t i = 0; i < sizeof(ends) / sizeof(ends[0]); i++) {
+            fresh();
+            s_ended = 0;
+            CHECK(run_on(&net, ends[i]) == 0);
+            CHECK(s_claims == 0);           /* given back after a command that returned */
+            CHECK(s_ended == (g < 2) && count("\n@err Armed: 100% no.\n") == (g == 2));
+            fresh();
+            run(ends[i]);                   /* USB: the cable is in the hand of who asks */
+            CHECK(s_ended == (g < 2) + 1);
+        }
+        fresh();
+        s_ended = 0;
+        CHECK(run_on(&net, "handoff") == 0 && s_ended == 1);        /* only prints */
+        CHECK(run_on(&net, "plain") == 0 && count("\n@ok plain\n") == 1);
+    }
+    net.authed = false;
+    fresh();
+    CHECK(run_on(&net, "launcher") == 0 && count("Armed") == 0 && count("\n@err auth required\n") == 1);
+    console_tp_remove(&net);
+    console_set_remote_gate(NULL);
+}
+
 int main(void)
 {
     for (size_t i = 0; i < sizeof(s_data); i++) {
@@ -336,5 +404,6 @@ int main(void)
     test_no_waiting_outside_replies();
     test_end_line();
     test_other_transport();
+    test_remote_gate();
     return DONE();
 }

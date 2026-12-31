@@ -78,7 +78,7 @@ LINKTYPE_IEEE802_15_4_WITHFCS = 195
 ERRORS = {1: "unknown message", 2: "bad request", 3: "busy", 4: "not allowed", 5: "not in this C5 firmware",
           6: "module not fitted", 7: "C5 internal error", 8: "radio mode not running",
           9: "not on a network"}
-MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now", "fpv", "zigbee"]
+MODES = ["idle", "802.15.4", "thread-rcp", "wifi", "ble", "esp-now", "fpv", "zigbee", "wifi-promisc"]
 REGIONS = {0: "none", 1: "US/Canada", 2: "Licensed Laboratory"}
 T_CC_INFO, T_CC_CONFIG, T_CC_SWEEP, T_CC_PACKETS, T_CC_PULSES, T_CC_RSSI, T_CC_TX, T_CC_STOP = range(0x50, 0x58)
 T_NRF_INFO, T_NRF_CONFIG, T_NRF_SCAN, T_NRF_PACKETS, T_NRF_CARRIER, T_NRF_TX, T_NRF_STOP = range(0x58, 0x5F)

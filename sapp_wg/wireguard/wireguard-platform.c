@@ -37,104 +37,18 @@
 
 #include "lwip/sys.h"
 
-#if defined(ESP8266) && !defined(IDF_VER)
-#include <osapi.h>
-#define esp_fill_random(out, size) os_get_random(out, size)
-#elif defined(LIBRETINY)
-#include <libretiny.h>
-#define esp_fill_random(out, size) lt_rand_bytes(out, size)
-#else // defined(LIBRETINY)
-#include <esp_system.h>
-#endif // defined(ESP8266) && !defined(IDF_VER)
-
-#if __has_include("mbedtls/build_info.h")
-#include "mbedtls/build_info.h"
-#else
-#include "mbedtls/version.h"
-#endif
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-// mbedtls 4.0 removed entropy.h and ctr_drbg.h; use PSA crypto API
-#include "psa/crypto.h"
-#else
-#include "mbedtls/entropy.h"
-#include "mbedtls/ctr_drbg.h"
-#endif
-
 #include "esp_wireguard_err.h"
-#include "esp_wireguard_log.h"
 #include "crypto.h"
+#include "sapp_auth.h"
 
-#define TAG "wireguard-platform"
-
-#if MBEDTLS_VERSION_NUMBER < 0x04000000
-#define ENTROPY_MINIMUM_REQUIRED_THRESHOLD	(134)
-#define ENTROPY_FUNCTION_DATA	NULL
-#define ENTROPY_CUSTOM_DATA		NULL
-#define ENTROPY_CUSTOM_DATA_LENGTH (0)
-
-#if MBEDTLS_VERSION_NUMBER >= 0x020D0000
-static struct mbedtls_ctr_drbg_context random_context;
-static struct mbedtls_entropy_context entropy_context;
-#else
-static mbedtls_ctr_drbg_context random_context;
-static mbedtls_entropy_context entropy_context;
-#endif
-
-static int entropy_hw_random_source( void *data, unsigned char *output, size_t len, size_t *olen ) {
-	esp_fill_random(output, len);
-	*olen = len;
-	return 0;
-}
-#endif // MBEDTLS_VERSION_NUMBER < 0x04000000
-
+// Sentinel: random numbers from sapp_core's generator, which sapp_init() has seeded, so there is nothing to set up here
 esp_err_t wireguard_platform_init() {
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-	psa_status_t status = psa_crypto_init();
-	if (status != PSA_SUCCESS) {
-		ESP_LOGE(TAG, "psa_crypto_init failed: %d", (int) status);
-		return ESP_FAIL;
-	}
 	return ESP_OK;
-#else
-	int mbedtls_err;
-	esp_err_t err;
-
-	mbedtls_entropy_init(&entropy_context);
-	mbedtls_ctr_drbg_init(&random_context);
-	mbedtls_err = mbedtls_entropy_add_source(
-			&entropy_context,
-			entropy_hw_random_source,
-			ENTROPY_FUNCTION_DATA,
-			ENTROPY_MINIMUM_REQUIRED_THRESHOLD,
-			MBEDTLS_ENTROPY_SOURCE_STRONG);
-	if (mbedtls_err != 0) {
-		ESP_LOGE(TAG, "mbedtls_entropy_add_source: %i", mbedtls_err);
-		err = ESP_ERR_HW_CRYPTO_BASE;
-		goto fail;
-	}
-	mbedtls_err = mbedtls_ctr_drbg_seed(
-			&random_context,
-			mbedtls_entropy_func,
-			&entropy_context,
-			ENTROPY_CUSTOM_DATA,
-			ENTROPY_CUSTOM_DATA_LENGTH);
-	if (mbedtls_err != 0) {
-		ESP_LOGE(TAG, "mbedtls_ctr_drbg_seed: %i", mbedtls_err);
-		err = ESP_ERR_INVALID_CRC;
-		goto fail;
-	}
-	err = ESP_OK;
-fail:
-	return err;
-#endif
 }
 
+// Sentinel: on lwIP's task, some 1.5 ms and 1.1 KB of its stack; never from an interrupt
 void wireguard_random_bytes(void *bytes, size_t size) {
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-	psa_generate_random((uint8_t *) bytes, size);
-#else
-	mbedtls_ctr_drbg_random(&random_context, bytes, size);
-#endif
+	sapp_random(bytes, size);
 }
 
 uint32_t wireguard_sys_now() {

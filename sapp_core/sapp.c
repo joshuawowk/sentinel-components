@@ -11,6 +11,7 @@
 #include "esp_cpu.h"
 #include "esp_rom_sys.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "nvs_flash.h"
 #include "riscv/rv_utils.h"
 #include "soc/hp_sys_clkrst_struct.h"
@@ -26,7 +27,7 @@
 
 static const char *TAG = "sapp";
 
-/* sapp_init() copies the app's info, strings and all: an app that passed a compound literal or a struct on
+/* sapp_set_info() copies the app's info, strings and all: an app that passed a compound literal or a struct on
  * app_main's stack (gone when app_main returns) printed a garbled name (theme gallery, 2026-12-13). */
 static const sapp_info_t *s_info;
 static sapp_info_t s_info_copy;
@@ -213,8 +214,40 @@ void IRAM_ATTR __wrap_esp_restart_noos(void)
     }
 }
 
+/*
+ * Return to Sentinel on the screen and from the phone (sapp_remote) can come at the same moment, on two tasks. The
+ * first one runs the exit functions and restarts; the second waits here until the restart ends it. Not for ever: it may
+ * hold what an exit function waits for (the UI task holds gfx_lock), and then it leaves by itself, without them. So an
+ * app's exit functions together must take less than this (Audio Toolkit's, which finish a recording on the card, take
+ * up to 15 s). A task that the task watchdog watches (Audio Toolkit's UI task) would set it off here, at the same 20 s in
+ * most apps: it is taken off first.
+ */
+#define LEAVE_WAIT_MS 20000
+static TaskHandle_t s_leaver;
+
+static bool first_to_leave(void)
+{
+    TaskHandle_t me = xTaskGetCurrentTaskHandle(), who = NULL;
+    if (__atomic_compare_exchange_n(&s_leaver, &who, me, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        return true;
+    }
+    if (who == me) {
+        return false;                       /* an exit function that leaves by itself */
+    }
+    if (esp_task_wdt_status(NULL) == ESP_OK) {
+        esp_task_wdt_delete(NULL);
+    }
+    for (int ms = 0; ms < LEAVE_WAIT_MS; ms += 100) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return false;
+}
+
 static void run_exit_fns(void)
 {
+    if (!first_to_leave()) {
+        return;
+    }
     sapp_exit_begin();
     for (int i = s_nexit - 1; i >= 0; i--) {
         s_exit_fns[i]();
@@ -277,6 +310,7 @@ const char *sapp_reset_reason_str(void)
 void cmds_core_register(void);
 void crashlog_persist(void);
 void handoff_load(void);
+void sapp_random_init(void);
 
 /* The time zone, when the app or the launcher (a shared setting) sets tz_h: whole hours from UTC.
  * An app that sets TZ itself afterwards overrides this. */
@@ -297,7 +331,7 @@ static void apply_tz(void)
     tzset();
 }
 
-esp_err_t sapp_init(const sapp_info_t *info)
+void sapp_set_info(const sapp_info_t *info)
 {
     if (info) {
         strlcpy(s_info_name, info->name ? info->name : "", sizeof(s_info_name));
@@ -307,10 +341,16 @@ esp_err_t sapp_init(const sapp_info_t *info)
         s_info_copy.id = s_info_id;
         s_info = &s_info_copy;
     }
+}
+
+esp_err_t sapp_init(const sapp_info_t *info)
+{
+    sapp_set_info(info);
     if (LP_SYS.usb_ctrl.sw_hw_usb_phy_sel || LP_SYS.usb_ctrl.sw_usb_phy_sel) {
         sapp_usb_c_to_console();
     }
     logring_init();
+    sapp_random_init();     /* before the console and the servers, which make passwords, and before the app uses the ADC */
     /* An app never erases NVS, not even when nvs_flash_init() asks for it (no free pages, or
      * pages written by a newer NVS format): that would throw away the app password, the TLS
      * and WireGuard keys and every setting without asking. The app runs on without its

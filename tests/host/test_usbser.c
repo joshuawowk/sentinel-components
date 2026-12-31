@@ -9,6 +9,7 @@ static uint16_t dev_vid[8], dev_pid[8];
 struct fake_dev { uint8_t addr; };
 static struct fake_dev devs[8];
 static int opens, closes;
+static int s_itf;                           /* the interface the last CDC-ACM open asked for */
 
 int64_t esp_timer_get_time(void) { return 0; }
 
@@ -29,6 +30,7 @@ static esp_err_t open_dev(uint16_t vid, uint16_t pid, uint8_t addr, cdc_acm_dev_
 
 esp_err_t cdc_acm_host_open(const cdc_acm_host_open_config_t *c, cdc_acm_dev_hdl_t *h)
 {
+    s_itf = c->interface_idx;
     return open_dev(c->vid, c->pid, c->dev_addr, h);
 }
 
@@ -129,13 +131,19 @@ int main(void)
 
     /* the radio's open, then the app takes the port over */
     CHECK(usbser_open_if_free(&c5, &line, NULL, &token) == ESP_OK && s_hdl->dev_hdl->addr == 4);
-    CHECK(usbser_lock_token(token));
+    CHECK(usbser_lock_token(token) && s_itf == 0);
     usbser_unlock();
     CHECK(usbser_open(&mine, &line, NULL) == ESP_OK);
     CHECK(!usbser_lock_token(token));                      /* not ours: not to be written or closed */
     CHECK(s_lock->depth == 0);
     usbser_close();
     CHECK(!usbser_lock_token(usbser_token()) && s_lock->depth == 0);
+    /* a port that is not the device's first interface (#205): both ways to open take it from the list */
+    c5.itf = 2;
+    CHECK(usbser_open_if_free(&c5, &line, NULL, &token) == ESP_OK && s_itf == 2);
+    usbser_close();
+    CHECK(usbser_open(&c5, &line, NULL) == ESP_OK && s_itf == 2);
+    usbser_close();
     CHECK(opens == closes);
     return DONE();
 }

@@ -15,7 +15,7 @@
  * Tab5, 2026-12-04): put anything meant for the speaker in the left channel, or in both.
  *
  * I2S DMA survives the CPU-only reset that esp_restart() does on the P4 and can write into the
- * next image as it boots; audio_init() registers audio_stop() as a shutdown handler, so every
+ * next image as it boots; audio_init() makes audio_stop() a shutdown handler before it starts anything, so every
  * esp_restart() (sapp_restart, sapp_return_to_launcher) stops it first.
  *
  * Needs board_init() first: the codecs are on the system I2C bus (board_i2c()).
@@ -58,14 +58,18 @@ bool audio_headphones(void);
 /* The detect line as read (E1.P7), for checking its polarity on a device: -1 if unreadable. */
 int audio_hp_detect_raw(void);
 
-/* Read frames of AUDIO_IN_CHANNELS channels. Returns the frames read. */
+/* Read frames of AUDIO_IN_CHANNELS channels. Returns the frames read. After audio_stop() it returns 0, one tick later
+ * (audio_write() too, since v0.37.0), so that a loop around it does not keep a core busy. A loop still needs a pause of its
+ * own after a read that gave nothing, vTaskDelay(1) or more: a read can fail at once for other reasons. */
 size_t audio_read(int16_t *frames, size_t count, uint32_t timeout_ms);
 /* Microphone gain in dB for every channel, 0..37.5 (the ES7210's range; steps of 3 dB up to
  * 33, then 34.5, 36, 37.5). */
 esp_err_t audio_set_mic_gain(float db);
 float audio_mic_gain(void);
 
-/* Stop both directions' DMA and mute. audio_init() again to restart. */
+/* Stop both directions' DMA and mute. audio_init() again to restart. Waits up to 0.3 s for an audio_read() and an
+ * audio_write() under way in other tasks: those need not be stopped before it. An audio_init() in another task meanwhile
+ * waits for the end of it, then starts the sound again. During a restart it returns ESP_ERR_INVALID_STATE instead. */
 void audio_stop(void);
 
 #ifdef __cplusplus

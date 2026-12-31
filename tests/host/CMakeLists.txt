@@ -25,6 +25,40 @@ add_executable(test_vid_geom test_vid_geom.c ${GFX}/vid_geom.c)
 target_include_directories(test_vid_geom PRIVATE ${GFX})
 add_test(NAME test_vid_geom COMMAND test_vid_geom)
 
+# sapp_gfx's screen lock (gfx_lock.c) on the real FreeRTOS kernel, its port for POSIX systems: who gets the lock when
+# three tasks of different priorities want it. The kernel's tasks are threads that stop each other with signals, so
+# without the sanitizers.
+include(FetchContent)
+FetchContent_Declare(freertos_kernel GIT_REPOSITORY https://github.com/FreeRTOS/FreeRTOS-Kernel.git GIT_TAG V11.1.0
+                     GIT_SHALLOW TRUE SOURCE_SUBDIR none)
+FetchContent_MakeAvailable(freertos_kernel)
+set(RTOS ${freertos_kernel_SOURCE_DIR})
+find_package(Threads REQUIRED)
+add_executable(test_gfx_lock test_gfx_lock.c ${GFX}/gfx_lock.c ${RTOS}/tasks.c ${RTOS}/queue.c ${RTOS}/list.c
+               ${RTOS}/portable/MemMang/heap_3.c ${RTOS}/portable/ThirdParty/GCC/Posix/port.c
+               ${RTOS}/portable/ThirdParty/GCC/Posix/utils/wait_for_event.c)
+target_include_directories(test_gfx_lock PRIVATE ${CMAKE_CURRENT_LIST_DIR}/gfxlock ${GFX} ${RTOS}/include
+                           ${RTOS}/portable/ThirdParty/GCC/Posix ${RTOS}/portable/ThirdParty/GCC/Posix/utils)
+target_compile_options(test_gfx_lock PRIVATE -fno-sanitize=all -Wno-error)
+target_link_options(test_gfx_lock PRIVATE -fno-sanitize=all)
+target_link_libraries(test_gfx_lock PRIVATE Threads::Threads)
+add_test(NAME test_gfx_lock COMMAND test_gfx_lock)
+set_tests_properties(test_gfx_lock PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
+# sapp_net's net_rpc.c, on the same kernel, around a stand-in for esp_hosted: each task gets its own answer. "without" is
+# the control: unwrapped, wrong answers must show up.
+add_executable(test_net_rpc test_net_rpc.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net/net_rpc.c ${RTOS}/tasks.c ${RTOS}/queue.c
+               ${RTOS}/list.c ${RTOS}/portable/MemMang/heap_3.c ${RTOS}/portable/ThirdParty/GCC/Posix/port.c
+               ${RTOS}/portable/ThirdParty/GCC/Posix/utils/wait_for_event.c)
+target_include_directories(test_net_rpc PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_net ${CMAKE_CURRENT_LIST_DIR}/net_rpc ${CMAKE_CURRENT_LIST_DIR}/gfxlock
+                           ${RTOS}/include ${RTOS}/portable/ThirdParty/GCC/Posix ${RTOS}/portable/ThirdParty/GCC/Posix/utils)
+target_compile_options(test_net_rpc PRIVATE -fno-sanitize=all -Wno-error)
+target_link_options(test_net_rpc PRIVATE -fno-sanitize=all)
+target_link_libraries(test_net_rpc PRIVATE Threads::Threads)
+add_test(NAME test_net_rpc COMMAND test_net_rpc)
+add_test(NAME test_net_rpc_control COMMAND test_net_rpc without)
+set_tests_properties(test_net_rpc test_net_rpc_control PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
 set(SHARED ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/shared)
 add_executable(test_shared test_shared.c ${SHARED}/sn_shared.c)
 target_include_directories(test_shared PRIVATE ${SHARED})
@@ -50,6 +84,11 @@ target_include_directories(test_camera_exit PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ca
                            ${CMAKE_CURRENT_LIST_DIR}/../../tab5_camera/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_compile_options(test_camera_exit PRIVATE -Wno-unused-parameter)     # capture_task(arg)
 add_test(NAME test_camera_exit COMMAND test_camera_exit)
+# tab5_audio's way out (tab5_audio.c, included) while other tasks read and write.
+add_executable(test_audio_stop test_audio_stop.c)
+target_include_directories(test_audio_stop PRIVATE ${CMAKE_CURRENT_LIST_DIR}/audio/stub ${CMAKE_CURRENT_LIST_DIR}/../../tab5_audio/include)
+target_compile_options(test_audio_stop PRIVATE -Wno-unused-parameter)
+add_test(NAME test_audio_stop COMMAND test_audio_stop)
 add_executable(test_cam_ccm test_cam_ccm.c)
 target_link_libraries(test_cam_ccm PRIVATE m)
 add_test(NAME test_cam_ccm COMMAND test_cam_ccm)
@@ -71,6 +110,20 @@ add_executable(test_remote_feed test_remote_feed.c ${REMOTE}/remote_feed.c ${REM
 target_include_directories(test_remote_feed PRIVATE ${REMOTE})
 target_link_libraries(test_remote_feed PRIVATE m)
 add_test(NAME test_remote_feed COMMAND test_remote_feed)
+
+add_executable(test_remote_ask test_remote_ask.c ${REMOTE}/remote_ask.c ${REMOTE}/json_flat.c)
+target_include_directories(test_remote_ask PRIVATE ${REMOTE})
+add_test(NAME test_remote_ask COMMAND test_remote_ask)
+# The page's side of it, where there is Node.js (the CI's machines have it).
+find_program(NODE node)
+if(NODE)
+    add_test(NAME test_page_leave COMMAND ${NODE} ${CMAKE_CURRENT_LIST_DIR}/test_page_leave.js ${REMOTE}/page/app.js)
+endif()
+# And that of tools/remote_client.py.
+find_program(PYTHON3 python3)
+if(PYTHON3)
+    add_test(NAME test_remote_client COMMAND ${PYTHON3} -B ${CMAKE_CURRENT_LIST_DIR}/test_remote_client.py)
+endif()
 
 add_executable(test_body_read test_body_read.c ${REMOTE}/body_read.c)
 target_include_directories(test_body_read PRIVATE ${REMOTE})
@@ -95,6 +148,12 @@ target_include_directories(test_net_leave PRIVATE ${CMAKE_CURRENT_LIST_DIR}/net/
                            ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_compile_options(test_net_leave PRIVATE -Wno-format-truncation)   # uint32_t is unsigned long on the P4
 add_test(NAME test_net_leave COMMAND test_net_leave)
+# USB Ethernet (eth_usb.c, included) with made-up ECM and NCM adapters over a model of the USB host library: the
+# receive hook, raw sending, the counters and the link's times.
+add_executable(test_eth_usb test_eth_usb.c ${NET}/eth_proto.c)
+target_include_directories(test_eth_usb PRIVATE ${CMAKE_CURRENT_LIST_DIR}/eth/stub ${NET} ${NET}/include
+                           ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_eth_usb COMMAND test_eth_usb)
 add_executable(test_radio_share test_radio_share.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)
 target_include_directories(test_radio_share PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
 add_test(NAME test_radio_share COMMAND test_radio_share)
@@ -108,11 +167,18 @@ add_test(NAME test_radio_route COMMAND test_radio_route)
 # sapp_usbserial: usbserial.c itself over a stand-in for the USB host (stubs/usbser): a port the
 # app has open is left alone.
 set(USBSER ${CMAKE_CURRENT_LIST_DIR}/../../sapp_usbserial)
-add_executable(test_usbser test_usbser.c)
+add_executable(test_usbser test_usbser.c ${USBSER}/usbser_desc.c)
 target_include_directories(test_usbser PRIVATE stubs/usbser stubs ${USBSER}/include)
 # The stand-ins drop arguments, which the component's own warnings are not about.
 target_compile_options(test_usbser PRIVATE -Wno-unused-value -Wno-unused-parameter -Wno-format-truncation)
 add_test(NAME test_usbser COMMAND test_usbser)
+
+# Serial port or network adapter: sapp_usbserial's rule on real descriptors, and sapp_radio's search for the C5.
+add_executable(test_usbser_desc test_usbser_desc.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_usbserial/usbser_desc.c
+               ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)
+target_include_directories(test_usbser_desc PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_usbserial
+                           ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
+add_test(NAME test_usbser_desc COMMAND test_usbser_desc)
 set(MIRROR ${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror)
 add_executable(test_mirror_core test_mirror_core.c ${MIRROR}/mirror_core.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/authlock.c)
 target_include_directories(test_mirror_core PRIVATE ${MIRROR} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include)
@@ -172,6 +238,10 @@ add_test(NAME test_srp_154 COMMAND test_srp_154)
 add_executable(test_srp_wifi test_srp_wifi.c ${SRP}/srp.c ${SRP}/srp_wifi.c)
 target_include_directories(test_srp_wifi PRIVATE ${SRP})
 add_test(NAME test_srp_wifi COMMAND test_srp_wifi)
+# Wi-Fi promiscuous mode: the shared codecs and the Tab5's typed calls (radio_wifi_promisc.c, over a fake radio_call()).
+add_executable(test_srp_wifi_promisc test_srp_wifi_promisc.c ${SRP}/srp.c ${SRP}/srp_wifi_promisc.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_wifi_promisc.c)
+target_include_directories(test_srp_wifi_promisc PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_srp_wifi_promisc COMMAND test_srp_wifi_promisc)
 
 # sapp_radio's transmit log, writing its CSV under the build directory.
 add_executable(test_txlog test_txlog.c ${SRP}/../txlog.c ${SRP}/srp_msg.c)
@@ -223,6 +293,10 @@ add_test(NAME test_srp_fpv COMMAND test_srp_fpv)
 add_executable(test_srp_ble test_srp_ble.c ${SRP}/srp_ble.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_ble.c)
 target_include_directories(test_srp_ble PRIVATE ${SRP} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/include ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_srp_ble COMMAND test_srp_ble)
+# The C5's side of a GATT discovery (mode_ble.c, included) over a fake NimBLE: the order of the events (issue 173).
+add_executable(test_ble_disc test_ble_disc.c ${SRP}/srp_ble.c)
+target_include_directories(test_ble_disc PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ble/stub ${SRP} ${C5SVC} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_ble_disc COMMAND test_ble_disc)
 
 # Zigbee mode: the shared codecs and the Tab5's typed calls (radio_zigbee.c, over a fake radio_call()).
 add_executable(test_srp_zigbee test_srp_zigbee.c ${SRP}/srp_zigbee.c ${SRP}/srp_msg.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_zigbee.c)
@@ -273,6 +347,12 @@ add_test(NAME test_cfg_long COMMAND test_cfg_long)
 add_executable(test_auth test_auth.c ${CORE}/auth.c ${CORE}/authlock.c)
 target_include_directories(test_auth PRIVATE ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_auth COMMAND test_auth)
+
+# Random numbers for keys: the generator against NIST's example, and how sapp_core seeds and shares it (random.c) over a fake chip.
+add_executable(test_random test_random.c ${CORE}/random.c ${SHARED}/sn_drbg.c ${SHARED}/sn_webauth.c)
+target_include_directories(test_random PRIVATE ${CMAKE_CURRENT_LIST_DIR}/random/stub ${CORE}/include ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_random PRIVATE pthread)
+add_test(NAME test_random COMMAND test_random)
 
 # sapp_core's console (console.c, included) over a fake USB-Serial-JTAG driver: replies while the port
 # looks unconnected for a moment, a host that goes away, and the "bytes=N crc=HEX" end line (issue 133).
@@ -332,6 +412,27 @@ target_include_directories(test_fullscreen PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd
 target_link_libraries(test_fullscreen PRIVATE lvgl_host m)
 add_test(NAME test_fullscreen COMMAND test_fullscreen)
 
+# Web control's server (remote.c, included) over a fake one: every address that could end or replace the running app.
+add_executable(test_remote_http test_remote_http.c ${REMOTE}/remote_ask.c ${REMOTE}/json_flat.c ${REMOTE}/body_read.c ${REMOTE}/remote_feed.c
+               ${SHARED}/sn_webauth.c ${SHARED}/sn_remote.c ${SHARED}/sn_shared.c)
+target_include_directories(test_remote_http PRIVATE ${CMAKE_CURRENT_LIST_DIR}/remote/http ${REMOTE} ${REMOTE}/include ${GFX}/include ${CORE}/include
+                           ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_remote_http PRIVATE lvgl_host m)
+add_test(NAME test_remote_http COMMAND test_remote_http)
+
+# The wait for the client's confirmation before the app leaves (leave_wait.c) over a fake lwIP and clock.
+add_executable(test_leave_wait test_leave_wait.c ${REMOTE}/leave_wait.c)
+target_include_directories(test_leave_wait PRIVATE ${CMAKE_CURRENT_LIST_DIR}/remote/wait ${REMOTE})
+add_test(NAME test_leave_wait COMMAND test_leave_wait)
+
+# sapp_remote's "Remote" sign and settings panel (remote_badge.c, remote_panel.c) over the real kbd.c (included, as above) and LVGL: which
+# layer it is on, what it leaves alone, and the rows it asks the video window for.
+add_executable(test_remote_badge test_remote_badge.c ${REMOTE}/remote_badge.c ${REMOTE}/remote_panel.c ${GFX}/theme.c ${GFX}/kbd_nav.c ${GFX}/return_btn.c)
+target_include_directories(test_remote_badge PRIVATE ${CMAKE_CURRENT_LIST_DIR}/kbd/stub ${CMAKE_CURRENT_LIST_DIR}/remote/stub ${REMOTE} ${REMOTE}/include ${GFX} ${GFX}/include
+                           ${CORE}/include ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_remote_badge PRIVATE lvgl_host m)
+add_test(NAME test_remote_badge COMMAND test_remote_badge)
+
 # The SD card's side of tab5_board: a stuck SDMMC controller and the last transfer before a restart (sd_bus.c, with
 # ESP-IDF 6's and 5's wrappers), and a card left in the middle of a write over SPI (sd_wake.c).
 foreach(v 5 6)
@@ -350,6 +451,10 @@ foreach(ms 2000 0)
     target_include_directories(test_sd_retry_${ms} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board)
     add_test(NAME test_sd_retry_${ms} COMMAND test_sd_retry_${ms})
 endforeach()
+# The crypto block's clock at an early reset (crypto_clock.c, included; ESP-IDF 6 only).
+add_executable(test_crypto_clock test_crypto_clock.c)
+target_include_directories(test_crypto_clock PRIVATE ${CMAKE_CURRENT_LIST_DIR}/cryptoclock)
+add_test(NAME test_crypto_clock COMMAND test_crypto_clock)
 # The one shutdown handler these components share (shutdown.c), over a copy of ESP-IDF's table of five.
 add_executable(test_bus_quiet test_bus_quiet.c)
 target_include_directories(test_bus_quiet PRIVATE ${CMAKE_CURRENT_LIST_DIR}/exit/stub)

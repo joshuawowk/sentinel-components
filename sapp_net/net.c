@@ -24,6 +24,7 @@
 #include "sapp_settings.h"
 #include "net_pick.h"
 #include "net_priv.h"
+#include "net_rpc.h"
 #include "net_c5_rule.h"
 
 static const char *TAG = "net";
@@ -421,7 +422,8 @@ const char *net_hostname(void)
 {
     if (!s_host[0]) {
         if (!cfg_get_str("hostname", s_host, sizeof(s_host)) || !s_host[0]) {
-            snprintf(s_host, sizeof(s_host), "sentinel-%s", sapp_info()->id);
+            const sapp_info_t *i = sapp_info();     /* NULL in an app that called neither sapp_init() nor sapp_set_info() */
+            snprintf(s_host, sizeof(s_host), "sentinel-%s", i && i->id[0] ? i->id : "tab5");
         }
     }
     return s_host;
@@ -439,7 +441,8 @@ void net_mdns_start(void)
     }
     s_mdns_started = true;
     mdns_hostname_set(net_hostname());
-    mdns_instance_name_set(sapp_info()->name);
+    const sapp_info_t *i = sapp_info();
+    mdns_instance_name_set(i && i->name[0] ? i->name : net_hostname());
     ESP_LOGI(TAG, "mDNS: %s.local", net_hostname());
     net_eth_mdns_ready();       /* Ethernet may have had its address before mDNS was up */
     net_extra_mdns_ready();     /* and so may an extra interface */
@@ -503,6 +506,9 @@ static esp_err_t join(const char *ssid, const char *pass)
     strlcpy((char *)wc.sta.password, pass ? pass : "", sizeof(wc.sta.password));
     wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    /* A near access point that still has this Tab5 on its list (it went away without a goodbye: reset, power cut)
+     * refuses the first attempt. Without retries the radio then takes the network's next one, however far. */
+    wc.sta.failure_retry_cnt = 2;
     if (ssid != s_ssid) {
         strlcpy(s_ssid, ssid, sizeof(s_ssid));
     }
@@ -687,7 +693,10 @@ void net_stop_for_launch(void)
         x->leave(x->ctx);
         vTaskDelay(pdMS_TO_TICKS(300));
     }
-    if (s_state != NET_OFF && !s_dead) {
+    /* A scan holds the C6 for seconds, and one that no longer answers for up to 30: then without a goodbye. It is
+     * switched off below anyway. */
+    bool talk = s_state != NET_OFF && !s_dead;
+    if (net_rpc_last(talk ? 2000 : 0) && talk) {
         s_want = false;
         esp_wifi_disconnect();
         esp_wifi_stop();
@@ -1487,6 +1496,15 @@ bool net_wifi_link(net_wifi_link_t *out)
 {
     memset(out, 0, sizeof(*out));
     net_radio_t r = net_wifi_radio();
+    static net_wifi_link_t s_seen;      /* the C6's, as last read */
+    static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+    if (r == NET_RADIO_C6 && net_rpc_busy()) {
+        /* A settings page asks from the UI's task, which must not stand still for a scan or for a C6 that hangs. */
+        taskENTER_CRITICAL(&mux);
+        *out = s_seen;
+        taskEXIT_CRITICAL(&mux);
+        return out->name && s_state == NET_CONNECTED && !strcmp(out->ssid, s_ssid);
+    }
     if (r == NET_RADIO_C6) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
@@ -1519,5 +1537,10 @@ bool net_wifi_link(net_wifi_link_t *out)
     out->radio = r;
     strlcpy(out->ssid, s_ssid, sizeof(out->ssid));
     out->phy_kbps = phy_kbps(out->wifi_gen, out->bandwidth);
+    if (r == NET_RADIO_C6) {
+        taskENTER_CRITICAL(&mux);
+        s_seen = *out;
+        taskEXIT_CRITICAL(&mux);
+    }
     return true;
 }

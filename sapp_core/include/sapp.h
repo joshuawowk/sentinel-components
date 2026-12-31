@@ -33,6 +33,12 @@ typedef struct {
  * and such an app showed a garbled name once app_main returned.
  */
 esp_err_t sapp_init(const sapp_info_t *info);
+/* The app's info alone, for an app with a console and a start-up of its own that does not call sapp_init(): the other
+ * components take the app's name and id from it (web control, the host name, settings on the SD card). Once, before
+ * net_start() and sapp_remote_start(): net_start() takes the host name from it and keeps it, and without it every such app
+ * is "sentinel-tab5" on the network. NULL changes nothing. Since v0.37.0. */
+void sapp_set_info(const sapp_info_t *info);
+/* NULL before either of them. */
 const sapp_info_t *sapp_info(void);
 
 /* True when started by Sentinel Bootloader: an ota_0 image and no factory partition. */
@@ -41,7 +47,9 @@ bool sapp_under_sentinel(void);
 /* Functions run, newest first, before the app restarts or returns to the launcher. The camera
  * (tab5_camera) has stopped before the first one, so they may write settings; the UI still runs, and
  * stops after the last one. Since v0.32.0. An app that writes settings on its way out before it calls
- * sapp_return_to_launcher() calls camera_exit_stop() first itself. */
+ * sapp_return_to_launcher() calls camera_exit_stop() first itself. All of them together must take less than 20 s: a
+ * second task that leaves meanwhile (Return from the phone and on the screen) waits that long for them, then restarts
+ * the Tab5 whatever they are doing (since v0.36.0). */
 typedef void (*sapp_exit_fn_t)(void);
 void sapp_on_exit(sapp_exit_fn_t fn);
 

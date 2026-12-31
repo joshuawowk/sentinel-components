@@ -155,6 +155,18 @@ static void test_identical(void)
           out[5].addr == 8);
 }
 
+/* WCH's USB Ethernet chips (#205): neither Auto nor the USB-A route asks one, however it got on the list, and the C5 behind it is found. */
+static void test_network_adapter(void)
+{
+    static const rroute_adapter_t list[] = {{1, 0x1a86, 0x5397}, {2, 0x1a86, 0x5394}, {3, 0x1a86, 0x55d3}};
+    rroute_adapter_t out[8];
+    rroute_in_t in = fresh();
+    CHECK(rroute_adapters(&in, list, 3, out) == 1 && out[0].addr == 3);
+    in.setting = RADIO_ROUTE_USB;
+    in.want_vid = in.want_pid = RSHARE_USB_ANY;
+    CHECK(rroute_adapters(&in, list, 3, out) == 1 && out[0].addr == 3);
+}
+
 static void test_no_usb_no_mbus(void)
 {
     rroute_in_t in = fresh();
@@ -447,5 +459,6 @@ int main(void)
     test_hellos();
     test_flashed();
     test_identical();
+    test_network_adapter();
     return DONE();
 }

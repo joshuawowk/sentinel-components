@@ -117,6 +117,8 @@ jobs:
       matrix:
         idf: [v5.4.1, v6.1.1]
     container: espressif/idf:${{ matrix.idf }}
+    env:
+      IDF_RELEASE: ${{ matrix.idf }}
     steps:
       - uses: actions/checkout@v4
       - name: Build test_apps/wraps
@@ -125,24 +127,79 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh"
           idf.py -B build build
+          # tab5_board/crypto_clock.c: in with ESP-IDF 6, and called instead of ESP-IDF's function; not there with 5.
+          n=$(riscv32-esp-elf-nm build/wraps.elf | grep -c ' T __wrap_esp_clk_tree_initialize$' || true)
+          want=$([ "${IDF_RELEASE%%.*}" = v5 ] && echo 0 || echo 1)
+          echo "crypto clock wrapper: $n, expected $want"
+          test "$n" = "$want"
+          if [ "$want" = 1 ]; then
+            riscv32-esp-elf-objdump -d --no-show-raw-insn build/wraps.elf > build/wraps.dis
+            calls() { grep -E "^[0-9a-f]+:.*(jal|jalr|call|j|tail).*<$1>" build/wraps.dis | wc -l; }
+            echo "calls: wrapper $(calls __wrap_esp_clk_tree_initialize), ESP-IDF's own $(calls esp_clk_tree_initialize)"
+            test "$(calls __wrap_esp_clk_tree_initialize)" -ge 1
+          fi
 
-  build-all-idf61:
-    name: Build every component (ESP-IDF v6.1, esp32p4)
+  # Without the wrappers, hardware loops lose turns and nothing says so (sapp_core/hwloop_trap.S): with CONFIG_SAPP_HWLOOP_FIX they
+  # must be linked and called, and the exception vector must lead to the second one. The build itself compares ESP-IDF's portasm.S
+  # and vectors.S with the versions the wrappers were written for. Without the option nothing of it may be in the image.
+  hwloop-trap:
+    name: Hardware loops keep their turns (ESP-IDF ${{ matrix.idf }}, link check)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        idf: [v6.1, v6.1.1]
+    container: espressif/idf:${{ matrix.idf }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build test_apps/hwloop_trap with the option and without
+        shell: bash
+        working-directory: test_apps/hwloop_trap
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py -B build build
+          riscv32-esp-elf-objdump -d --no-show-raw-insn build/sentinel-hwloop-trap.elf > build/app.dis
+          body() { sed -n "/<$1>:\$/,/^\$/p" build/app.dis; }
+          body _vector_table | grep -q "<__wrap__panic_handler>"
+          body _interrupt_handler | grep -q "<__wrap_rtos_int_exit>"
+          body __wrap_rtos_int_exit | grep -q "<rtos_int_exit>"
+          body __wrap__panic_handler | grep -q "<_panic_handler>"
+          sed 's/^CONFIG_SAPP_HWLOOP_FIX=y$/CONFIG_SAPP_HWLOOP_FIX=n/' sdkconfig.defaults > build/off.defaults
+          idf.py -B build-off -D SDKCONFIG=build-off/sdkconfig -D SDKCONFIG_DEFAULTS=build/off.defaults build
+          riscv32-esp-elf-nm build-off/sentinel-hwloop-trap.elf > build-off/app.nm
+          if grep -E '__wrap_(rtos_int_exit|_panic_handler)' build-off/app.nm; then echo "linked without the option"; exit 1; fi
+      - name: An ESP-IDF that nobody has checked stops the build
+        shell: bash
+        working-directory: test_apps/hwloop_trap
+        run: |
+          . "$IDF_PATH/export.sh"
+          echo "/* changed */" >> "$IDF_PATH/components/freertos/FreeRTOS-Kernel/portable/riscv/portasm.S"
+          if idf.py -B build-changed -D SDKCONFIG=build-changed/sdkconfig reconfigure > changed.txt 2>&1; then echo "not noticed"; exit 1; fi
+          grep "not checked with this ESP-IDF" changed.txt
+
+  # Apps are released with 6.1.1. The versions and what uses each: README.md, "Supported ESP-IDF versions".
+  build-all-idf611:
+    name: Build every component (ESP-IDF v6.1.1, esp32p4)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build test_apps/build_all
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32p4
           path: test_apps/build_all
-          command: idf.py -B build-idf61 build
+          command: idf.py -B build-idf611 build
 
+  # Both releases: sapp_thread's USB interface is built against a private ESP-IDF header that 6.1.1 changed.
   thread-host:
-    name: Thread host example (ESP-IDF v6.1, esp32p4)
+    name: Thread host example (ESP-IDF ${{ matrix.idf }}, esp32p4)
     runs-on: ubuntu-latest
-    container: espressif/idf:v6.1
+    strategy:
+      fail-fast: false
+      matrix:
+        idf: [v6.1, v6.1.1]
+    container: espressif/idf:${{ matrix.idf }}
     steps:
       - uses: actions/checkout@v4
       - name: Build test_apps/thread_host, check which Spinel interface was linked, print the size
@@ -153,7 +210,8 @@ jobs:
           idf.py -B build build
           map=build/sentinel-thread-host.map
           # sapp_thread's USB interface, not ESP-IDF's UART one (sapp_thread/usb_spinel.cpp).
-          if grep -q 'esp_radio_spinel_uart_interface\.cpp\.obj' "$map"; then
+          # (6.1.1's UART "transport" behind it must stay out too.)
+          if grep -qE 'esp_radio_spinel_uart_(interface|transport)\.cpp\.obj' "$map"; then
             echo "ESP-IDF's UART Spinel interface was linked"; exit 1
           fi
           grep -q 'libsapp_thread\.a(usb_spinel\.cpp\.obj)' "$map"
@@ -161,9 +219,9 @@ jobs:
           stat -c '%s bytes: sentinel-thread-host.bin' build/sentinel-thread-host.bin
 
   theme-gallery:
-    name: Theme gallery test app (ESP-IDF v6.1, esp32p4)
+    name: Theme gallery test app (ESP-IDF v6.1.1, esp32p4)
     runs-on: ubuntu-latest
-    container: espressif/idf:v6.1
+    container: espressif/idf:v6.1.1
     steps:
       - uses: actions/checkout@v4
       - name: Build test_apps/theme_gallery (the list rows on a Tab5, for device checks), print the size
@@ -181,9 +239,9 @@ jobs:
           if-no-files-found: error
 
   c5-thread-rcp:
-    name: C5 Thread RCP (ESP-IDF v6.1, esp32c5)
+    name: C5 Thread RCP (ESP-IDF v6.1.1, esp32c5)
     runs-on: ubuntu-latest
-    container: espressif/idf:v6.1
+    container: espressif/idf:v6.1.1
     steps:
       - uses: actions/checkout@v4
       - name: Image checker self-test

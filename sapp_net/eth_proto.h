@@ -1,6 +1,6 @@
 /*
  * USB Ethernet (CDC-ECM and CDC-NCM) without the USB stack: descriptor parsing and NCM
- * transfer blocks. Pure C, so the host tests (tests/host/test_eth_proto.c) cover it.
+ * transfer blocks. Pure C, so the host test of the driver (tests/host/test_eth_usb.c) runs it.
  *
  * References: USB CDC 1.2 (ECM120, Ethernet Control Model), USB CDC NCM 1.0 (Network
  * Control Model: NTB16, NTH16, NDP16).

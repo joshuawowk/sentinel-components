@@ -1,4 +1,8 @@
-idf_component_register(SRCS "board.c" "display.c" "keyboard.c" "sd.c" "sd_bus.c" "sd_retry.c" "sd_wake.c" "sd_wraps.c" "bus_quiet.c" "shutdown.c" "touch_io.c" "panel_tables.c"
+set(clock_src)
+if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
+    set(clock_src "crypto_clock.c")
+endif()
+idf_component_register(SRCS "board.c" "display.c" "keyboard.c" "sd.c" "sd_bus.c" "sd_retry.c" "sd_wake.c" "sd_wraps.c" "bus_quiet.c" "shutdown.c" "touch_io.c" "panel_tables.c" ${clock_src}
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "."
                        REQUIRES esp_driver_i2c
@@ -22,3 +26,7 @@ foreach(f sdmmc_write_sectors spi_device_transmit spi_device_polling_transmit)
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
 endforeach()
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-u __wrap_sdmmc_write_sectors")
+# A reset early in the start must not leave the ROM without the crypto block's clock (crypto_clock.c). Nothing else refers to it.
+if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-u __wrap_esp_clk_tree_initialize" "-Wl,--wrap=esp_clk_tree_initialize")
+endif()

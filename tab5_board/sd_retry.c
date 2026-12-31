@@ -52,7 +52,7 @@ static int64_t now_ms(void *ctx)
 static int run(void *ctx)
 {
     call_t *c = ctx;
-    esp_err_t err = SD_FAULT_SD(!c->written, c->cmd, sdspi_host_do_transaction(c->slot, c->cmd));
+    esp_err_t err = SD_FAULT_SD(!c->written, c->cmd, SD_FAULT_CMD(c->cmd, sdspi_host_do_transaction(c->slot, c->cmd)));
     if (err == ESP_OK && c->cmd->opcode == MMC_SEND_STATUS && c->cmd->datalen == 0 &&
         (SD_SPI_R1(c->cmd->response) & (SD_SPI_R1_CMD_CRC_ERR | SD_SPI_R1_ILLEGAL_CMD))) {
         err = ESP_ERR_INVALID_CRC;      /* the question did not arrive whole; the driver leaves that in the answer */
@@ -130,7 +130,7 @@ static int write_run(void *ctx)
     c->tries++;
     sd_spi_transmit = transmit;
     sd_spi_writer = xTaskGetCurrentTaskHandle();
-    esp_err_t err = sdspi_host_do_transaction(c->slot, c->cmd);
+    esp_err_t err = SD_FAULT_CMD(c->cmd, sdspi_host_do_transaction(c->slot, c->cmd));
     sd_spi_writer = NULL;
     if (err == ESP_OK) {
         err = check_status(c->slot);

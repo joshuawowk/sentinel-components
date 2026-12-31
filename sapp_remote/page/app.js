@@ -171,7 +171,7 @@ function renderStatus(s) {
   const w = s.wifi || {};
   rows.push(['Wi-Fi', w.state === 'connected' ? `${w.ssid}, ${w.ip}, ${w.rssi} dBm` : w.state]);
   const t = s.tailnet || {};
-  rows.push(['Tailnet', t.state === 'connected' ? `${t.name}, ${t.ip}` : t.state.replace('_', ' ')]);
+  rows.push(['Tailnet', t.state === 'connected' ? `${t.name}, ${t.ip}` : t.state.replace(/_/g, ' ')]);
   const sd = s.sd || {};
   rows.push(['SD card', sd.mounted ? `${Math.round(sd.size_mb / 1024)} GB card` : 'none']);
   const j = s.job || {};
@@ -299,10 +299,20 @@ async function gotStatus(s, withApps) {
   if (withApps && mode === 'launcher') await loadApps();
 }
 
+// Return or start. An app that would lose something by it answers 409 with what that is and "confirm": ask here, then
+// send it again with a yes. null: the answer was no.
+async function leave(path, body, question) {
+  const r = await call(path, {method: 'POST', body});
+  if (r.status !== 409 || !r.j.confirm) return r;
+  if (!confirm(`${r.j.error}\n\n${question}`)) return null;
+  return call(path, {method: 'POST', body: {...body, confirm: true}});
+}
+
 async function start(a, b) {
   b.disabled = true;
   try {
-    const r = await call('/api/v1/apps/start', {method: 'POST', body: {key: a.key, id: a.id, name: a.name}});
+    const r = await leave('/api/v1/apps/start', {key: a.key, id: a.id, name: a.name}, `Start ${a.name} anyway?`);
+    if (!r) return;
     if (r.status === 401) return signedOut();
     if (!r.ok) return note(r.j.error || 'It did not start.');
     if (mode === 'app') return note(`Starting ${a.name} through Sentinel. This page answers again when it is up.`);
@@ -441,7 +451,8 @@ $('restart').addEventListener('click', async () => {
 
 $('ret').addEventListener('click', async () => {
   try {
-    const r = await call('/api/v1/return', {method: 'POST'});
+    const r = await leave('/api/v1/return', {}, 'Return to Sentinel anyway?');
+    if (!r) return;
     if (r.status === 401) return signedOut();
     note(r.ok ? 'Returning to Sentinel. This page answers again when it is back.' : (r.j.error || 'Not done.'));
   } catch (e) {

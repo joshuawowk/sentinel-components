@@ -27,7 +27,12 @@ esp_err_t gfx_init(void);
 /* The display and the UI task are up. False before gfx_init() and when no panel was found. */
 bool gfx_ready(void);
 
-/* LVGL is not thread safe: hold the lock around any lv_* call outside the UI task. */
+/* LVGL is not thread safe: hold the lock around any lv_* call outside the UI task. Tasks get it in the order they asked,
+ * whatever their priority (since v0.37.0; only after 250 ms does priority decide). So a task that draws every frame
+ * no longer keeps the console waiting; it still holds up the UI for as long as it holds the lock.
+ * The UI task is on core 0. ESP-IDF ties a task to the core on which it first uses floating point, for good: a busy
+ * task that does (a camera's, a decoder's) is better pinned to core 1 when it is created. While core 0 is full, a task tied to
+ * it that waits for the lock slows the UI down, as the UI waits for it. */
 void gfx_lock(void);
 void gfx_unlock(void);
 /* gfx_lock() that gives up after `ms` milliseconds: true when the lock is held (then call
@@ -88,8 +93,8 @@ void gfx_pause(bool pause);
 /*
  * A live picture is on screen: an image LVGL redraws every frame (a camera view, say). While on,
  * LVGL draws into internal-RAM bands, as it does while something scrolls, which renders and
- * copies to the panel much faster than the PSRAM bands. Costs 80 KiB of internal RAM while on;
- * if that is not free the PSRAM bands stay. Any task may call it.
+ * copies to the panel much faster than the PSRAM bands. Costs 80 KiB of internal RAM while on
+ * (CONFIG_SAPP_GFX_BAND_LINES); if that is not free the PSRAM bands stay. Any task may call it.
  */
 void gfx_live_view(bool on);
 bool gfx_paused(void);
@@ -160,6 +165,11 @@ void gfx_video_close(void);
 esp_err_t gfx_video_show(const gfx_video_pic_t *pic);
 /* The window is open and its last picture is on screen (it has not stepped aside since). */
 bool gfx_video_showing(void);
+/* For a small indicator on lv_layer_sys(), over which the window's pictures would go: the window leaves the
+ * screen's top `rows` to LVGL, as it does for a full-screen header (0: none). True while the window shows pictures
+ * and has given up rows for this (no header covers them): what LVGL has there is then an old picture, so draw a
+ * background. With gfx_lock held or on the LVGL task. */
+bool gfx_video_top_rows(int32_t rows);
 
 /* Register shot, tap, drag, touch2, hold, holddrag, touch, rot, settle, bl and video on the console. */
 void gfx_register_cmds(void);

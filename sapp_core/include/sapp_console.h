@@ -90,8 +90,8 @@ size_t console_usj_raw_write(const void *data, size_t len, uint32_t wait_ms);
 
 /*
  * What became of the lines for USB-Serial-JTAG since the start (console "info", usb_console). A
- * reply waits for a host that looks gone for a moment, up to 200 ms a line and 1 s a command
- * without the host taking anything; a log line does not wait for that.
+ * reply waits for a host that looks gone for a moment (up to 200 ms a line) or does not read, up to
+ * 1 s a command without the host taking anything; a log line does not wait for that.
  */
 typedef struct {
     uint32_t held;          /* replies that found the port "not connected", waited and were sent */
@@ -102,7 +102,9 @@ typedef struct {
 } console_usj_stats_t;
 void console_usj_stats(console_usj_stats_t *out);
 
-/* Start the console task and the USB-Serial-JTAG transport. Called by sapp_init(). */
+/* Start the console task and the USB-Serial-JTAG transport. Called by sapp_init(). The console has priority 3 and no core of
+ * its own, but the first command that uses floating point ties it to the core it runs on just then (ESP-IDF does that
+ * to every task). If that is a core which tasks of a higher priority keep busy, the console answers late from then on. */
 void console_start(void);
 /* The USB-Serial-JTAG transport, to tell it apart in console_current(). */
 console_tp_t *console_usj(void);

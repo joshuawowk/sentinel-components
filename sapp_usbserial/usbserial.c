@@ -30,6 +30,7 @@
 #include "usb/vcp_ch34x.h"
 #include "board.h"
 #include "sapp_usbserial.h"
+#include "usbser_desc.h"
 
 static const char *TAG = "usbser";
 
@@ -43,6 +44,7 @@ typedef struct {
     bool used;
     uint8_t addr;
     uint16_t vid, pid;
+    uint8_t itf;        /* CDC-ACM: the interface with the port */
     char chip[12];
     char name[40];
 } dev_t_;
@@ -86,18 +88,6 @@ static const char *chip_of(uint16_t vid, uint16_t pid)
     return NULL;
 }
 
-static bool has_cdc_interface(const usb_config_desc_t *cd)
-{
-    const uint8_t *p = (const uint8_t *)cd, *end = p + cd->wTotalLength;
-    while (p + 2 <= end && p[0] >= 2) {
-        if (p[1] == 4 && p + 6 <= end && (p[5] == 0x02 || p[5] == 0x0A)) {      /* interface: CDC comm or data */
-            return true;
-        }
-        p += p[0];
-    }
-    return false;
-}
-
 static void str_from_desc(const usb_str_desc_t *d, char *out, size_t cap)
 {
     size_t n = 0;
@@ -135,8 +125,10 @@ static void probe(uint8_t addr)
         d.vid = dd->idVendor;
         d.pid = dd->idProduct;
         const char *chip = chip_of(d.vid, d.pid);
-        if (!chip && has_cdc_interface(cd)) {
+        int acm = chip ? -1 : usbser_acm_interface((const uint8_t *)cd, cd->wTotalLength);
+        if (acm >= 0) {
             chip = "CDC-ACM";
+            d.itf = (uint8_t)acm;
         }
         if (chip) {
             snprintf(d.chip, sizeof(d.chip), "%s", chip);
@@ -213,6 +205,7 @@ int usbser_list(usbser_port_t *out, int max)
             p->addr = s_devs[i].addr;
             p->vid = s_devs[i].vid;
             p->pid = s_devs[i].pid;
+            p->itf = s_devs[i].itf;
             snprintf(p->chip, sizeof(p->chip), "%s", s_devs[i].chip);
             snprintf(p->name, sizeof(p->name), "%s", s_devs[i].name[0] ? s_devs[i].name : s_devs[i].chip);
             n++;
@@ -446,7 +439,7 @@ static esp_err_t open_locked(const usbser_port_t *port, const usbser_line_t *lin
     } else if (!strcmp(port->chip, "CH34x")) {
         e = ch34x_vcp_open(port->pid, 0, &dc, &s_hdl);
     } else {
-        const cdc_acm_host_open_config_t oc = {.vid = port->vid, .pid = port->pid, .interface_idx = 0, .dev_addr = port->addr,
+        const cdc_acm_host_open_config_t oc = {.vid = port->vid, .pid = port->pid, .interface_idx = port->itf, .dev_addr = port->addr,
                                                .connection_timeout_ms = 2000, .out_buffer_size = out_sz,
                                                .in_buffer_size = s_cfg.in_buffer_size,
                                                .event_cb = event_cb, .data_cb = rx_cb, .user_arg = NULL};

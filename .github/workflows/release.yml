@@ -97,11 +97,11 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   thread-build:
-    name: Build the Thread RCP images (ESP-IDF v6.1, esp32c5)
+    name: Build the Thread RCP images (ESP-IDF v6.1.1, esp32c5)
     needs: thread-pick
     if: needs.thread-pick.outputs.tag != ''
     runs-on: ubuntu-latest
-    container: espressif/idf:v6.1
+    container: espressif/idf:v6.1.1
     steps:
       - uses: actions/checkout@v4
         with:
