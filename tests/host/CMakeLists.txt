@@ -157,6 +157,22 @@ add_test(NAME test_eth_usb COMMAND test_eth_usb)
 add_executable(test_radio_share test_radio_share.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)
 target_include_directories(test_radio_share PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
 add_test(NAME test_radio_share COMMAND test_radio_share)
+
+# Which route to the C5 sapp_radio takes, where it looks and what it says when none answers.
+set(RADIO ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio)
+add_executable(test_radio_route test_radio_route.c ${RADIO}/radio_route.c ${RADIO}/radio_share.c
+               ${RADIO}/shared/srp.c ${RADIO}/shared/srp_client.c ${RADIO}/shared/srp_msg.c)
+target_include_directories(test_radio_route PRIVATE ${RADIO} ${RADIO}/include ${RADIO}/shared)
+add_test(NAME test_radio_route COMMAND test_radio_route)
+# sapp_usbserial: usbserial.c itself over a stand-in for the USB host (stubs/usbser): a port the
+# app has open is left alone.
+set(USBSER ${CMAKE_CURRENT_LIST_DIR}/../../sapp_usbserial)
+add_executable(test_usbser test_usbser.c ${USBSER}/usbser_desc.c)
+target_include_directories(test_usbser PRIVATE stubs/usbser stubs ${USBSER}/include)
+# The stand-ins drop arguments, which the component's own warnings are not about.
+target_compile_options(test_usbser PRIVATE -Wno-unused-value -Wno-unused-parameter -Wno-format-truncation)
+add_test(NAME test_usbser COMMAND test_usbser)
+
 # Serial port or network adapter: sapp_usbserial's rule on real descriptors, and sapp_radio's search for the C5.
 add_executable(test_usbser_desc test_usbser_desc.c ${CMAKE_CURRENT_LIST_DIR}/../../sapp_usbserial/usbser_desc.c
                ${CMAKE_CURRENT_LIST_DIR}/../../sapp_radio/radio_share.c)

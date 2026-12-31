@@ -69,6 +69,18 @@ bool usbser_changed(uint32_t *gen, char *text, size_t cap);
  * RTS released. Closes the port that was open. */
 esp_err_t usbser_open(const usbser_port_t *port, const usbser_line_t *line, const usbser_cfg_t *cfg);
 void usbser_close(void);                                  /* not from the rx callback */
+
+/* For a user of the port that shares it with the rest of the app (sapp_radio looking for the C5).
+ * usbser_open_if_free() opens only when no port is open: ESP_ERR_INVALID_STATE, and nothing is
+ * closed, when one is. *token names that open (usbser_token(): the last successful one).
+ * usbser_lock_token() is true, and no port can be opened or closed until usbser_unlock(), while the
+ * port that token names is still the one open (unplugged but not closed counts); false, nothing
+ * held, after somebody else closed it or opened another. */
+esp_err_t usbser_open_if_free(const usbser_port_t *port, const usbser_line_t *line, const usbser_cfg_t *cfg,
+                              uint32_t *token);
+uint32_t usbser_token(void);
+bool usbser_lock_token(uint32_t token);
+void usbser_unlock(void);
 usbser_state_t usbser_state(void);
 bool usbser_current(usbser_port_t *port, usbser_line_t *line);
 esp_err_t usbser_set_line(const usbser_line_t *line);
