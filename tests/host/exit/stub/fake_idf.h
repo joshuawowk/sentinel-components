@@ -81,6 +81,7 @@ extern uint32_t fake_lp_store[16];
 #define REG_WRITE(r, v) (fake_lp_store[r] = (v))
 #define DRAM_ATTR
 #define IRAM_ATTR
+#define RTC_NOINIT_ATTR
 void rv_utils_intr_global_disable(void);
 void esp_rom_delay_us(uint32_t us);
 int esp_cpu_get_core_id(void);
