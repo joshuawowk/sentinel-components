@@ -101,7 +101,8 @@ typedef struct {
     unsigned phy_11b : 1, phy_11g : 1, phy_11n : 1, phy_11ax : 1;
 } wifi_ap_record_t;
 typedef struct { uint8_t reason; } wifi_event_sta_disconnected_t;
-typedef struct { struct { uint8_t ssid[32], password[64]; int scan_method, sort_method, failure_retry_cnt; } sta; } wifi_config_t;
+typedef struct { struct { uint8_t ssid[32], password[64]; int scan_method, sort_method, failure_retry_cnt, sae_pwe_h2e; } sta; } wifi_config_t;
+enum { WPA3_SAE_PWE_BOTH = 3 };
 typedef struct { int x; } wifi_init_config_t;
 typedef struct { bool show_hidden; } wifi_scan_config_t;
 #define WIFI_INIT_CONFIG_DEFAULT() {0}
