@@ -1093,13 +1093,14 @@ static bool search_on(void)
 }
 
 static bool np_try(const char *ssid, const char *pass, int timeout_ms, esp_err_t *err);
+static bool x_usable(void);
 
 /* One try with one network, on whichever radio takes it. */
 static bool try_one(const sn_wifi_net_t *w)
 {
     if (np_on()) {
         esp_err_t e;
-        return np_try(w->ssid, w->pass, 2 * SEARCH_TRY_MS, &e);
+        return np_try(w->ssid, w->pass, x_usable() ? 2 * SEARCH_TRY_MS : SEARCH_TRY_MS, &e);
     }
     EventBits_t b = 0;
     s_max_retries = 1;
@@ -1442,6 +1443,13 @@ static void np_on_eth(bool up)
     }
 }
 
+/* Whether the second radio can join now. NET_C5_NONE with a second radio: one the app brought itself. */
+static bool x_usable(void)
+{
+    net_c5_state_t c5 = net_c5_state();
+    return np_on() && !s_x_gone && (c5 == NET_C5_READY || c5 == NET_C5_NONE);
+}
+
 static void on_np_timer(void *arg)
 {
     (void)arg;
@@ -1449,9 +1457,16 @@ static void on_np_timer(void *arg)
         esp_event_post(SN_NET_EVENT, SN_NET_PICK_TICK, NULL, 0, 0);
     }
     /* Neither radio gets the network, and others are saved: look for one of them, then again every RETRY_PERIOD_S. */
-    static int64_t next;
-    if (s_np_want && s_np_hopeless && s_np_active == NP_NONE && s_n_saved > 1 && now_ms() >= next && search()) {
-        next = now_ms() + RETRY_PERIOD_S * 1000;
+    static int64_t next, down_at;
+    int64_t now = now_ms();
+    if (!s_np_want || s_np_active != NP_NONE) {
+        down_at = 0;
+        return;
+    }
+    down_at = down_at ? down_at : now;
+    np_t p = s_np;              /* the event task's; one that is half changed is looked at again in a second */
+    if (s_n_saved > 1 && now >= next && np_search_due(&p, x_usable(), now - down_at) && search()) {
+        next = now + RETRY_PERIOD_S * 1000;
     }
 }
 

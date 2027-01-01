@@ -44,6 +44,7 @@ enum {
 #define NP_C6_ALONE_MS 15000
 #define NP_SETTLE_MS 20000
 #define NP_DOWN_GRACE_MS 5000
+#define NP_SEARCH_MS 40000       /* both radios had their time: np_search_due() */
 
 typedef struct {
     /* Inputs: net.c sets these, then calls np_replan() (or np_start()). */
@@ -88,6 +89,9 @@ np_radio_t np_active(const np_t *p);
 /* A network is wanted but nothing will bring it: the radios np wants have given up (only the C6
  * can: np_c6_lost(gave_up)), or np wants none (the C6 pinned and down). */
 bool np_hopeless(const np_t *p);
+/* Time to look for another saved network: nothing has carried this one for down_ms, and neither radio is likely to. x_usable:
+ * the second radio can join at all now; a C5 that is registered but not plugged in counts as trying (x_on) for ever. */
+bool np_search_due(const np_t *p, bool x_usable, int64_t down_ms);
 
 #ifdef __cplusplus
 }
