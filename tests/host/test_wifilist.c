@@ -75,9 +75,9 @@ static void test_where(void)
     CHECK(later > 0 && later <= (int)SN_REMOTE_AT);         /* the old block has room for the coming settings */
     S.n = 0; add_settings(false); add_nets(8, false, 0); int one174 = size_of();
     S.n = 0; add_settings(true); add_nets(8, true, 0); int one = size_of();
-    int as_today = sn_shared_encode(S.kv, S.n, b, SN_REMOTE_AT);
-    CHECK(as_today == -1);                                  /* does not fit below web control's record */
+    CHECK(one <= (int)SN_REMOTE_AT && one > (int)SN_REMOTE_AT - 16);    /* full to the last bytes */
     S.n = 0; add_settings(true); add_nets(8, true, 2); int one_eap = size_of();
+    CHECK(sn_shared_encode(S.kv, S.n, b, SN_REMOTE_AT) == -1);          /* does not fit below web control's record */
     S.n = 0; add_nets(8, false, 0); int own174 = size_of();
     S.n = 0; add_nets(8, true, 0); int own = size_of();
     S.n = 0; add_nets(8, true, 2); int own_eap = size_of();

@@ -37,6 +37,9 @@ static int s_pick_said = -1;        /* the radio choice the card's status line n
 static lv_obj_t *s_dlg, *s_pw, *s_kb, *s_derr, *s_dradio[3];
 static char s_dssid[33];
 static bool s_dsecure;
+static bool s_dsaved;               /* its password is known: the dialog doesn't ask */
+static lv_obj_t *s_dname;           /* the name field of "Other network" */
+static char s_asked_again[33];      /* the network whose known password has just failed: the next dialog asks */
 static net_pick_t s_dpick;
 
 static const char *const PICK_TEXT[3] = {"Auto", "C6", "C5"};
@@ -198,6 +201,7 @@ static void on_forget(lv_event_t *e)
 
 typedef struct {
     bool scan;
+    bool saved;             /* with the password that is known */
     char ssid[33];
     char pass[65];
 } job_t;
@@ -218,8 +222,9 @@ static void worker(void *arg)
         gfx_unlock();
         free(aps);
     } else {
-        esp_err_t err = net_connect(j->ssid, j->pass, JOIN_MS);
+        esp_err_t err = j->saved ? net_connect_saved(j->ssid, JOIN_MS) : net_connect(j->ssid, j->pass, JOIN_MS);
         gfx_lock();
+        strlcpy(s_asked_again, err != ESP_OK && j->saved ? j->ssid : "", sizeof(s_asked_again));
         if (s_panel) {
             char t[96];
             if (err == ESP_OK) {
@@ -228,7 +233,8 @@ static void worker(void *arg)
                 snprintf(t, sizeof(t), "Connected to %s, address %s.", j->ssid, ip);
                 gfx_status_set(s_status, GFX_ST_OK, t);
             } else {
-                snprintf(t, sizeof(t), "Could not join %s. Check the password and try again.", j->ssid);
+                snprintf(t, sizeof(t), j->saved ? "Could not join %s. Tap it again to enter its password." :
+                                       "Could not join %s. Check the password and try again.", j->ssid);
                 gfx_status_set(s_status, GFX_ST_BAD, t);
             }
             refresh();
@@ -296,7 +302,7 @@ static void dlg_close(void)
         lv_obj_add_flag(shade, LV_OBJ_FLAG_HIDDEN);
         lv_obj_delete_async(shade);
     }
-    s_dlg = s_pw = s_kb = s_derr = NULL;
+    s_dlg = s_pw = s_kb = s_derr = s_dname = NULL;
     memset(s_dradio, 0, sizeof(s_dradio));
 }
 
@@ -338,9 +344,12 @@ static void on_dlg_join(lv_event_t *e)
         return;
     }
     const char *pw = s_pw ? lv_textarea_get_text(s_pw) : "";
-    if (s_dsecure && !pass_ok(pw)) {
+    const char *name = s_dname ? lv_textarea_get_text(s_dname) : s_dssid;
+    bool bad_name = !name[0] || strlen(name) > 32;
+    if (bad_name || (s_pw && (s_dsecure || pw[0]) && !pass_ok(pw))) {
         /* In the dialog: the screen's status line is behind its shade. */
-        lv_label_set_text(s_derr, "A Wi-Fi password has 8 to 63 characters, or 64 hex digits.");
+        lv_label_set_text(s_derr, bad_name ? "A network name has 1 to 32 characters." :
+                                             "A Wi-Fi password has 8 to 63 characters, or 64 hex digits.");
         lv_obj_remove_flag(s_derr, LV_OBJ_FLAG_HIDDEN);
         return;
     }
@@ -348,6 +357,10 @@ static void on_dlg_join(lv_event_t *e)
     if (!j) {
         return;
     }
+    if (s_dname) {
+        strlcpy(s_dssid, name, sizeof(s_dssid));
+    }
+    j->saved = s_dsaved;
     strlcpy(j->ssid, s_dssid, sizeof(j->ssid));
     strlcpy(j->pass, pw, sizeof(j->pass));
     /* The radio first: net_connect() follows the pick of the network it joins. */
@@ -368,9 +381,11 @@ static void on_dlg_pick(lv_event_t *e)
     show_pick(s_dradio, s_dpick, net_c5_state());
 }
 
-static void on_pw_clicked(lv_event_t *e)
+static void on_field_clicked(lv_event_t *e)
 {
-    (void)e;
+    if (s_kb) {
+        lv_keyboard_set_textarea(s_kb, lv_event_get_current_target_obj(e));
+    }
     if (s_kb && !gfx_kbd_present()) {
         lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
     }
@@ -411,34 +426,45 @@ static void password_row(lv_obj_t *body)
     lv_textarea_set_max_length(s_pw, 64);
     lv_obj_set_height(s_pw, GFX_BTN_H);
     lv_obj_set_flex_grow(s_pw, 1);
-    lv_obj_add_event_cb(s_pw, on_pw_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_pw, on_field_clicked, LV_EVENT_CLICKED, NULL);
     lv_obj_t *show = gfx_button(row, "Show password", GFX_BTN_NORMAL, NULL, NULL);
     lv_obj_add_flag(show, LV_OBJ_FLAG_CHECKABLE);
     lv_obj_remove_flag(show, LV_OBJ_FLAG_CLICK_FOCUSABLE);     /* a tap leaves the field its focus */
     lv_obj_add_event_cb(show, on_show_pw, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
+/* ap NULL: a network that hides its name, so the dialog asks for that too. */
 static void dlg_open(const net_ap_t *ap)
 {
     dlg_close();
-    strlcpy(s_dssid, ap->ssid, sizeof(s_dssid));
-    s_dsecure = ap->secure;
+    strlcpy(s_dssid, ap ? ap->ssid : "", sizeof(s_dssid));
+    s_dsecure = ap && ap->secure;
+    s_dsaved = ap && ap->known && strcmp(s_asked_again, ap->ssid) != 0;
     char title[64];
-    snprintf(title, sizeof(title), "Join %s", ap->ssid);
+    snprintf(title, sizeof(title), ap ? "Join %s" : "Other network", s_dssid);
     s_dlg = gfx_dialog(title, 720);
     lv_obj_t *body = gfx_dialog_body(s_dlg);
-    char v[64];
-    ap_value(ap, v, sizeof(v));
-    gfx_label_line(body, v, GFX_F_SM, GFX_C_MUTED);
-    if (ap->secure) {
-        gfx_label(body, "Password", GFX_F_SM, GFX_C_MUTED);
+    if (ap) {
+        char v[64];
+        ap_value(ap, v, sizeof(v));
+        gfx_label_line(body, v, GFX_F_SM, GFX_C_MUTED);
+    } else {
+        gfx_label(body, "Network name", GFX_F_SM, GFX_C_MUTED);
+        s_dname = lv_textarea_create(body);
+        lv_textarea_set_one_line(s_dname, true);
+        lv_textarea_set_max_length(s_dname, 32);
+        lv_obj_set_size(s_dname, LV_PCT(100), GFX_BTN_H);
+        lv_obj_add_event_cb(s_dname, on_field_clicked, LV_EVENT_CLICKED, NULL);
+    }
+    if (!ap || (ap->secure && !s_dsaved)) {
+        gfx_label(body, ap ? "Password" : "Password (empty for an open network)", GFX_F_SM, GFX_C_MUTED);
         password_row(body);
         s_derr = gfx_label(body, "", GFX_F_SM, GFX_C_BAD);      /* BAD text on CARD: 4.9:1 */
         lv_obj_set_width(s_derr, LV_PCT(100));
         lv_label_set_long_mode(s_derr, LV_LABEL_LONG_WRAP);
         lv_obj_add_flag(s_derr, LV_OBJ_FLAG_HIDDEN);
     }
-    if (c5_built()) {
+    if (c5_built() && ap) {
         s_dpick = net_wifi_pick(ap->ssid);
         radio_row(body, s_dradio, on_dlg_pick);
         show_pick(s_dradio, s_dpick, net_c5_state());
@@ -449,11 +475,11 @@ static void dlg_open(const net_ap_t *ap)
     gfx_button(row, "Join", GFX_BTN_PRIMARY, on_dlg_join, NULL);
     if (s_pw) {
         s_kb = lv_keyboard_create(lv_obj_get_parent(s_dlg));
-        lv_keyboard_set_textarea(s_kb, s_pw);
+        lv_keyboard_set_textarea(s_kb, s_dname ? s_dname : s_pw);
         lv_obj_add_event_cb(s_kb, on_kb, LV_EVENT_ALL, NULL);
         gfx_dialog_keyboard(s_dlg, s_kb);
-        lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);      /* shown on a tap of the field (on_pw_clicked) */
-        gfx_kbd_focus(s_pw);
+        lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);      /* shown on a tap of the field (on_field_clicked) */
+        gfx_kbd_focus(s_dname ? s_dname : s_pw);
     }
 }
 
@@ -466,6 +492,14 @@ static void on_ap(lv_event_t *e)
         return;
     }
     dlg_open(&s_aps[i]);
+}
+
+static void on_other(lv_event_t *e)
+{
+    (void)e;
+    if (!s_busy) {
+        dlg_open(NULL);
+    }
 }
 
 /* The network whose row has the keyboard focus. */
@@ -494,8 +528,6 @@ static void show_list(const net_ap_t *aps, int n)
     memcpy(s_aps, aps, (size_t)n * sizeof(*aps));
     if (n == 0) {
         gfx_status_set(s_status, GFX_ST_MUTED, "No networks found.");
-        gfx_empty_state(s_list, "No networks found.");
-        return;
     }
     for (int i = 0; i < n; i++) {
         char v[64];
@@ -508,9 +540,12 @@ static void show_list(const net_ap_t *aps, int n)
         s_rows[i] = r;
         s_nrows = i + 1;
     }
-    char t[48];
-    snprintf(t, sizeof(t), "%d networks. Tap one to join.", n);
-    gfx_status_set(s_status, GFX_ST_MUTED, t);
+    gfx_row_button(s_list, "Other network...", "hidden name", on_other, NULL);
+    if (n > 0) {
+        char t[48];
+        snprintf(t, sizeof(t), "%d networks. Tap one to join.", n);
+        gfx_status_set(s_status, GFX_ST_MUTED, t);
+    }
 }
 
 /* A scan's answer replaces the rows. A keyboard user on one stays on that network, else goes to Scan. */

@@ -94,6 +94,10 @@ void net_c6_expected(char *out, size_t len);
 int net_scan(net_ap_t *out, int max);
 /* Blocking. On success the credentials are saved and used at the next boot. */
 esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms);
+/* Join a network whose password is known: the app's own, or one the launcher shares. ESP_ERR_NOT_FOUND: neither. */
+esp_err_t net_connect_saved(const char *ssid, int timeout_ms);
+/* The names of the networks this app joins by itself, the one it tries first in front; returns their number. */
+int net_saved(char (*ssid)[33], int max);
 void net_forget(void);
 bool net_has_saved(void);
 

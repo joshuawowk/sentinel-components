@@ -99,6 +99,16 @@ static void cmd_wifi(int argc, char **argv)
         console_ok("wifi ant %s rssi %d", ant, net_rssi());
         return;
     }
+    if (argc >= 2 && !strcmp(argv[1], "saved")) {
+        char (*names)[33] = calloc(8, sizeof(*names));
+        int n = names ? net_saved(names, 8) : 0;
+        for (int i = 0; i < n; i++) {
+            console_line("saved %d \"%s\"", i + 1, names[i]);
+        }
+        free(names);
+        console_ok("%d saved", n);
+        return;
+    }
     if (argc >= 3 && !strcmp(argv[1], "connect")) {
         esp_err_t e = net_connect(argv[2], argc > 3 ? argv[3] : "", 20000);
         if (e != ESP_OK) {
