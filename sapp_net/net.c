@@ -512,10 +512,9 @@ void net_mdns_start(void)
  * The handler gives up after a few immediate retries (NET_FAILED). When the router is
  * restarting, or the saved network is not up yet at power-on, that would be the end of
  * Wi-Fi until someone typed the password again. So while a connection is wanted, try
- * again every RETRY_PERIOD_S. The timer only posts an event: the attempt itself runs
+ * again every 30 s (SN_WIFI_RETRY_MS). The timer only posts an event: the attempt itself runs
  * on the event task, in line with the Wi-Fi events that change the same state.
  */
-#define RETRY_PERIOD_S 30
 #define WATCH_PERIOD_S 5        /* how often sn_wifi_watch() looks */
 static esp_timer_handle_t s_retry_timer;
 
@@ -1571,17 +1570,19 @@ static void on_np_timer(void *arg)
     if (s_np_want) {
         esp_event_post(SN_NET_EVENT, SN_NET_PICK_TICK, NULL, 0, 0);
     }
-    /* Neither radio gets the network, and others are saved: look for one of them, then again every RETRY_PERIOD_S. */
+    /* Neither radio gets the network, and others are saved: look for one of them, then again some time after that search. */
     static int64_t next, down_at;
     int64_t now = now_ms();
+    bool due = false;
     if (!s_np_want || s_np_active != NP_NONE) {
         down_at = 0;
-        return;
+    } else {
+        down_at = down_at ? down_at : now;
+        np_t p = s_np;          /* the event task's; one that is half changed is looked at again in a second */
+        due = s_n_saved > 1 && np_search_due(&p, x_usable(), now - down_at);
     }
-    down_at = down_at ? down_at : now;
-    np_t p = s_np;              /* the event task's; one that is half changed is looked at again in a second */
-    if (s_n_saved > 1 && now >= next && np_search_due(&p, x_usable(), now - down_at) && search()) {
-        next = now + RETRY_PERIOD_S * 1000;
+    if (np_search_now(&next, now, s_searching, due)) {
+        search();
     }
 }
 
