@@ -52,6 +52,7 @@ typedef struct {
 } slot_t;
 
 static esp_netif_t *s_netif;
+static esp_netif_ip_info_t s_fixed;     /* under s_mux; address 0: DHCP */
 static esp_netif_driver_base_t s_base;
 static radio_wifi_netif_cfg_t s_cfg;
 static TaskHandle_t s_task;
@@ -235,6 +236,20 @@ static void drop_queued(void)
     }
 }
 
+/* The address to come up with. The interface is down here. */
+static void address(void)
+{
+    taskENTER_CRITICAL(&s_mux);
+    esp_netif_ip_info_t ip = s_fixed;
+    taskEXIT_CRITICAL(&s_mux);
+    if (!ip.ip.addr) {
+        esp_netif_dhcpc_start(s_netif);     /* off after a fixed address; else an error that says that it is on */
+    } else if (esp_netif_dhcpc_stop(s_netif), esp_netif_set_ip_info(s_netif, &ip) != ESP_OK) {
+        ESP_LOGE(TAG, "the fixed address was not set");
+        esp_netif_dhcpc_start(s_netif);
+    }
+}
+
 static void link_set(bool want)
 {
     if (want == s_linked) {
@@ -252,6 +267,7 @@ static void link_set(bool want)
             esp_netif_action_start(s_netif, NULL, 0, NULL);
             s_netif_started = true;
         }
+        address();
         atomic_store(&s_pass, true);
         esp_netif_action_connected(s_netif, NULL, 0, NULL);
         ESP_LOGI(TAG, "bridge up, MAC %02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
@@ -602,6 +618,14 @@ bool radio_wifi_netif_join(void *ctx, const char *ssid, const char *pass)
     memset(&r, 0, sizeof(r));
     xTaskNotify(s_task, EV_JOIN, eSetBits);
     return true;
+}
+
+void radio_wifi_netif_fixed(void *ctx, const esp_netif_ip_info_t *ip)
+{
+    (void)ctx;
+    taskENTER_CRITICAL(&s_mux);
+    s_fixed = ip ? *ip : (esp_netif_ip_info_t){0};
+    taskEXIT_CRITICAL(&s_mux);
 }
 
 void radio_wifi_netif_leave(void *ctx)

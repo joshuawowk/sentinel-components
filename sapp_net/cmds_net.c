@@ -150,6 +150,16 @@ static void cmd_wifi(int argc, char **argv)
     const char *c5text;
     const char *c5 = net_c5_console_word(net_c5_state(), net_c5_look(), &c5text);
     console_line("c5 %s: %s", c5, c5text);
+    char note[112];
+    net_wifi_addr_note(note, sizeof(note));
+    if (note[0]) {
+        console_line("address: %s", note);
+    }
+    char clock[144];
+    net_time_note(clock, sizeof(clock));
+    if (clock[0]) {
+        console_line("time: %s", clock);
+    }
     console_ok("wifi %s ssid \"%s\" ip %s rssi %d radio %s wifi_ip %s c6 %s host %s ps %s tcp_kicks %lu",
                names[net_state()], net_ssid(), ip[0] ? ip : "-", net_rssi(), net_wifi_radio_key(net_wifi_radio()),
                wip[0] ? wip : "-", c6[0] ? c6 : "-", net_hostname(), psn, (unsigned long)net_tcp_kicks());

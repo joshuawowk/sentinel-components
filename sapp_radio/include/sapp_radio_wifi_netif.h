@@ -85,6 +85,7 @@ void radio_wifi_netif_status(void *ctx, char *out, size_t len);
  * empty or 8 to 64 characters. The shape of net_extra_t.join. */
 bool radio_wifi_netif_join(void *ctx, const char *ssid, const char *pass);
 /* Leave the network and stop keeping it. Returns at once. The shape of net_extra_t.leave. */
+void radio_wifi_netif_fixed(void *ctx, const esp_netif_ip_info_t *ip);     /* net_extra_t.fixed */
 void radio_wifi_netif_leave(void *ctx);
 /* The bridged association: primary channel, the station's width in MHz, the 802.11 generation (1 b,
  * 2 a, 3 g, 4 n, 5 ac, 6 ax) and RSSI from the C5's latest state. False while not bridged.
@@ -103,7 +104,7 @@ int radio_wifi_netif_scan(void *ctx, radio_wifi_netif_add_t add, void *arg, uint
 #define RADIO_WIFI_NETIF_EXTRA                                                                          \
     .name = "C5 Wi-Fi", .key = "c5", .netif = radio_wifi_netif(), .status = radio_wifi_netif_status,   \
     .join = radio_wifi_netif_join, .leave = radio_wifi_netif_leave, .assoc = radio_wifi_netif_assoc,   \
-    .scan = radio_wifi_netif_scan
+    .scan = radio_wifi_netif_scan, .fixed = radio_wifi_netif_fixed
 
 #ifdef __cplusplus
 }

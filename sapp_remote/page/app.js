@@ -6,7 +6,7 @@
 // that is not open, and always while an app runs.
 const $ = id => document.getElementById(id);
 let csrf = '', apps = [], timer = 0, misses = 0, mySeq = 0, myWhat = '', mode = '';
-let ws = null, wsTimer = 0, wsTries = 0;
+let ws = null, wsTimer = 0, wsTries = 0, lastOk = Date.now(), netsFor = null;
 
 async function call(path, opts = {}) {
   const o = {method: opts.method || 'GET', headers: {}, credentials: 'same-origin', cache: 'no-store'};
@@ -18,6 +18,8 @@ async function call(path, opts = {}) {
     o.body = JSON.stringify(opts.body);
   }
   if (o.method !== 'GET' && csrf) o.headers['X-CSRF-Token'] = csrf;
+  // A Tab5 that is gone answers nothing at all: without a limit the page would wait for minutes.
+  if (opts.file === undefined && o.method === 'GET' && AbortSignal.timeout) o.signal = AbortSignal.timeout(6000);
   const r = await fetch(path, o);
   let j = {};
   try { j = await r.json(); } catch (e) { /* not JSON */ }
@@ -51,6 +53,8 @@ function show(signedIn) {
     poll();
   } else {
     csrf = '';
+    gone(false);
+    netsFor = null;
     $('pw').focus();
   }
 }
@@ -74,7 +78,7 @@ function live() {
   s.last = Date.now();
   s.onopen = () => {
     s.opened = Date.now();
-    s.dog = setInterval(() => { if (Date.now() - s.last > 25000) lost(s); }, 5000);
+    s.dog = setInterval(() => { if (Date.now() - s.last > 15000) { misses++; lost(s); } }, 2000);
   };
   s.onmessage = e => {
     s.last = Date.now();
@@ -268,7 +272,16 @@ async function refresh(withApps) {
     await gotStatus(r.j, withApps === true);
   } catch (e) {
     misses++;
-    $('conn').textContent = misses > 1 ? 'Not answering. Retrying...' : '';
+    gone(misses > 1);
+  }
+}
+
+// What the page shows is old: say so, and since when.
+function gone(yes) {
+  document.body.classList.toggle('old', yes);
+  $('gone').hidden = !yes;
+  if (yes) {
+    $('gone').textContent = `The Tab5 doesn't answer. What you see is from ${new Date(lastOk).toLocaleTimeString()}. Trying again...`;
   }
 }
 
@@ -278,9 +291,11 @@ async function gotStatus(s, withApps) {
   if (misses > 1) {             // back after a restart or an app: the notes are old, the list may be too
     note('');
     withApps = true;
+    netsFor = null;
   }
   misses = 0;
-  $('conn').textContent = '';
+  lastOk = Date.now();
+  gone(false);
   const m = s.app ? 'app' : 'launcher';
   if (m !== mode) {
     if (mode) note('');         // what it said was about the other one
@@ -296,7 +311,75 @@ async function gotStatus(s, withApps) {
   }
   renderStatus(s);
   if (mode === 'launcher' && !ws && !wsTimer) live();
+  const w = s.wifi || {};
+  const nets = `${w.state} ${w.ssid} ${w.ip} ${Math.floor(Date.now() / 30000)}`;      // it can change on the Tab5 too
+  if (mode === 'launcher' && netsFor !== nets) {
+    netsFor = nets;
+    loadNets();
+  }
   if (withApps && mode === 'launcher') await loadApps();
+}
+
+// The saved networks. An older launcher has no address in its answer: then the page offers none.
+async function loadNets() {
+  let r;
+  try {
+    r = await call('/api/v1/wifi');
+  } catch (e) {
+    netsFor = null;             // with the next status again
+    return;
+  }
+  if (!r.ok) {
+    $('wn').textContent = r.status === 404 ? '' : (r.j.error || 'No list of networks.');
+    return;
+  }
+  const nets = r.j.networks || [];
+  $('wn').textContent = nets.length ? `${nets.length} of ${r.j.max} saved, the one used last first.` : 'No saved network.';
+  $('nets').replaceChildren(...nets.map(n => {
+    const li = el('li'), t = el('div', 't'), nm = el('div', 'n', n.ssid), bs = el('div', 'b');
+    if (n.connected) nm.append(el('span', 'tag', 'connected'));
+    t.append(nm);
+    if ('ip' in n) t.append(el('div', 'v', n.ip ? `Fixed address ${n.ip}` : 'Automatic address'));
+    if (n.note) t.append(el('div', 'v', n.note));
+    if ('ip' in n) {
+      const a = el('button', 'ghost', 'Address');
+      a.addEventListener('click', () => netAddress(n));
+      bs.append(a);
+    }
+    const f = el('button', 'ghost', 'Forget');
+    f.addEventListener('click', () => netForget(n));
+    bs.append(f);
+    li.append(t, bs);
+    return li;
+  }));
+}
+
+async function netSend(path, body, done) {
+  try {
+    const r = await call(path, {method: 'POST', body});
+    if (r.status === 401) return signedOut();
+    note(r.ok ? done : (r.j.error || 'Not done.'));
+  } catch (e) {
+    note('The Tab5 did not answer.');
+  }
+  setTimeout(loadNets, 1500);
+}
+
+function netForget(n) {
+  const q = n.connected ? 'The Tab5 is on it now: this page loses the Tab5 until it is on another network you can reach.\n\n' : '';
+  if (confirm(`${q}Forget ${n.ssid}? The Tab5 and its apps no longer join it.`)) {
+    netSend('/api/v1/wifi/forget', {ssid: n.ssid}, `${n.ssid} is forgotten.`);
+  }
+}
+
+function netAddress(n) {
+  const v = prompt(`Fixed address for ${n.ssid}: address/mask gateway DNS DNS, such as\n192.168.1.50/24 192.168.1.1 1.1.1.1\n\n` +
+                   'Leave it empty for an automatic address.' +
+                   (n.connected ? ' The Tab5 connects again, and this page is then at the new address. If its gateway does not ' +
+                    'answer, the Tab5 uses an automatic address after a minute.' : ''), n.ip || '');
+  if (v !== null && v.trim() !== (n.ip || '')) {
+    netSend('/api/v1/wifi/address', {ssid: n.ssid, ip: v.trim()}, v.trim() ? 'Fixed address saved.' : 'Automatic address saved.');
+  }
 }
 
 // Return or start. An app that would lose something by it answers 409 with what that is and "confirm": ask here, then

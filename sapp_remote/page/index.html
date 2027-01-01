@@ -9,9 +9,9 @@
 <script src="/app.js" defer></script>
 </head>
 <body>
+<p id="gone" class="gone" role="alert" hidden></p>
 <header>
   <h1>Sentinel</h1>
-  <span id="conn" class="muted"></span>
   <button id="out" class="ghost" hidden>Sign out</button>
 </header>
 <main>
@@ -44,6 +44,9 @@
       <button id="up" class="ghost">Add to the library</button>
     </div>
     <ul id="apps"></ul>
+    <h2 class="lo">Wi-Fi networks</h2>
+    <p id="wn" class="muted lo"></p>
+    <ul id="nets" class="lo"></ul>
     <h2 class="lo">Settings</h2>
     <form id="set" class="card grid lo">
       <label>Brightness <input id="s_br" type="range" min="10" max="100"></label>

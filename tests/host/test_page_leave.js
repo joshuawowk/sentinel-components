@@ -15,7 +15,7 @@ const make = () => {
 const $ = id => els[id] ||= make();
 const ctx = vm.createContext({
   document: {getElementById: $, createElement: make, body: make()},
-  location: {host: 'tab5'}, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {}, console,
+  location: {host: 'tab5'}, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {}, console, AbortSignal,
   confirm: t => { asked.push(t); return yes; },
   fetch: async (path, o) => {
     const body = o.body && JSON.parse(o.body);
