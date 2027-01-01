@@ -39,6 +39,28 @@ static sapp_exit_fn_t s_exit_fns[MAX_EXIT_FNS];
 static int s_nexit;
 
 /*
+ * USB-C from a USB device of the app's (keyboard, security key) back to the console. The computer has to see the device go: both have a
+ * pull-up on the same line, and when one follows the other at once it goes on talking to the old device, which answers
+ * nothing, and there is no console until somebody pulls the cable. So nothing pulls up for 20 ms. An app that leaves in order
+ * has let go before (usbhid.c); this is for a crash, a watchdog and a bare esp_restart() (found on a Tab5, 2027-01-01).
+ * Registers and ROM only: see sapp_usb_hw_reset().
+ */
+#define USB_C_GONE_US 20000
+static void IRAM_ATTR usb_c_to_console(void)
+{
+    bool device = LP_SYS.usb_ctrl.sw_hw_usb_phy_sel && LP_SYS.usb_ctrl.sw_usb_phy_sel;
+    if (device) {
+        USB_SERIAL_JTAG.conf0.usb_pad_enable = 0;
+    }
+    LP_SYS.usb_ctrl.sw_usb_phy_sel = 0;
+    LP_SYS.usb_ctrl.sw_hw_usb_phy_sel = 0;
+    if (device) {
+        esp_rom_delay_us(USB_C_GONE_US);
+    }
+    USB_SERIAL_JTAG.conf0.usb_pad_enable = 1;
+}
+
+/*
  * Both USB controllers to their reset state with their clocks off, and USB-C back to the
  * console. A session that crashed or restarted may have left one running - a TinyUSB
  * device on OTG FS, a USB host on the HS controller with its DMA - and their resets live in
@@ -62,9 +84,7 @@ void IRAM_ATTR sapp_usb_hw_reset(void)
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.usb_otg20_phyref_clk_en = 0;
     }
     if (LP_SYS.usb_ctrl.sw_hw_usb_phy_sel || LP_SYS.usb_ctrl.sw_usb_phy_sel) {
-        LP_SYS.usb_ctrl.sw_usb_phy_sel = 0;
-        LP_SYS.usb_ctrl.sw_hw_usb_phy_sel = 0;
-        USB_SERIAL_JTAG.conf0.usb_pad_enable = 1;
+        usb_c_to_console();
     }
 }
 
@@ -93,9 +113,7 @@ void sapp_on_exit(sapp_exit_fn_t fn)
  */
 void sapp_usb_c_to_console(void)
 {
-    LP_SYS.usb_ctrl.sw_usb_phy_sel = 0;
-    LP_SYS.usb_ctrl.sw_hw_usb_phy_sel = 0;
-    USB_SERIAL_JTAG.conf0.usb_pad_enable = 1;
+    usb_c_to_console();
 }
 
 void sapp_usb_c_to_otg(void)

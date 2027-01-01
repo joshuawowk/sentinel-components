@@ -15,6 +15,14 @@ esp_err_t handoff_write_leaving(const char *app, const char *arg);
 struct fake_hp_sys HP_SYS_CLKRST;
 struct fake_lp_sys LP_SYS;
 struct fake_usj USB_SERIAL_JTAG;
+/* USB-C back to the console: for how long nothing pulled up, with the port already switched */
+static uint32_t s_gone_us;
+void esp_rom_delay_us(uint32_t us)
+{
+    if (!USB_SERIAL_JTAG.conf0.usb_pad_enable && !LP_SYS.usb_ctrl.sw_usb_phy_sel && !LP_SYS.usb_ctrl.sw_hw_usb_phy_sel) {
+        s_gone_us += us;
+    }
+}
 uint32_t fake_lp_store[16];
 
 static char s_steps[400];
@@ -214,9 +222,25 @@ static void test_utc_offset(void)
     tzset();
 }
 
+/* The computer must see a USB device of the app's go, whichever way the app ends: nothing on the line for 20 ms */
+static void test_usb_c_disconnect(void)
+{
+    void (*const back[])(void) = {sapp_usb_c_to_console, sapp_usb_hw_reset, on_shutdown};
+    for (int i = 0; i < 3; i++) {
+        s_gone_us = 0;
+        sapp_usb_c_to_otg();
+        CHECK(sapp_usb_c_is_otg() && !USB_SERIAL_JTAG.conf0.usb_pad_enable);
+        back[i]();
+        CHECK(!sapp_usb_c_is_otg() && USB_SERIAL_JTAG.conf0.usb_pad_enable == 1 && s_gone_us == 20000);
+        back[i]();                  /* the console already: it stays connected */
+        CHECK(USB_SERIAL_JTAG.conf0.usb_pad_enable == 1 && s_gone_us == 20000);
+    }
+}
+
 int main(void)
 {
     test_utc_offset();
+    test_usb_c_disconnect();
     LEAVE(sapp_return_to_launcher());
     STEPS(CAM "late app-saves erase-otadata " UI "delay restart " QUIET "cpu-reset");
     CHECK(fake_lp_store[15] == MARKER);     /* not under Sentinel: LP_STORE15 is not ours */
