@@ -235,6 +235,25 @@ static void test_open_last(void)
     CHECK(sn_wifilist_order(&l, s, 1, o) == 3 && !strcmp(l.net[o[1]].ssid, "open"));     /* alone here: still joined */
 }
 
+/* A slow network is left only for another saved one that the scan showed. */
+static void test_slow(void)
+{
+    sn_wifilist_t l = {0};
+    uint8_t o[SN_WIFI_MAX];
+    sn_wifilist_put(&l, "quiet", "password1", true, NULL);
+    sn_wifilist_put(&l, "home", "password1", false, NULL);
+    sn_wifilist_put(&l, "slow", "password1", false, NULL);
+    sn_wifi_seen_t s[] = {{"slow", -40}, {"stranger", -30}, {"home", -80}};
+    CHECK(sn_wifilist_order_slow(&l, s, 2, "slow", o) == 0);        /* a hidden one may be here or not: stay */
+    CHECK(sn_wifilist_order_slow(&l, s, 0, "slow", o) == 0);
+    CHECK(sn_wifilist_order_slow(&l, s, 3, "slow", o) == 3);
+    CHECK(!strcmp(l.net[o[0]].ssid, "home") && !strcmp(l.net[o[1]].ssid, "quiet") && !strcmp(l.net[o[2]].ssid, "slow"));
+    CHECK(sn_wifilist_more(&l, s, 3, o, 3, 0) && sn_wifilist_more(&l, s, 3, o, 3, 1) && !sn_wifilist_more(&l, s, 3, o, 3, 2));
+    CHECK(sn_wifilist_order(&l, s, 3, o) == 3 && !strcmp(l.net[o[1]].ssid, "home"));
+    CHECK(sn_wifilist_more(&l, s, 3, o, 3, 0) && !sn_wifilist_more(&l, s, 3, o, 3, 1));     /* only a hidden one is left */
+    CHECK(sn_wifilist_order_slow(&l, s, 3, "forgotten", o) == 3);
+}
+
 /* A network that takes the Tab5 and gives no address. */
 static void test_watch(void)
 {
@@ -315,6 +334,7 @@ int main(void)
     test_order();
     test_open_last();
     test_watch();
+    test_slow();
     test_fuzz();
     return DONE();
 }

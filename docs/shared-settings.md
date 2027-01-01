@@ -49,4 +49,5 @@ An NTP server and a time zone go into `sn_shared` as `ntp_server`, `tz` and `tz_
 Its own (`wifi_ssid` in the app's settings) first, else the one the launcher used last. When that is not there, `sapp_net` scans and
 tries the saved networks in range, used last first and strong ones (-75 dBm or better) before weak ones, then the hidden ones. Open
 networks come after all protected ones, however strong they are: anyone can set up an open network with a known name. It looks again
-every 30 seconds. A network that accepts the Tab5 but gives no address for 20 seconds is left for the others. An empty `wifi_ssid` in the app means no network at all, as before. Apps never change the launcher's list.
+every 30 seconds. A network that accepts the Tab5 but gives no address for 20 seconds is left for the others, if a scan then shows
+one of them; otherwise the Tab5 stays and waits. One that a person has just chosen gets the time the app gives it. An empty `wifi_ssid` in the app means no network at all, as before. Apps never change the launcher's list.

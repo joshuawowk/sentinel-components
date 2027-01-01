@@ -245,6 +245,49 @@ int sn_wifilist_order(const sn_wifilist_t *l, const sn_wifi_seen_t *seen, int n_
     return n;
 }
 
+static bool was_seen(const char *ssid, const sn_wifi_seen_t *seen, int n_seen)
+{
+    for (int i = 0; i < n_seen; i++) {
+        if (!strcmp(seen[i].ssid, ssid)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int sn_wifilist_order_slow(const sn_wifilist_t *l, const sn_wifi_seen_t *seen, int n_seen, const char *slow,
+                           uint8_t order[SN_WIFI_MAX])
+{
+    int m = sn_wifilist_order(l, seen, n_seen, order), at = -1;
+    bool other = false;
+    for (int i = 0; i < m; i++) {
+        if (!strcmp(l->net[order[i]].ssid, slow)) {
+            at = i;
+        } else {
+            other |= was_seen(l->net[order[i]].ssid, seen, n_seen);
+        }
+    }
+    if (!other) {
+        return 0;
+    }
+    if (at >= 0) {
+        uint8_t was = order[at];
+        memmove(order + at, order + at + 1, (size_t)(m - at - 1));
+        order[m - 1] = was;
+    }
+    return m;
+}
+
+bool sn_wifilist_more(const sn_wifilist_t *l, const sn_wifi_seen_t *seen, int n_seen, const uint8_t *order, int m, int i)
+{
+    while (++i < m) {
+        if (was_seen(l->net[order[i]].ssid, seen, n_seen)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 sn_wifi_act_t sn_wifi_watch(sn_wifi_watch_t *w, int64_t now_ms, bool connecting, bool failed, int tries, bool others)
 {
     int state = connecting ? 2 + tries : failed ? 1 : 0;

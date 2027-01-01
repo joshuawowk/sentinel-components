@@ -151,7 +151,10 @@ target_include_directories(test_net_c5_look PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ne
 add_test(NAME test_net_c5_look COMMAND test_net_c5_look)
 # The way out of an app (net.c, included) over stubs of ESP-IDF, esp_hosted and tab5_board: what is asked of
 # the C6, in order, and that the second radio stays off the network (issue 137).
-add_executable(test_net_leave test_net_leave.c net/unused.c ${NET}/net_pick.c ${SHARED}/sn_wifilist.c ${SHARED}/sn_shared.c)
+add_executable(test_net_save test_net_save.c ${NET}/net_save.c)
+target_include_directories(test_net_save PRIVATE ${NET} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_net_save COMMAND test_net_save)
+add_executable(test_net_leave test_net_leave.c net/unused.c ${NET}/net_pick.c ${NET}/net_save.c ${SHARED}/sn_wifilist.c ${SHARED}/sn_shared.c)
 target_include_directories(test_net_leave PRIVATE ${CMAKE_CURRENT_LIST_DIR}/net/stub ${NET} ${NET}/include ${SHARED}
                            ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_compile_options(test_net_leave PRIVATE -Wno-format-truncation)   # uint32_t is unsigned long on the P4

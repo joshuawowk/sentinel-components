@@ -92,6 +92,8 @@ np_radio_t np_active(const np_t *p);
 bool np_hopeless(const np_t *p);
 /* Time to look for another saved network: nothing has carried this one for down_ms, and neither radio is likely to. x_usable:
  * the second radio can join at all now; a C5 that is registered but not plugged in counts as trying (x_on) for ever. */
+/* Wanted and not up, but a radio may still get there: it waits for an address, or has not had its time. */
+bool np_slow(const np_t *p, bool x_usable);
 bool np_search_due(const np_t *p, bool x_usable, int64_t down_ms);
 
 #ifdef __cplusplus

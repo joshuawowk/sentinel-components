@@ -112,9 +112,20 @@ bool sn_wifilist_reconcile(sn_wifilist_t *l, const char *ssid, const char *pass)
 int sn_wifilist_order(const sn_wifilist_t *l, const sn_wifi_seen_t *seen, int n_seen, uint8_t order[SN_WIFI_MAX]);
 
 /*
+ * For a network that took the Tab5 but is slow to give an address: the order without leaving it for nothing. 0 when the scan
+ * shows no other network to join: stay, and go on waiting. Else sn_wifilist_order() with the slow one last.
+ */
+int sn_wifilist_order_slow(const sn_wifilist_t *l, const sn_wifi_seen_t *seen, int n_seen, const char *slow,
+                           uint8_t order[SN_WIFI_MAX]);
+
+/* Whether a network that the scan showed comes after order[i]: only then a slow one is left before it has an address. */
+bool sn_wifilist_more(const sn_wifilist_t *l, const sn_wifi_seen_t *seen, int n_seen, const uint8_t *order, int m, int i);
+
+/*
  * What to do about a network that does not come up; asked every few seconds. `tries` changes with every new attempt.
  * SN_WIFI_GIVE_UP: with other networks saved, nothing has moved for SN_WIFI_STUCK_MS (the access point took the Tab5 but
- * gives no address): leave it and look for another. SN_WIFI_RETRY: failed SN_WIFI_RETRY_MS ago: try again.
+ * gives no address): look for another, and leave it when there is one. Not for a network that a person has just entered or
+ * chosen: `connecting` is false then. SN_WIFI_RETRY: failed SN_WIFI_RETRY_MS ago: try again.
  */
 #define SN_WIFI_STUCK_MS   20000
 #define SN_WIFI_RETRY_MS   30000

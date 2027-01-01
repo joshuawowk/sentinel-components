@@ -1,4 +1,4 @@
-idf_component_register(SRCS "net.c" "netcon.c" "cmds_net.c" "eth_usb.c" "eth_proto.c" "wtrace.c" "net_tcp.c" "net_extra.c" "net_pick.c"
+idf_component_register(SRCS "net.c" "netcon.c" "cmds_net.c" "eth_usb.c" "eth_proto.c" "wtrace.c" "net_tcp.c" "net_extra.c" "net_pick.c" "net_save.c"
                             "net_c5.c" "net_c5_rule.c" "net_rpc.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "../sapp_core/shared"

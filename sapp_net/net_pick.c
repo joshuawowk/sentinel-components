@@ -219,13 +219,18 @@ unsigned np_replan(np_t *p, int64_t now)
     return plan(p, now);
 }
 
+bool np_slow(const np_t *p, bool x_usable)
+{
+    bool c6_out = p->c6_gave_up || !p->c6_on;
+    return p->want && np_active(p) == NP_NONE && !np_hopeless(p) && !(c6_out && !x_usable);
+}
+
 bool np_search_due(const np_t *p, bool x_usable, int64_t down_ms)
 {
     if (!p->want || np_active(p) != NP_NONE) {
         return false;
     }
-    bool c6_out = p->c6_gave_up || !p->c6_on;
-    return np_hopeless(p) || (c6_out && !x_usable) || down_ms >= (x_usable ? NP_SEARCH_MS : NP_SEARCH_ALONE_MS);
+    return !np_slow(p, x_usable) || down_ms >= (x_usable ? NP_SEARCH_MS : NP_SEARCH_ALONE_MS);
 }
 
 bool np_hopeless(const np_t *p)

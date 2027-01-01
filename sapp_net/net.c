@@ -25,6 +25,7 @@
 #include "sapp_networks.h"
 #include "esp_heap_caps.h"
 #include "net_pick.h"
+#include "net_save.h"
 #include "net_priv.h"
 #include "net_rpc.h"
 #include "net_c5_rule.h"
@@ -82,6 +83,7 @@ static volatile int s_waiting;          /* people waiting for it: the search giv
 static volatile bool s_searching;       /* search_task() is there */
 static volatile int s_n_saved;          /* networks this app may join: its own and the launcher's */
 static volatile int s_max_retries = 4;
+static volatile bool s_assoc;           /* the access point took the C6: what is missing is an address */
 static volatile bool s_choosing;        /* s_turn is taken: its holder sees to the time limits itself */
 static volatile bool s_stuck;           /* on_stuck() asked the C6 to leave, and no answer came yet */
 
@@ -264,6 +266,8 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         xEventGroupSetBits(s_ev, BIT_STARTED);
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        s_assoc = true;
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *d = data;
         ESP_LOGI(TAG, "disconnected, reason %d", d ? d->reason : -1);
@@ -271,6 +275,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         bool had_ip = s_ip[0] != 0;
         s_self_leave = false;
         s_stuck = false;
+        s_assoc = false;
         s_ip[0] = 0;
         if (ours && s_want && d && d->reason == WIFI_REASON_ASSOC_LEAVE) {
             /* The disconnect join() sent before switching networks. It is not a failure of
@@ -496,7 +501,8 @@ static void on_retry_timer(void *arg)
     }
 }
 
-/* The network took the C6 but gives no address (or nothing answers at all): leave it, and look for another saved one. */
+/* No address for SN_WIFI_STUCK_MS. On a network: search_task() looks around first, and leaves it only for another saved one that is
+ * here. Not even on one: start over. */
 static void on_stuck(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     (void)arg;
@@ -506,7 +512,11 @@ static void on_stuck(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (!s_want || s_state != NET_CONNECTING || s_choosing) {
         return;
     }
-    ESP_LOGW(TAG, "no address from \"%s\": trying the other saved networks", s_ssid);
+    if (s_assoc) {
+        search();
+        return;
+    }
+    ESP_LOGW(TAG, "no answer from \"%s\": trying the other saved networks", s_ssid);
     s_retries = s_max_retries;              /* the disconnect that follows ends in NET_FAILED (on_event) */
     if (s_stuck || esp_wifi_disconnect() != ESP_OK) {
         s_stuck = false;                    /* no event came the last time */
@@ -529,18 +539,6 @@ static void on_retry(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-/* The saved network's password. It goes with the network: the launcher's shared password only
- * with the launcher's shared network, never with one the app saved itself, and the reverse. */
-static void saved_pass(char *pass, size_t n)
-{
-    pass[0] = 0;
-    if (cfg_is_shared("wifi_ssid")) {
-        cfg_get_shared("wifi_pass", pass, n);
-    } else if (!cfg_is_shared("wifi_pass")) {
-        cfg_get_str("wifi_pass", pass, n);
-    }
-}
-
 /* The networks this app may join, the first to try in front: its own, or the one the launcher used last, then the launcher's
  * others. None when the app's own setting is empty. The caller wipes l. Not on the event task. */
 static int nets_get(sn_wifilist_t *l)
@@ -552,7 +550,7 @@ static int nets_get(sn_wifilist_t *l)
             sn_wifilist_wipe(l);
         } else {
             int i = sn_wifilist_find(l, ssid);
-            saved_pass(pass, sizeof(pass));
+            net_own_pass(pass, sizeof(pass));
             sn_wifilist_put(l, ssid, pass, i < 0 || l->net[i].hidden, NULL);
             memset(pass, 0, sizeof(pass));
             __asm__ __volatile__("" ::: "memory");
@@ -584,7 +582,7 @@ static void rejoin_saved(void)
 {
     char ssid[33], pass[65] = "";
     if (cfg_get_str("wifi_ssid", ssid, sizeof(ssid)) && ssid[0]) {
-        saved_pass(pass, sizeof(pass));
+        net_own_pass(pass, sizeof(pass));
         join(ssid, pass);
     }
 }
@@ -611,6 +609,7 @@ static esp_err_t join(const char *ssid, const char *pass)
     /* Only an existing association (or attempt) answers a disconnect with an event. */
     bool leaving = s_state == NET_CONNECTED || s_state == NET_CONNECTING;
     s_want = true;
+    s_assoc = false;
     s_retries = 0;
     s_state = NET_CONNECTING;
     xEventGroupClearBits(s_ev, BIT_GOT_IP | BIT_FAILED);
@@ -752,7 +751,7 @@ static void auto_join(void)
         return;
     }
     strlcpy(s_ssid, ssid, sizeof(s_ssid));
-    saved_pass(s_pass, sizeof(s_pass));
+    net_own_pass(s_pass, sizeof(s_pass));
     if (s_parked) {
         ESP_LOGI(TAG, "Ethernet is up: not joining \"%s\" for now", ssid);
         s_park_rejoin = true;       /* it would have joined: do so when Ethernet goes */
@@ -1000,8 +999,7 @@ static esp_err_t connect_now(const char *ssid, const char *pass, int timeout_ms)
     }
     EventBits_t b = xEventGroupWaitBits(s_ev, BIT_GOT_IP | BIT_FAILED, pdFALSE, pdFALSE, pdMS_TO_TICKS(timeout_ms));
     if (b & BIT_GOT_IP) {
-        cfg_set_str("wifi_ssid", ssid);
-        cfg_set_str("wifi_pass", pass ? pass : "");
+        net_own_save(ssid, pass);
         return ESP_OK;
     }
     /* The new network did not work. The saved one was left for the attempt: go back to it,
@@ -1136,12 +1134,16 @@ static bool search_on(void)
 static bool np_try(const char *ssid, const char *pass, int timeout_ms, esp_err_t *err);
 static bool x_usable(void);
 
-/* One try with one network, on whichever radio takes it. */
-static bool try_one(const sn_wifi_net_t *w)
+typedef enum { TRY_FAILED, TRY_UP, TRY_SLOW } try_t;
+
+/* One try with one network, on whichever radio takes it. TRY_SLOW: it gave no address yet and there is no other one here (!more),
+ * so it stays. */
+static try_t try_one(const sn_wifi_net_t *w, bool more)
 {
     if (np_on()) {
         esp_err_t e;
-        return np_try(w->ssid, w->pass, x_usable() ? 2 * SEARCH_TRY_MS : SEARCH_TRY_MS, &e);
+        return np_try(w->ssid, w->pass, x_usable() ? 2 * SEARCH_TRY_MS : SEARCH_TRY_MS, &e) ? TRY_UP :
+               !more && e == ESP_ERR_TIMEOUT && np_slow(&s_np, x_usable()) ? TRY_SLOW : TRY_FAILED;
     }
     EventBits_t b = 0;
     s_max_retries = 1;
@@ -1154,6 +1156,9 @@ static bool try_one(const sn_wifi_net_t *w)
     }
     s_max_retries = 4;
     if (!(b & (BIT_GOT_IP | BIT_FAILED)) && search_on() && s_state == NET_CONNECTING) {
+        if (s_assoc && !more) {
+            return TRY_SLOW;
+        }
         /* On the network, or nearly, but no address: leave it, for the next one or the next look. */
         s_retries = s_max_retries;
         esp_wifi_disconnect();
@@ -1162,7 +1167,7 @@ static bool try_one(const sn_wifi_net_t *w)
             s_state = NET_FAILED;
         }
     }
-    return b & BIT_GOT_IP;
+    return b & BIT_GOT_IP ? TRY_UP : TRY_FAILED;
 }
 
 /* One look around, then one try with each saved network that is here, and with the hidden ones. */
@@ -1180,13 +1185,18 @@ static void search_task(void *arg)
             seen[i].rssi = aps[i].rssi;
         }
         uint8_t order[SN_WIFI_MAX];
-        int m = n >= 0 ? sn_wifilist_order(l, seen, n, order) : 0;
-        bool up = false;
-        if (n >= 0) {
+        /* Asked after the scan: the address may have come meanwhile. */
+        bool slow = np_on() ? np_slow(&s_np, x_usable()) : s_state == NET_CONNECTING && s_assoc;
+        int m = n < 0 || (!slow && (np_on() ? s_np_active != NP_NONE : s_state == NET_CONNECTED)) ? 0 :
+                slow ? sn_wifilist_order_slow(l, seen, n, s_ssid, order) : sn_wifilist_order(l, seen, n, order);
+        try_t up = TRY_FAILED;
+        if (slow && !m) {
+            ESP_LOGI(TAG, "no address from \"%s\" yet, and no other saved network here: waiting", s_ssid);
+        } else if (n >= 0) {
             ESP_LOGI(TAG, "%d of %d saved networks to try", m, l->n);
         }
         for (int i = 0; i < m && !up && search_on(); i++) {
-            up = try_one(&l->net[order[i]]);
+            up = try_one(&l->net[order[i]], sn_wifilist_more(l, seen, n, order, m, i));
         }
         if (np_on() && m > 0 && !up && search_on()) {
             esp_event_post(SN_NET_EVENT, SN_NET_PICK_RESTORE, NULL, 0, pdMS_TO_TICKS(1000));
@@ -1573,7 +1583,7 @@ static void on_pick(void *arg, esp_event_base_t base, int32_t id, void *data)
         np_do(np_stop(&s_np));
         if (cfg_get_str("wifi_ssid", ssid, sizeof(ssid)) && ssid[0]) {
             strlcpy(s_ssid, ssid, sizeof(s_ssid));
-            saved_pass(s_pass, sizeof(s_pass));
+            net_own_pass(s_pass, sizeof(s_pass));
             np_begin(false);
         } else {
             s_ssid[0] = 0;
@@ -1685,8 +1695,7 @@ static esp_err_t np_connect(const char *ssid, const char *pass, int timeout_ms)
     }
     esp_err_t e;
     if (np_try(ssid, pass, timeout_ms, &e)) {
-        cfg_set_str("wifi_ssid", ssid);
-        cfg_set_str("wifi_pass", pass ? pass : "");
+        net_own_save(ssid, pass);
         return ESP_OK;
     }
     if (e == ESP_ERR_TIMEOUT) {
