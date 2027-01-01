@@ -7,6 +7,7 @@
 #include "esp_partition.h"
 #include "nvs.h"
 #include "sapp_settings.h"
+#include "sapp_networks.h"
 #include "sn_shared.h"
 
 #define NS "sapp"
@@ -54,6 +55,29 @@ static void shared_load(void)
         n++;
     }
     ESP_LOGI(TAG, "%d shared settings from the launcher", n);
+}
+
+int sapp_networks_get(sn_wifilist_t *l)
+{
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, SN_WIFI_LABEL);
+    size_t n = p && p->size < SN_WIFI_SIZE ? p->size : SN_WIFI_SIZE;
+    uint8_t *b = p ? heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+    if (p && !b) {
+        b = malloc(n);
+    }
+    sn_wifilist_wipe(l);
+    if (b) {
+        if (esp_partition_read(p, 0, b, n) == ESP_OK) {
+            sn_wifilist_decode(b, n, l);
+            sn_wifilist_known(l);       /* an app never writes the list */
+        }
+        volatile uint8_t *v = b;            /* the passwords */
+        for (size_t i = 0; i < n; i++) {
+            v[i] = 0;
+        }
+        free(b);
+    }
+    return l->n;
 }
 
 esp_err_t cfg_init(void)

@@ -101,11 +101,12 @@ typedef struct {
     unsigned phy_11b : 1, phy_11g : 1, phy_11n : 1, phy_11ax : 1;
 } wifi_ap_record_t;
 typedef struct { uint8_t reason; } wifi_event_sta_disconnected_t;
-typedef struct { struct { uint8_t ssid[32], password[64]; int scan_method, sort_method, failure_retry_cnt; } sta; } wifi_config_t;
+typedef struct { struct { uint8_t ssid[32], password[64]; int scan_method, sort_method, failure_retry_cnt, sae_pwe_h2e; } sta; } wifi_config_t;
+enum { WPA3_SAE_PWE_BOTH = 3 };
 typedef struct { int x; } wifi_init_config_t;
 typedef struct { bool show_hidden; } wifi_scan_config_t;
 #define WIFI_INIT_CONFIG_DEFAULT() {0}
-enum { WIFI_EVENT_STA_START = 2, WIFI_EVENT_STA_DISCONNECTED = 5 };
+enum { WIFI_EVENT_STA_START = 2, WIFI_EVENT_STA_CONNECTED = 4, WIFI_EVENT_STA_DISCONNECTED = 5 };
 enum { WIFI_REASON_ASSOC_LEAVE = 8, WIFI_REASON_NO_AP_FOUND = 201, WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY = 210,
        WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD, WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD };
 enum { WIFI_ALL_CHANNEL_SCAN, WIFI_CONNECT_AP_BY_SIGNAL, WIFI_IF_STA, WIFI_STORAGE_RAM, WIFI_MODE_STA, WIFI_PS_NONE,

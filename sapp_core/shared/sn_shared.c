@@ -52,31 +52,21 @@ static uint32_t get32(const uint8_t *p)
     return get16(p) | get16(p + 2) << 16;
 }
 
-int sn_shared_encode(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap)
+bool sn_shared_put(uint8_t *out, size_t cap, size_t *at, const char *key, const char *val)
 {
-    if (!out || n < 0 || (n > 0 && !kv)) {
-        return -1;
+    size_t kn = key ? strlen(key) : 0, vn = val ? strlen(val) : 0;
+    cap = cap > SN_SHARED_SIZE ? SN_SHARED_SIZE : cap;
+    if (!out || !key || !val || *at < SN_SHARED_HDR || !key_ok(key, kn) || vn > SN_SHARED_VAL_MAX || *at + kn + 1 + vn + 1 > cap) {
+        return false;
     }
-    if (cap > SN_SHARED_SIZE) {
-        cap = SN_SHARED_SIZE;
-    }
-    if (cap < SN_SHARED_HDR) {
-        return -1;
-    }
-    size_t at = SN_SHARED_HDR;
-    for (int i = 0; i < n; i++) {
-        if (!kv[i].key || !kv[i].val) {
-            return -1;
-        }
-        size_t kn = strlen(kv[i].key), vn = strlen(kv[i].val);
-        if (!key_ok(kv[i].key, kn) || vn > SN_SHARED_VAL_MAX || at + kn + 1 + vn + 1 > cap) {
-            return -1;
-        }
-        memcpy(out + at, kv[i].key, kn + 1);
-        at += kn + 1;
-        memcpy(out + at, kv[i].val, vn + 1);
-        at += vn + 1;
-    }
+    memcpy(out + *at, key, kn + 1);
+    memcpy(out + *at + kn + 1, val, vn + 1);
+    *at += kn + 1 + vn + 1;
+    return true;
+}
+
+int sn_shared_finish(uint8_t *out, size_t at)
+{
     size_t body = at - SN_SHARED_HDR;
     memcpy(out, MAGIC, 4);
     out[4] = 1;
@@ -84,6 +74,37 @@ int sn_shared_encode(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap)
     put16(out + 6, (uint32_t)body);
     put32(out + 8, sn_shared_crc32(out + SN_SHARED_HDR, body));
     return (int)at;
+}
+
+/* The pairs into out; `fit`: leave out those that break the rules or do not fit, else any of them is -1. */
+static int encode(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap, bool fit, int *left_out)
+{
+    if (!out || n < 0 || (n > 0 && !kv) || cap < SN_SHARED_HDR) {
+        return -1;
+    }
+    size_t at = SN_SHARED_HDR;
+    for (int i = 0; i < n; i++) {
+        if (!sn_shared_put(out, cap, &at, kv[i].key, kv[i].val)) {
+            if (!fit) {
+                return -1;
+            }
+            ++*left_out;
+        }
+    }
+    return sn_shared_finish(out, at);
+}
+
+int sn_shared_encode(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap)
+{
+    return encode(kv, n, out, cap, false, NULL);
+}
+
+int sn_shared_encode_fit(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap, int *left_out)
+{
+    int none = 0;
+    left_out = left_out ? left_out : &none;
+    *left_out = 0;
+    return encode(kv, n, out, cap, true, left_out);
 }
 
 size_t sn_shared_block_len(const uint8_t *hdr, size_t len)

@@ -64,6 +64,14 @@ add_executable(test_shared test_shared.c ${SHARED}/sn_shared.c)
 target_include_directories(test_shared PRIVATE ${SHARED})
 add_test(NAME test_shared COMMAND test_shared)
 
+# The saved networks (sn_wifilist.c), and what fits where: the sizes in docs/shared-settings.md come from its output.
+add_executable(test_wifilist test_wifilist.c ${SHARED}/sn_wifilist.c ${SHARED}/sn_shared.c)
+target_include_directories(test_wifilist PRIVATE ${SHARED})
+add_test(NAME test_wifilist COMMAND test_wifilist)
+add_executable(test_wifistore test_wifistore.c ${SHARED}/sn_wifistore.c ${SHARED}/sn_wifilist.c ${SHARED}/sn_shared.c)
+target_include_directories(test_wifistore PRIVATE ${SHARED})
+add_test(NAME test_wifistore COMMAND test_wifistore)
+
 add_executable(test_handoff test_handoff.c ${SHARED}/sn_handoff.c ${SHARED}/sn_shared.c)
 target_include_directories(test_handoff PRIVATE ${SHARED})
 add_test(NAME test_handoff COMMAND test_handoff)
@@ -143,8 +151,11 @@ target_include_directories(test_net_c5_look PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ne
 add_test(NAME test_net_c5_look COMMAND test_net_c5_look)
 # The way out of an app (net.c, included) over stubs of ESP-IDF, esp_hosted and tab5_board: what is asked of
 # the C6, in order, and that the second radio stays off the network (issue 137).
-add_executable(test_net_leave test_net_leave.c net/unused.c ${NET}/net_pick.c)
-target_include_directories(test_net_leave PRIVATE ${CMAKE_CURRENT_LIST_DIR}/net/stub ${NET} ${NET}/include
+add_executable(test_net_save test_net_save.c ${NET}/net_save.c)
+target_include_directories(test_net_save PRIVATE ${NET} ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+add_test(NAME test_net_save COMMAND test_net_save)
+add_executable(test_net_leave test_net_leave.c net/unused.c ${NET}/net_pick.c ${NET}/net_save.c ${SHARED}/sn_wifilist.c ${SHARED}/sn_shared.c)
+target_include_directories(test_net_leave PRIVATE ${CMAKE_CURRENT_LIST_DIR}/net/stub ${NET} ${NET}/include ${SHARED}
                            ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
 target_compile_options(test_net_leave PRIVATE -Wno-format-truncation)   # uint32_t is unsigned long on the P4
 add_test(NAME test_net_leave COMMAND test_net_leave)
@@ -317,12 +328,12 @@ add_test(NAME test_sdcfg COMMAND test_sdcfg)
 
 # sapp_core's settings store (settings.c) against a fake of the nvs calls: cfg_erase() of an
 # absent key is ESP_OK. The cfg/stub headers come first, so their esp_err.h wins.
-add_executable(test_cfg_erase test_cfg_erase.c ${CORE}/settings.c ${SHARED}/sn_shared.c)
+add_executable(test_cfg_erase test_cfg_erase.c ${CORE}/settings.c ${SHARED}/sn_shared.c ${SHARED}/sn_wifilist.c)
 target_include_directories(test_cfg_erase PRIVATE ${CMAKE_CURRENT_LIST_DIR}/cfg/stub ${CORE}/include ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_cfg_erase COMMAND test_cfg_erase)
 
 # A settings value longer than the caller's buffer is told from an absent key (issue 115).
-add_executable(test_cfg_long test_cfg_long.c ${CORE}/settings.c ${SHARED}/sn_shared.c)
+add_executable(test_cfg_long test_cfg_long.c ${CORE}/settings.c ${SHARED}/sn_shared.c ${SHARED}/sn_wifilist.c)
 target_include_directories(test_cfg_long PRIVATE ${CMAKE_CURRENT_LIST_DIR}/cfg/stub ${CORE}/include ${SHARED} ${CMAKE_CURRENT_LIST_DIR}/stubs)
 add_test(NAME test_cfg_long COMMAND test_cfg_long)
 

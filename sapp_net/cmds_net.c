@@ -51,7 +51,7 @@ static void cmd_wifi_radio(int argc, char **argv)
                picks[p], ssid ? ssid : net_ssid(), net_wifi_radio_key(net_wifi_radio()));
 }
 
-/* wifi [scan | connect <ssid> [pass] | forget | ant [int|ext] | radio ...] */
+/* wifi [scan | saved | connect <ssid> [pass] | forget | ant [int|ext] | radio ...] */
 static void cmd_wifi(int argc, char **argv)
 {
     static const char *const names[] = {"off", "idle", "connecting", "connected", "failed"};
@@ -97,6 +97,16 @@ static void cmd_wifi(int argc, char **argv)
             strcpy(ant, "int");
         }
         console_ok("wifi ant %s rssi %d", ant, net_rssi());
+        return;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "saved")) {
+        char (*names)[33] = calloc(8, sizeof(*names));
+        int n = names ? net_saved(names, 8) : 0;
+        for (int i = 0; i < n; i++) {
+            console_line("saved %d \"%s\"", i + 1, names[i]);
+        }
+        free(names);
+        console_ok("%d saved", n);
         return;
     }
     if (argc >= 3 && !strcmp(argv[1], "connect")) {
@@ -392,6 +402,6 @@ void net_register_cmds(void)
     console_register("udpblast", "udpblast HOST PORT [SECONDS] [KBPS] [SIZE]: paced UDP send test (tools/udp_sink.py)",
                      cmd_udpblast);
     console_register("netif", "netif: the interface the app uses, and the extra interfaces", cmd_netif);
-    console_register("wifi", "wifi [scan | connect <ssid> [pass] | forget | ant [int|ext] | radio [auto|c6|c5] [ssid]]: "
+    console_register("wifi", "wifi [scan | saved | connect <ssid> [pass] | forget | ant [int|ext] | radio [auto|c6|c5] [ssid]]: "
                      "Wi-Fi status and setup", cmd_wifi);
 }

@@ -81,6 +81,15 @@ int net_scan(net_ap_t *out, int max)
     return n;
 }
 static char s_joined_pass[65];
+/* A network whose password is known: the dialog did not ask for it. */
+static char s_saved_join[33];
+esp_err_t net_connect_saved(const char *ssid, int timeout_ms)
+{
+    (void)timeout_ms;
+    snprintf(s_saved_join, sizeof(s_saved_join), "%s", ssid);
+    return ESP_OK;
+}
+
 esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms)
 {
     (void)ssid;
@@ -230,7 +239,7 @@ static bool is_scan_button(lv_obj_t *o)
 
 static void check_rows_in_group(int n)
 {
-    CHECK((int)lv_obj_get_child_count(s_list) == n);
+    CHECK((int)lv_obj_get_child_count(s_list) == n + 1);     /* and "Other network..." */
     for (int i = 0; i < n; i++) {
         CHECK(lv_obj_get_group(row(i)) == s_group);
     }
@@ -591,6 +600,37 @@ static void test_radio_line(void)
     s_ssid = "";
 }
 
+/* A network whose password is known joins without a question; the one that hides its name asks for both. */
+static void test_saved_and_hidden(void)
+{
+    s_busy = true;                                      /* no scan at the start */
+    netui_wifi_open(NULL);
+    s_busy = false;
+    net_ap_t ap = AP_A;
+    ap.known = true;
+    dlg_open(&ap);
+    CHECK(s_dlg && !s_pw && !s_dname && s_dsaved);
+    on_dlg_join(NULL);
+    run_worker();
+    CHECK(!s_dlg && !strcmp(s_saved_join, "alpha"));    /* with the password that is known */
+    strcpy(s_asked_again, "alpha");                     /* its password has just failed */
+    dlg_open(&ap);
+    CHECK(s_pw && !s_dname && !s_dsaved);
+    s_asked_again[0] = 0;
+    dlg_open(NULL);
+    CHECK(s_pw && s_dname && !s_dsaved);
+    on_dlg_join(NULL);                                  /* no name yet */
+    CHECK(s_dlg && !lv_obj_has_flag(s_derr, LV_OBJ_FLAG_HIDDEN));
+    lv_textarea_set_text(s_dname, "quiet");
+    lv_textarea_set_text(s_pw, "short");
+    on_dlg_join(NULL);
+    CHECK(s_dlg && !lv_obj_has_flag(s_derr, LV_OBJ_FLAG_HIDDEN));
+    lv_textarea_set_text(s_pw, "longenough");
+    on_dlg_join(NULL);
+    CHECK(!s_dlg && !strcmp(s_dssid, "quiet"));
+    s_busy = false;
+}
+
 int main(void)
 {
     lv_init();
@@ -608,7 +648,7 @@ int main(void)
     void (*cases[])(void) = {test_scan_keeps_network, test_scan_leaves_other_focus, test_password_masked_and_shown,
                              test_password_arrows_and_join, test_password_touch, test_password_layout,
                              test_join_closed_focus, test_join_closed_touch, test_page_layout,
-                             test_radio_line};
+                             test_radio_line, test_saved_and_hidden};
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         netui_wifi_close();
         lv_timer_handler();                     /* the view's deferred deletion */

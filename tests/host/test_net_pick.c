@@ -16,6 +16,24 @@ static void setup(np_pick_t pick, np_radio_t learned, bool x_ok)
 
 #define JOINS(a) ((a) & (NP_C6_JOIN | NP_X_JOIN | NP_C6_LEAVE | NP_X_LEAVE))
 
+/* When to look for another saved network. */
+static void test_search_due(void)
+{
+    setup(NP_AUTO, NP_NONE, true);                      /* a C5 is registered, but not plugged in */
+    np_start(&P, 0, false);
+    CHECK(!np_search_due(&P, false, NP_SEARCH_ALONE_MS - 1));   /* the C6 still tries */
+    CHECK(np_slow(&P, false));
+    CHECK(np_search_due(&P, false, NP_SEARCH_ALONE_MS));        /* on the network, without an address: it never gives up */
+    np_c6_lost(&P, 12000, true);
+    CHECK(P.x_on && !np_hopeless(&P));                  /* the C5 counts as trying */
+    CHECK(np_search_due(&P, false, 12000) && !np_search_due(&P, true, 12000));
+    CHECK(np_search_due(&P, true, NP_SEARCH_MS));       /* one that is there had its time too */
+    np_c6_up(&P, 50000, true);
+    CHECK(!np_search_due(&P, false, NP_SEARCH_MS));
+    np_stop(&P);
+    CHECK(!np_search_due(&P, false, NP_SEARCH_MS));
+}
+
 static void test_no_second_radio(void)
 {
     setup(NP_AUTO, NP_NONE, false);
@@ -206,6 +224,7 @@ static void test_adopt(void)
 
 int main(void)
 {
+    test_search_due();
     test_no_second_radio();
     test_c6_first_then_x_after_wait();
     test_c6_carries_and_x_covers_an_outage();

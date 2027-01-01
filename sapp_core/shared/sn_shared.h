@@ -47,6 +47,15 @@ typedef struct {
  * breaks the rules or the block does not fit in cap (or in SN_SHARED_SIZE). */
 int sn_shared_encode(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap);
 
+/* The same, but a pair that breaks the rules or does not fit any more is left out alone, and counted in
+ * *left_out (may be NULL). Put what must never be missing (the radio limits) first. */
+int sn_shared_encode_fit(const sn_shared_kv_t *kv, int n, uint8_t *out, size_t cap, int *left_out);
+
+/* A block pair by pair: *at starts at SN_SHARED_HDR, and putting it back takes pairs out again. False: the pair breaks the
+ * rules or does not fit, and nothing changed. sn_shared_finish() writes the header and returns the block's length. */
+bool sn_shared_put(uint8_t *out, size_t cap, size_t *at, const char *key, const char *val);
+int sn_shared_finish(uint8_t *out, size_t at);
+
 /* From the first SN_SHARED_HDR bytes: the whole block's length, or 0 when the header is not a
  * version-1 block (flags 0) that fits in SN_SHARED_SIZE. For reading the header before the body. */
 size_t sn_shared_block_len(const uint8_t *hdr, size_t len);
