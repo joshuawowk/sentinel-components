@@ -13,6 +13,11 @@ app that is a HID device uses one copy. Changes from KVM's version:
 - Product string, product IDs and the default boot mode come from `usbhid_cfg_t`.
 - `usbhid_nudge(px)` sends one jiggle on demand, for apps that schedule nudges themselves.
 
+A third mode makes USB-C a FIDO security key's interface (usage page 0xF1D0, 64-byte reports both ways): `usbdev_enter_fido()` with a callback for
+what the computer sends, `usbhid_fido_send()` for the answers. The component only carries the reports; CTAPHID and CTAP2 are the app's (Sentinel Vault).
+No setting and no console command leads to it, and it ends with a restart of the app. On Linux, systemd's own rules (`60-fido-id.rules`, `70-uaccess.rules`)
+give the logged-in user access to it.
+
 API and settings: `include/sapp_usbhid.h`. US-layout key mapping: `include/hid_keys.h`, unit-tested
 on the PC in `tests/host`.
 
