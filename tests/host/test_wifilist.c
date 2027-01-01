@@ -190,7 +190,7 @@ static void test_block(void)
           !m.net[2].pass[0] && !strcmp(m.net[3].ssid, "last") && m.net[3].hidden && !m.net[2].hidden);
     /* Written again, also after a change, it still has the keys this version does not know. */
     char v[SN_SHARED_VAL_MAX + 1];
-    CHECK(sn_wifilist_put(&m, "home", "password2", false, NULL) && m.net[0].more_len);
+    CHECK(sn_wifilist_put(&m, "home", "password2", false, NULL) && m.net[0].ip.bits == 24);
     n = sn_wifilist_encode(&m, b, sizeof(b), &left);
     CHECK(left == 0 && sn_shared_get(b, (size_t)n, "wn0_ip", v, sizeof(v)) && !strcmp(v, "10.0.0.2/24 10.0.0.1"));
     CHECK(sn_shared_get(b, (size_t)n, "wn1_sec", v, sizeof(v)) && !strcmp(v, "eap") && sn_shared_get(b, (size_t)n, "wn1_id", v, sizeof(v)));
@@ -233,6 +233,38 @@ static void test_open_last(void)
         CHECK(!strcmp(l.net[o[i]].ssid, want[i]));
     }
     CHECK(sn_wifilist_order(&l, s, 1, o) == 3 && !strcmp(l.net[o[1]].ssid, "open"));     /* alone here: still joined */
+}
+
+/* The fixed address: kept with its network, through a new password, a later format, and a launcher that can't read it. */
+static void test_ip(void)
+{
+    static uint8_t b[SN_WIFI_SIZE];
+    sn_wifilist_t l = {0}, m;
+    sn_ip4_t ip;
+    int left;
+    char v[SN_SHARED_VAL_MAX + 1];
+    CHECK(sn_ip4_parse("192.168.1.50/24 192.168.1.1 1.1.1.1", &ip) == SN_IP4_OK);
+    sn_wifilist_put(&l, "home", "password1", false, NULL);
+    sn_wifilist_put(&l, "work", "password1", false, NULL);
+    CHECK(sn_wifilist_set_ip(&l, "home", &ip) && !sn_wifilist_set_ip(&l, "nowhere", &ip) && !l.net[0].ip.bits && l.net[1].ip.bits == 24);
+    int n = sn_wifilist_encode(&l, b, sizeof(b), &left);
+    CHECK(left == 0 && sn_shared_get(b, (size_t)n, "wn1_ip", v, sizeof(v)) && !strcmp(v, "192.168.1.50/24 192.168.1.1 1.1.1.1"));
+    CHECK(!sn_shared_get(b, (size_t)n, "wn0_ip", v, sizeof(v)));
+    CHECK(sn_wifilist_decode(b, (size_t)n, &m) && !memcmp(&l, &m, sizeof(l)));
+    CHECK(sn_wifilist_put(&m, "home", "password2", false, NULL) && m.net[0].ip.addr == ip.addr);
+    ip.gw = 0x08080808;
+    CHECK(!sn_wifilist_set_ip(&m, "home", &ip) && m.net[0].ip.gw == 0xC0A80101);        /* not valid: as before */
+    CHECK(sn_wifilist_set_ip(&m, "home", NULL) && !m.net[0].ip.bits);
+    /* A later format stays as it is, and DHCP is used; setting one here replaces it. */
+    sn_shared_kv_t kv[] = {{"wn0_ssid", "home"}, {"wn0_eap", "x"}, {"wn0_ip", "fe80::1/64 fe80::2"}, {"wn0_min", "3"}};
+    n = sn_shared_encode(kv, 4, b, sizeof(b));
+    CHECK(sn_wifilist_decode(b, (size_t)n, &m) && m.n == 1 && !m.net[0].ip.bits);
+    n = sn_wifilist_encode(&m, b, sizeof(b), &left);
+    CHECK(sn_shared_get(b, (size_t)n, "wn0_ip", v, sizeof(v)) && !strcmp(v, "fe80::1/64 fe80::2"));
+    CHECK(sn_wifilist_set_ip(&m, "home", &l.net[1].ip));
+    n = sn_wifilist_encode(&m, b, sizeof(b), &left);
+    CHECK(sn_wifilist_decode(b, (size_t)n, &m) && m.net[0].ip.bits == 24);
+    CHECK(sn_shared_get(b, (size_t)n, "wn0_min", v, sizeof(v)) && sn_shared_get(b, (size_t)n, "wn0_eap", v, sizeof(v)));
 }
 
 /* A slow network is left only for another saved one that the scan showed. */
@@ -335,6 +367,7 @@ int main(void)
     test_open_last();
     test_watch();
     test_slow();
+    test_ip();
     test_fuzz();
     return DONE();
 }
