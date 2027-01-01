@@ -24,12 +24,13 @@ const ctx = vm.createContext({
     if (!up) throw new Error('gone');
     const b = o.body && JSON.parse(o.body);
     if (o.method === 'POST') { sent.push([path, b]); if (refuse) return {ok: false, status: 400, json: async () => ({error: refuse})}; return {ok: true, status: 200, json: async () => ({})}; }
-    const j = path === '/api/v1/wifi' ? api : path === '/api/v1/status' ?
+    const j = path === '/api/v1/settings' ? {time_zone: 'America/Argentina/Buenos_Aires', time_zone_note: 'UTC-3 now.', ntp_server: '', ntp_default: 'pool.ntp.org', brightness: 70} :
+      path === '/api/v1/time/zones' ? {zones: [['America/Argentina/Buenos_Aires', 'UTC-3'], ['Europe/Berlin', 'UTC+1']]} : path === '/api/v1/wifi' ? api : path === '/api/v1/status' ?
       {launcher: {version: '1'}, power: {}, wifi: {state: 'connected', ssid: 'home', ip: '1.2.3.4', rssi: -40}, tailnet: {state: 'off'}} : {};
     return {ok: true, status: 200, json: async () => j};
   },
 });
-vm.runInContext(fs.readFileSync(process.argv[2], 'utf8') + '\nthis.t = {refresh, loadNets};', ctx);
+vm.runInContext(fs.readFileSync(process.argv[2], 'utf8') + '\nthis.t = {refresh, loadNets, loadSettings};', ctx);
 const li = i => $('nets').kids[i], button = (i, name) => li(i).kids[1].kids.find(k => k.textContent === name);
 
 (async () => {
@@ -76,6 +77,21 @@ const li = i => $('nets').kids[i], button = (i, name) => li(i).kids[1].kids.find
   await ctx.t.loadNets();
   assert.match(text(li(0)), /home/);
   signal = true;
+
+  // Time: cities by region, then whole hours; what is saved goes back as it was chosen.
+  await ctx.t.loadSettings();
+  assert.strictEqual($('s_tz').kids.map(g => g.label).join(), 'America,Europe,Always the same');
+  assert.strictEqual(text($('s_tz').kids[0]), 'Buenos Aires (UTC-3)');
+  assert.deepStrictEqual($('s_tz').kids[2].kids.slice(11, 14).map(o => [o.value, o.textContent].join()), ['-1,UTC-1', '0,UTC', '1,UTC+1']);
+  assert.strictEqual([$('s_tz').value, $('s_tzn').textContent, $('s_ntp').placeholder].join(), 'America/Argentina/Buenos_Aires,UTC-3 now.,pool.ntp.org');
+  $('s_tz').value = 'Europe/Berlin';
+  $('s_ntp').value = ' 10.0.0.5 ';
+  await $('set').on.submit({preventDefault() {}});
+  const [where, set] = sent.pop();
+  assert.strictEqual([where, set.time_zone, set.ntp_server, 'utc_offset_h' in set].join(), '/api/v1/settings,Europe/Berlin,10.0.0.5,false');
+  await $('s_test').on.click();
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(sent.pop()[0], '/api/v1/time/test');
 
   // A launcher from before the fixed address: no word about it and no button.
   api = {max: 8, networks: [{ssid: 'home', connected: true}]};
