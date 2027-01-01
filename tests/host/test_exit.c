@@ -24,7 +24,6 @@ void esp_rom_delay_us(uint32_t us)
         s_gone_us += us;
     }
 }
-}
 uint32_t fake_lp_store[16];
 
 static char s_steps[400];
@@ -227,11 +226,12 @@ static void test_utc_offset(void)
 /* The computer must see a USB device of the app's go, whichever way the app ends: the line low for 20 ms, once */
 static bool usb_c_console(void)
 {
-    return !sapp_usb_c_is_otg() && USB_SERIAL_JTAG.conf0.usb_pad_enable == 1 && !USB_SERIAL_JTAG.conf0.pad_pull_override &&
+    return !sapp_usb_c_is_otg() && USB_SERIAL_JTAG.conf0.usb_pad_enable == 1 && !USB_SERIAL_JTAG.conf0.pad_pull_override && USB_SERIAL_JTAG.conf0.dp_pullup == 1 &&
            !USB_SERIAL_JTAG.conf0.dp_pulldown && !USB_SERIAL_JTAG.conf0.dm_pulldown;
 }
 static void test_usb_c_disconnect(void)
 {
+    USB_SERIAL_JTAG.conf0.dp_pullup = 1;     /* as after a reset */
     void (*const back[])(void) = {sapp_usb_c_to_console, on_shutdown, sapp_early_usb_reset};
     for (int i = 0; i < 3; i++) {
         s_gone_us = 0;

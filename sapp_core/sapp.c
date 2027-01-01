@@ -63,6 +63,7 @@ static void IRAM_ATTR usb_c_let_go(void)
     if (s_usb_device != USB_DEVICE_MAGIC) {
         return;
     }
+    uint32_t up = USB_SERIAL_JTAG.conf0.dp_pullup;  /* 1, and needed also without the override: left at 0, the computer never sees the console */
     USB_SERIAL_JTAG.conf0.dp_pullup = 0;
     USB_SERIAL_JTAG.conf0.dm_pullup = 0;
     USB_SERIAL_JTAG.conf0.dp_pulldown = 1;
@@ -70,9 +71,10 @@ static void IRAM_ATTR usb_c_let_go(void)
     USB_SERIAL_JTAG.conf0.pad_pull_override = 1;
     usb_c_route_console();
     esp_rom_delay_us(USB_C_GONE_US);
-    USB_SERIAL_JTAG.conf0.pad_pull_override = 0;    /* the controller's own pull-up again */
     USB_SERIAL_JTAG.conf0.dp_pulldown = 0;
     USB_SERIAL_JTAG.conf0.dm_pulldown = 0;
+    USB_SERIAL_JTAG.conf0.dp_pullup = up;
+    USB_SERIAL_JTAG.conf0.pad_pull_override = 0;
     s_usb_device = 0;
 }
 
