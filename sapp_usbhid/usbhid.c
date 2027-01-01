@@ -101,7 +101,7 @@ static const uint8_t s_desc_fido[] = {TUD_HID_REPORT_DESC_FIDO_U2F(USBHID_FIDO_R
 #define CFG_LEN_FIDO (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN)
 #define CFG_LEN_FIDO_CDC (CFG_LEN_FIDO + TUD_CDC_DESC_LEN)
 #define DESC_FIDO_ITF                                                                                                 \
-    TUD_HID_INOUT_DESCRIPTOR(0, 8, HID_ITF_PROTOCOL_NONE, sizeof(s_desc_fido), EP_FIDO_OUT, EP_FIDO_IN, USBHID_FIDO_REPORT, 2)
+    TUD_HID_INOUT_DESCRIPTOR(0, 5, HID_ITF_PROTOCOL_NONE, sizeof(s_desc_fido), EP_FIDO_OUT, EP_FIDO_IN, USBHID_FIDO_REPORT, 2)
 
 static const uint8_t s_cfg_fido[] = {
     TUD_CONFIG_DESCRIPTOR(1, 1, 0, CFG_LEN_FIDO, 0, 100),
@@ -136,7 +136,16 @@ static const char *s_strings[] = {
     "Keyboard",          /* 5 */
     "Pointer",           /* 6 */
     "Mouse",             /* 7 */
-    "Security key",      /* 8 */
+};
+
+/* fido mode's own: esp_tinyusb takes 8 strings at most, and the table above is full */
+static const char *s_strings_fido[] = {
+    "\x09\x04",          /* 0: English (US) */
+    s_str_mfr,           /* 1 */
+    s_str_prod,          /* 2 */
+    "",                  /* 3: no serial number */
+    "Console",           /* 4: CDC */
+    "Security key",      /* 5 */
 };
 
 static bool s_cdc;
@@ -872,8 +881,8 @@ static void do_enter_fido(void)
         .phy = {.skip_setup = false, .self_powered = false},
         .task = {.size = 6144, .priority = 5, .xCoreID = 1},
         .descriptor = {.device = &s_dev_desc,
-                       .string = s_strings,
-                       .string_count = sizeof(s_strings) / sizeof(s_strings[0]),
+                       .string = s_strings_fido,
+                       .string_count = sizeof(s_strings_fido) / sizeof(s_strings_fido[0]),
                        .full_speed_config = s_cdc ? s_cfg_fido_cdc : s_cfg_fido},
         .event_cb = on_usb_event,
     };
