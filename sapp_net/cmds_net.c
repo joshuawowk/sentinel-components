@@ -51,7 +51,7 @@ static void cmd_wifi_radio(int argc, char **argv)
                picks[p], ssid ? ssid : net_ssid(), net_wifi_radio_key(net_wifi_radio()));
 }
 
-/* wifi [scan | connect <ssid> [pass] | forget | ant [int|ext] | radio ...] */
+/* wifi [scan | saved | connect <ssid> [pass] | forget | ant [int|ext] | radio ...] */
 static void cmd_wifi(int argc, char **argv)
 {
     static const char *const names[] = {"off", "idle", "connecting", "connected", "failed"};
@@ -402,6 +402,6 @@ void net_register_cmds(void)
     console_register("udpblast", "udpblast HOST PORT [SECONDS] [KBPS] [SIZE]: paced UDP send test (tools/udp_sink.py)",
                      cmd_udpblast);
     console_register("netif", "netif: the interface the app uses, and the extra interfaces", cmd_netif);
-    console_register("wifi", "wifi [scan | connect <ssid> [pass] | forget | ant [int|ext] | radio [auto|c6|c5] [ssid]]: "
+    console_register("wifi", "wifi [scan | saved | connect <ssid> [pass] | forget | ant [int|ext] | radio [auto|c6|c5] [ssid]]: "
                      "Wi-Fi status and setup", cmd_wifi);
 }

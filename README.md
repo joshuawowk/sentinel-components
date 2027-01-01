@@ -7,7 +7,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | Component | What |
 |---|---|
 | `tab5_board/` | Tab5 board support: IO expanders, panel, touch, keyboard, SD, battery, RTC |
-| `sapp_core/` | App lifecycle, console, settings, app password, random numbers for keys, crash log, SD-card settings import, app handoff |
+| `sapp_core/` | App lifecycle, console, settings ([what the launcher shares](docs/shared-settings.md)), app password, random numbers for keys, crash log, SD-card settings import, app handoff |
 | `sapp_gfx/` | LVGL on the Tab5 panel: touch and the Tab5 Keyboard (A164) as LVGL input, a video window that bypasses LVGL, screenshot and input-injection commands |
 | `sapp_net/` | Wi-Fi through the ESP32-C6 (esp_hosted) and, as a second radio with failover, the C5; USB Ethernet (with every received frame and raw sending for diagnostic apps), extra interfaces, network console, mDNS |
 | `sapp_netui/` | The shared Wi-Fi screen: scan with both radios, join, forget, and the Wi-Fi radio choice (Auto, C6, C5) per network |
