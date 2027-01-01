@@ -610,6 +610,9 @@ static void test_saved_and_hidden(void)
     ap.known = true;
     dlg_open(&ap);
     CHECK(s_dlg && !s_pw && !s_dname && s_dsaved);
+    on_dlg_join(NULL);
+    run_worker();
+    CHECK(!s_dlg && !strcmp(s_saved_join, "alpha"));    /* with the password that is known */
     strcpy(s_asked_again, "alpha");                     /* its password has just failed */
     dlg_open(&ap);
     CHECK(s_pw && !s_dname && !s_dsaved);

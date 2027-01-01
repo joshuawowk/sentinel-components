@@ -45,6 +45,7 @@ enum {
 #define NP_SETTLE_MS 20000
 #define NP_DOWN_GRACE_MS 5000
 #define NP_SEARCH_MS 40000       /* both radios had their time: np_search_due() */
+#define NP_SEARCH_ALONE_MS 20000 /* ... the C6 alone: on a network that gives no address it never gives up */
 
 typedef struct {
     /* Inputs: net.c sets these, then calls np_replan() (or np_start()). */

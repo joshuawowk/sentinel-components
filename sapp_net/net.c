@@ -82,9 +82,12 @@ static volatile int s_waiting;          /* people waiting for it: the search giv
 static volatile bool s_searching;       /* search_task() is there */
 static volatile int s_n_saved;          /* networks this app may join: its own and the launcher's */
 static volatile int s_max_retries = 4;
+static volatile bool s_choosing;        /* s_turn is taken: its holder sees to the time limits itself */
+static volatile bool s_stuck;           /* on_stuck() asked the C6 to leave, and no answer came yet */
 
 static bool np_on(void) { return s_wx >= 0; }
 static bool search(void);
+static void turn_give(void);
 static void np_register(void);
 
 bool net_c6_connected(void) { return s_state == NET_CONNECTED && s_ip[0]; }
@@ -267,6 +270,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         bool ours = s_self_leave;
         bool had_ip = s_ip[0] != 0;
         s_self_leave = false;
+        s_stuck = false;
         s_ip[0] = 0;
         if (ours && s_want && d && d->reason == WIFI_REASON_ASSOC_LEAVE) {
             /* The disconnect join() sent before switching networks. It is not a failure of
@@ -336,6 +340,7 @@ static void sntp_once(void)
 ESP_EVENT_DEFINE_BASE(SN_NET_EVENT);
 enum {
     SN_NET_RETRY = 1,
+    SN_NET_STUCK,       /* connecting for too long, and other networks are saved */
     SN_NET_ETH,
     SN_NET_EXTRA,
     SN_NET_C6_READY,    /* the C6's bring-up finished: join the saved network */
@@ -476,14 +481,41 @@ void net_mdns_start(void)
  * on the event task, in line with the Wi-Fi events that change the same state.
  */
 #define RETRY_PERIOD_S 30
+#define WATCH_PERIOD_S 5        /* how often sn_wifi_watch() looks */
 static esp_timer_handle_t s_retry_timer;
 
 static void on_retry_timer(void *arg)
 {
     (void)arg;
-    if (s_want && s_state == NET_FAILED && !s_dead) {
-        esp_event_post(SN_NET_EVENT, SN_NET_RETRY, NULL, 0, 0);
+    static sn_wifi_watch_t w;
+    bool on = s_want && !s_dead;
+    sn_wifi_act_t act = sn_wifi_watch(&w, now_ms(), on && s_state == NET_CONNECTING && !s_choosing, on && s_state == NET_FAILED,
+                                      s_retries, s_n_saved > 1 && !np_on());
+    if (act != SN_WIFI_WAIT) {
+        esp_event_post(SN_NET_EVENT, act == SN_WIFI_RETRY ? SN_NET_RETRY : SN_NET_STUCK, NULL, 0, 0);
     }
+}
+
+/* The network took the C6 but gives no address (or nothing answers at all): leave it, and look for another saved one. */
+static void on_stuck(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg;
+    (void)base;
+    (void)id;
+    (void)data;
+    if (!s_want || s_state != NET_CONNECTING || s_choosing) {
+        return;
+    }
+    ESP_LOGW(TAG, "no address from \"%s\": trying the other saved networks", s_ssid);
+    s_retries = s_max_retries;              /* the disconnect that follows ends in NET_FAILED (on_event) */
+    if (s_stuck || esp_wifi_disconnect() != ESP_OK) {
+        s_stuck = false;                    /* no event came the last time */
+        s_state = NET_FAILED;
+        xEventGroupSetBits(s_ev, BIT_FAILED);
+        search();
+        return;
+    }
+    s_stuck = true;
 }
 
 static void on_retry(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -560,8 +592,9 @@ static void rejoin_saved(void)
 static esp_err_t join(const char *ssid, const char *pass)
 {
     wifi_config_t wc = {0};
-    strlcpy((char *)wc.sta.ssid, ssid, sizeof(wc.sta.ssid));
-    strlcpy((char *)wc.sta.password, pass ? pass : "", sizeof(wc.sta.password));
+    /* All of both fields: a name of 32 bytes and a key of 64 digits fill them without a NUL. */
+    memcpy(wc.sta.ssid, ssid, strnlen(ssid, sizeof(wc.sta.ssid)));
+    memcpy(wc.sta.password, pass ? pass : "", pass ? strnlen(pass, sizeof(wc.sta.password)) : 0);
     wc.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     /* A near access point that still has this Tab5 on its list (it went away without a goodbye: reset, power cut)
@@ -635,9 +668,10 @@ static void bringup_task(void *arg)
     esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_event, NULL, NULL);
     esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL, NULL);
     esp_event_handler_instance_register(SN_NET_EVENT, SN_NET_RETRY, on_retry, NULL, NULL);
+    esp_event_handler_instance_register(SN_NET_EVENT, SN_NET_STUCK, on_stuck, NULL, NULL);
     const esp_timer_create_args_t ta = {.callback = on_retry_timer, .name = "net-retry"};
     if (esp_timer_create(&ta, &s_retry_timer) == ESP_OK) {
-        esp_timer_start_periodic(s_retry_timer, (uint64_t)RETRY_PERIOD_S * 1000000);
+        esp_timer_start_periodic(s_retry_timer, (uint64_t)WATCH_PERIOD_S * 1000000);
     }
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_err_t e = esp_wifi_init(&cfg);
@@ -888,7 +922,14 @@ static bool turn_take(void)
     __atomic_add_fetch(&s_waiting, 1, __ATOMIC_SEQ_CST);
     bool ok = xSemaphoreTake(s_turn, pdMS_TO_TICKS(45000)) == pdTRUE;
     __atomic_sub_fetch(&s_waiting, 1, __ATOMIC_SEQ_CST);
+    s_choosing |= ok;
     return ok;
+}
+
+static void turn_give(void)
+{
+    s_choosing = false;
+    xSemaphoreGive(s_turn);
 }
 
 static esp_err_t connect_now(const char *ssid, const char *pass, int timeout_ms);
@@ -902,7 +943,7 @@ esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms)
     if (e == ESP_OK) {
         nets_free(nets_new());          /* s_n_saved */
     }
-    xSemaphoreGive(s_turn);
+    turn_give();
     return e;
 }
 
@@ -1078,7 +1119,7 @@ int net_scan(net_ap_t *out, int max)
     }
     int n = scan_now(out, max, l);
     nets_free(l);
-    xSemaphoreGive(s_turn);
+    turn_give();
     return n;
 }
 
@@ -1131,6 +1172,7 @@ static void search_task(void *arg)
     net_ap_t *aps = heap_caps_calloc(SEARCH_APS, sizeof(*aps), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     sn_wifi_seen_t *seen = heap_caps_calloc(SEARCH_APS, sizeof(*seen), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (aps && seen && xSemaphoreTake(s_turn, 0) == pdTRUE) {
+        s_choosing = true;
         sn_wifilist_t *l = nets_new();
         int n = l && l->n > 1 && search_on() ? scan_now(aps, SEARCH_APS, l) : -1;
         for (int i = 0; i < n; i++) {
@@ -1150,7 +1192,7 @@ static void search_task(void *arg)
             esp_event_post(SN_NET_EVENT, SN_NET_PICK_RESTORE, NULL, 0, pdMS_TO_TICKS(1000));
         }
         nets_free(l);
-        xSemaphoreGive(s_turn);
+        turn_give();
     }
     free(aps);
     free(seen);

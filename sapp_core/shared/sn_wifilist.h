@@ -15,11 +15,19 @@
  *   wnN_ssid   the name, 1 to 32 bytes; a network without one is skipped
  *   wnN_pass   the password or the 64-digit key; not there for an open network
  *   wnN_hid    "1": the network was not in a scan, so it is tried without having been seen
- *   wnN_sec    how to sign in, when it is more than a password. A reader skips a network whose wnN_sec it
- *              does not know
- * Reserved, for a later version (a reader ignores keys it does not know):
+ *   wnN_sec    how to sign in, when it is more than a password. A reader that does not know the value never joins
+ *              the network
+ * Reserved for later versions:
  *   wnN_ip     a fixed address: "address/bits gateway dns dns"
+ *   wnN_min    the lowest security to accept. A reader that does not know it joins as before; that is why it is not
+ *              in wnN_sec
  *   wnN_eap, wnN_id, wnN_user, wnN_ca, wnN_dom    WPA-Enterprise, with wnN_sec "eap"
+ * Rules for later versions:
+ *   - Keys a version does not know stay with their network when it rewrites the list (sn_wifi_net_t, more).
+ *   - wifi_ssid and wifi_pass always name a network with a password or an open one, never an Enterprise one: older
+ *     launchers and apps join whatever is there.
+ *   - A launcher keeps what goes beyond one network's keys under a name of its own in its NVS, so that an older
+ *     launcher, which writes the list as it knows it, cannot lose it.
  *
  * Plain C with no ESP-IDF dependency: the launcher compiles this file too, and tests/host checks it on
  * the PC.
@@ -40,12 +48,16 @@ extern "C" {
 #define SN_WIFI_MAX        8
 #define SN_WIFI_SSID_LEN   33           /* with the NUL */
 #define SN_WIFI_PASS_LEN   65
+#define SN_WIFI_MORE_LEN   512          /* room for one network's keys that this version does not know */
 #define SN_WIFI_NEAR_DBM   (-75)        /* sn_wifilist_order(): weaker than this comes after the others */
 
 typedef struct {
     char ssid[SN_WIFI_SSID_LEN];
     char pass[SN_WIFI_PASS_LEN];        /* "": an open network */
     bool hidden;
+    bool foreign;                       /* signs in in a way this version does not know: kept, never joined */
+    uint16_t more_len;
+    char more[SN_WIFI_MORE_LEN];        /* its keys that this version does not know: field, NUL, value, NUL ... */
 } sn_wifi_net_t;
 
 typedef struct {
@@ -70,7 +82,13 @@ bool sn_wifilist_decode(const uint8_t *blob, size_t len, sn_wifilist_t *l);
 /* The network's index, or -1. */
 int sn_wifilist_find(const sn_wifilist_t *l, const char *ssid);
 
-/* Save a network as the one used last, in place of one of the same name. A full list loses the one used
+/* The first network this version can join, or -1: the one wifi_ssid and wifi_pass name. */
+int sn_wifilist_first(const sn_wifilist_t *l);
+
+/* Take out the networks this version can't join. For apps, which never write the list. */
+void sn_wifilist_known(sn_wifilist_t *l);
+
+/* Save a network as the one used last, in place of one of the same name, whose other keys it keeps. A full list loses the one used
  * longest ago: its name goes to dropped ("" when none was; may be NULL). False: the name or the password
  * is too long, or there is no name; l is as before. */
 bool sn_wifilist_put(sn_wifilist_t *l, const char *ssid, const char *pass, bool hidden, char dropped[SN_WIFI_SSID_LEN]);
@@ -87,10 +105,25 @@ bool sn_wifilist_remove(sn_wifilist_t *l, const char *ssid);
 bool sn_wifilist_reconcile(sn_wifilist_t *l, const char *ssid, const char *pass);
 
 /*
- * Which networks to try, best first: the ones seen, in the list's order, those at SN_WIFI_NEAR_DBM or
- * better before weaker ones; then the hidden ones that were not seen. Returns how many indices are in order.
+ * Which networks to try, best first. Protected ones first: those seen, in the list's order, at SN_WIFI_NEAR_DBM or better
+ * before weaker ones, then the hidden ones that were not seen. After them the open ones in the same way, however strong
+ * they are: anyone can set up an open network with a known name. Returns how many indices are in order.
  */
 int sn_wifilist_order(const sn_wifilist_t *l, const sn_wifi_seen_t *seen, int n_seen, uint8_t order[SN_WIFI_MAX]);
+
+/*
+ * What to do about a network that does not come up; asked every few seconds. `tries` changes with every new attempt.
+ * SN_WIFI_GIVE_UP: with other networks saved, nothing has moved for SN_WIFI_STUCK_MS (the access point took the Tab5 but
+ * gives no address): leave it and look for another. SN_WIFI_RETRY: failed SN_WIFI_RETRY_MS ago: try again.
+ */
+#define SN_WIFI_STUCK_MS   20000
+#define SN_WIFI_RETRY_MS   30000
+typedef enum { SN_WIFI_WAIT = 0, SN_WIFI_RETRY, SN_WIFI_GIVE_UP } sn_wifi_act_t;
+typedef struct {
+    int64_t since;
+    int state;
+} sn_wifi_watch_t;
+sn_wifi_act_t sn_wifi_watch(sn_wifi_watch_t *w, int64_t now_ms, bool connecting, bool failed, int tries, bool others);
 
 /* Zero the list in a way the compiler keeps: it holds passwords. */
 void sn_wifilist_wipe(sn_wifilist_t *l);

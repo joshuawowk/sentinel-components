@@ -21,7 +21,8 @@ static void test_search_due(void)
 {
     setup(NP_AUTO, NP_NONE, true);                      /* a C5 is registered, but not plugged in */
     np_start(&P, 0, false);
-    CHECK(!np_search_due(&P, false, 5000));             /* the C6 still tries */
+    CHECK(!np_search_due(&P, false, NP_SEARCH_ALONE_MS - 1));   /* the C6 still tries */
+    CHECK(np_search_due(&P, false, NP_SEARCH_ALONE_MS));        /* on the network, without an address: it never gives up */
     np_c6_lost(&P, 12000, true);
     CHECK(P.x_on && !np_hopeless(&P));                  /* the C5 counts as trying */
     CHECK(np_search_due(&P, false, 12000) && !np_search_due(&P, true, 12000));

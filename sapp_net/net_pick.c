@@ -225,7 +225,7 @@ bool np_search_due(const np_t *p, bool x_usable, int64_t down_ms)
         return false;
     }
     bool c6_out = p->c6_gave_up || !p->c6_on;
-    return np_hopeless(p) || (c6_out && !x_usable) || down_ms >= NP_SEARCH_MS;
+    return np_hopeless(p) || (c6_out && !x_usable) || down_ms >= (x_usable ? NP_SEARCH_MS : NP_SEARCH_ALONE_MS);
 }
 
 bool np_hopeless(const np_t *p)

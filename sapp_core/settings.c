@@ -69,6 +69,7 @@ int sapp_networks_get(sn_wifilist_t *l)
     if (b) {
         if (esp_partition_read(p, 0, b, n) == ESP_OK) {
             sn_wifilist_decode(b, n, l);
+            sn_wifilist_known(l);       /* an app never writes the list */
         }
         volatile uint8_t *v = b;            /* the passwords */
         for (size_t i = 0; i < n; i++) {

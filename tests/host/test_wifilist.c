@@ -27,6 +27,7 @@ static void add(const char *key, int len)
 /* The longest values: what the launcher shares today, then the NTP server and the time zone. */
 static void add_settings(bool later)
 {
+    /* The order of build() in the launcher's main/shared.c. */
     add("radio_region", 3);
     add("radio_sold", 1);
     add("c5_flashed", 40);
@@ -98,6 +99,15 @@ static void test_fit(void)
     S.n = 0; add_settings(true); add_nets(8, true, 2);
     int n = sn_shared_encode_fit(S.kv, S.n, b, SN_REMOTE_AT, &left);
     CHECK(n > 0 && n <= (int)SN_REMOTE_AT && left > 0);
+    int there = 0;
+    size_t pos = 0;
+    while (sn_shared_next(b, (size_t)n, &pos, NULL, NULL)) {
+        there++;
+    }
+    CHECK(there == S.n - left);                         /* and nothing is lost without being counted */
+    for (int i = 0; i < 11; i++) {
+        CHECK(sn_shared_get(b, (size_t)n, S.key[i], v, sizeof(v)) && !strcmp(v, S.val[i]));     /* all real settings came first */
+    }
     CHECK(sn_shared_get(b, (size_t)n, "radio_region", v, sizeof(v)) && sn_shared_get(b, (size_t)n, "radio_sold", v, sizeof(v)));
     CHECK(sn_shared_get(b, (size_t)n, "wifi_pass", v, sizeof(v)));
     char toolong[SN_SHARED_VAL_MAX + 2];
@@ -161,6 +171,13 @@ static void test_block(void)
     m.n = 3;
     CHECK(!sn_wifilist_decode(b, sizeof(b), &m) && m.n == 0);
 
+    /* Every limit from nothing to all of it: exactly the networks that fit, and the count of the others. */
+    for (size_t cap = SN_SHARED_HDR; cap <= (size_t)n; cap += 7) {
+        int got = sn_wifilist_encode(&l, b, cap, &left);
+        CHECK(got > 0 && (size_t)got <= cap && sn_wifilist_decode(b, cap, &m) && m.n + left == SN_WIFI_MAX);
+        CHECK(!memcmp(l.net, m.net, (size_t)m.n * sizeof(l.net[0])));
+    }
+
     /* From a later launcher: keys of its own, another sign-in, holes, the same name twice, values too long for a field. */
     sn_shared_kv_t kv[] = {
         {"wn0_ssid", "office"}, {"wn0_sec", "eap"}, {"wn0_id", "me"}, {"wn1_ssid", "home"}, {"wn1_pass", "password1"},
@@ -168,9 +185,23 @@ static void test_block(void)
         {"wn6_ssid", "123456789012345678901234567890123"}, {"wn9_ssid", "nine"}, {"wn", "x"}, {"wn7_ssid", "last"}, {"wn7_hid", "1"},
     };
     n = sn_shared_encode(kv, sizeof(kv) / sizeof(kv[0]), b, sizeof(b));
-    CHECK(sn_wifilist_decode(b, (size_t)n, &m) && m.n == 3);
-    CHECK(!strcmp(m.net[0].ssid, "home") && !strcmp(m.net[0].pass, "password1") && !strcmp(m.net[1].ssid, "cafe") &&
-          !m.net[1].pass[0] && !strcmp(m.net[2].ssid, "last") && m.net[2].hidden && !m.net[1].hidden);
+    CHECK(sn_wifilist_decode(b, (size_t)n, &m) && m.n == 4 && m.net[0].foreign && sn_wifilist_first(&m) == 1);
+    CHECK(!strcmp(m.net[1].ssid, "home") && !strcmp(m.net[1].pass, "password1") && !strcmp(m.net[2].ssid, "cafe") &&
+          !m.net[2].pass[0] && !strcmp(m.net[3].ssid, "last") && m.net[3].hidden && !m.net[2].hidden);
+    /* Written again, also after a change, it still has the keys this version does not know. */
+    char v[SN_SHARED_VAL_MAX + 1];
+    CHECK(sn_wifilist_put(&m, "home", "password2", false, NULL) && m.net[0].more_len);
+    n = sn_wifilist_encode(&m, b, sizeof(b), &left);
+    CHECK(left == 0 && sn_shared_get(b, (size_t)n, "wn0_ip", v, sizeof(v)) && !strcmp(v, "10.0.0.2/24 10.0.0.1"));
+    CHECK(sn_shared_get(b, (size_t)n, "wn1_sec", v, sizeof(v)) && !strcmp(v, "eap") && sn_shared_get(b, (size_t)n, "wn1_id", v, sizeof(v)));
+    /* A foreign one is never joined; saved again with a password it is an ordinary one. */
+    sn_wifi_seen_t seen[] = {{"office", -40}};
+    uint8_t o[SN_WIFI_MAX];
+    CHECK(sn_wifilist_order(&m, seen, 1, o) == 1 && !strcmp(m.net[o[0]].ssid, "last"));
+    l = m;
+    sn_wifilist_known(&m);
+    CHECK(m.n == 3 && sn_wifilist_find(&m, "office") < 0);
+    CHECK(sn_wifilist_put(&l, "office", "password3", false, NULL) && !l.net[0].foreign && !l.net[0].more_len && l.n == 4);
 }
 
 static void test_reconcile(void)
@@ -185,14 +216,52 @@ static void test_reconcile(void)
     CHECK(!sn_wifilist_reconcile(&l, NULL, NULL));
 }
 
+/* Open networks come after every protected one, also after weak and hidden ones. */
+static void test_open_last(void)
+{
+    sn_wifilist_t l = {0};
+    uint8_t o[SN_WIFI_MAX];
+    sn_wifilist_put(&l, "quiet", "password1", true, NULL);
+    sn_wifilist_put(&l, "weak", "password1", false, NULL);
+    sn_wifilist_put(&l, "near", "password1", false, NULL);
+    sn_wifilist_put(&l, "openhid", "", true, NULL);
+    sn_wifilist_put(&l, "open", "", false, NULL);
+    sn_wifi_seen_t s[] = {{"open", -20}, {"weak", -88}, {"near", -70}};
+    static const char *const want[] = {"near", "weak", "quiet", "open", "openhid"};
+    CHECK(sn_wifilist_order(&l, s, 3, o) == 5);
+    for (int i = 0; i < 5; i++) {
+        CHECK(!strcmp(l.net[o[i]].ssid, want[i]));
+    }
+    CHECK(sn_wifilist_order(&l, s, 1, o) == 3 && !strcmp(l.net[o[1]].ssid, "open"));     /* alone here: still joined */
+}
+
+/* A network that takes the Tab5 and gives no address. */
+static void test_watch(void)
+{
+    sn_wifi_watch_t w = {0};
+    CHECK(sn_wifi_watch(&w, 0, true, false, 0, true) == SN_WIFI_WAIT);
+    CHECK(sn_wifi_watch(&w, 19000, true, false, 0, true) == SN_WIFI_WAIT);
+    CHECK(sn_wifi_watch(&w, 20000, true, false, 0, true) == SN_WIFI_GIVE_UP);
+    CHECK(sn_wifi_watch(&w, 25000, true, false, 0, true) == SN_WIFI_WAIT);      /* not again at once */
+    CHECK(sn_wifi_watch(&w, 26000, true, false, 1, true) == SN_WIFI_WAIT);      /* a new attempt: its own time */
+    CHECK(sn_wifi_watch(&w, 45000, true, false, 1, true) == SN_WIFI_WAIT);
+    CHECK(sn_wifi_watch(&w, 90000, true, false, 1, false) == SN_WIFI_WAIT);     /* the only network: it waits, as before */
+    CHECK(sn_wifi_watch(&w, 91000, false, true, 1, true) == SN_WIFI_WAIT);
+    CHECK(sn_wifi_watch(&w, 120000, false, true, 1, true) == SN_WIFI_WAIT);
+    CHECK(sn_wifi_watch(&w, 121000, false, true, 1, true) == SN_WIFI_RETRY);
+    CHECK(sn_wifi_watch(&w, 122000, false, true, 1, true) == SN_WIFI_WAIT);
+    CHECK(sn_wifi_watch(&w, 999000, false, false, 1, true) == SN_WIFI_WAIT);    /* connected, or off */
+    CHECK(sn_wifi_watch(&w, 999999, true, false, 0, true) == SN_WIFI_WAIT);
+}
+
 static void test_order(void)
 {
     sn_wifilist_t l = {0};
     uint8_t o[SN_WIFI_MAX];
-    sn_wifilist_put(&l, "far", "", false, NULL);
-    sn_wifilist_put(&l, "dark", "", true, NULL);
-    sn_wifilist_put(&l, "near", "", false, NULL);
-    sn_wifilist_put(&l, "weak", "", false, NULL);
+    sn_wifilist_put(&l, "far", "password1", false, NULL);
+    sn_wifilist_put(&l, "dark", "password1", true, NULL);
+    sn_wifilist_put(&l, "near", "password1", false, NULL);
+    sn_wifilist_put(&l, "weak", "password1", false, NULL);
     sn_wifi_seen_t s[] = {{"stranger", -30}, {"weak", -80}, {"near", -90}, {"near", -60}};
     CHECK(sn_wifilist_order(&l, s, 4, o) == 3 && !strcmp(l.net[o[0]].ssid, "near") && !strcmp(l.net[o[1]].ssid, "weak") &&
           !strcmp(l.net[o[2]].ssid, "dark"));
@@ -244,6 +313,8 @@ int main(void)
     test_block();
     test_reconcile();
     test_order();
+    test_open_last();
+    test_watch();
     test_fuzz();
     return DONE();
 }
