@@ -100,6 +100,8 @@ esp_err_t net_connect_saved(const char *ssid, int timeout_ms);
 /* A network can have a fixed address, set in the launcher (docs/shared-settings.md). One sentence when that is not in order: its
  * gateway does not answer, or an automatic address is used instead. "" otherwise. Any task. */
 void net_wifi_addr_note(char *out, size_t len);
+/* One sentence when the time server has not answered for some minutes: which, and when the clock was last set. "" otherwise. Any task. */
+void net_time_note(char *out, size_t len);
 /* The names of the networks this app joins by itself, the one it tries first in front; returns their number. */
 int net_saved(char (*ssid)[33], int max);
 void net_forget(void);

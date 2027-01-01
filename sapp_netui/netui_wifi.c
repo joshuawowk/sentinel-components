@@ -116,7 +116,7 @@ static void refresh(void)
     net_state_t st = net_state();
     const char *ssid = net_ssid();
     set_text(s_name, ssid && ssid[0] ? ssid : "No network");
-    char buf[256], ip[16];
+    char buf[400], ip[16];
     net_wifi_ip(ip);
     if (st == NET_CONNECTED && ip[0]) {
         snprintf(buf, sizeof(buf), "Connected, address %s", ip);
@@ -132,8 +132,13 @@ static void refresh(void)
     } else {
         buf[0] = 0;
     }
-    char addr[112];                 /* in this label: it has as many lines as it needs */
+    char addr[144];                 /* in this label: it has as many lines as it needs */
     net_wifi_addr_note(addr, sizeof(addr));
+    if (addr[0]) {
+        size_t n = strlen(buf);
+        snprintf(buf + n, sizeof(buf) - n, "%s%s", n ? "\n" : "", addr);
+    }
+    net_time_note(addr, sizeof(addr));
     if (addr[0]) {
         size_t n = strlen(buf);
         snprintf(buf + n, sizeof(buf) - n, "%s%s", n ? "\n" : "", addr);

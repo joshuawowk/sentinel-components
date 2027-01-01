@@ -23,6 +23,36 @@ bool sn_ntp_ok(const char *s)
     return true;
 }
 
+void sn_ntp_net(sn_ntp_watch_t *w, int64_t now_ms, bool up)
+{
+    w->up_ms = !up ? 0 : w->up_ms ? w->up_ms : now_ms;
+}
+
+void sn_ntp_answered(sn_ntp_watch_t *w, int64_t now_ms, time_t at)
+{
+    w->ok_ms = now_ms;
+    w->ok_at = at;
+}
+
+void sn_ntp_note(const sn_ntp_watch_t *w, int64_t now_ms, int64_t every_ms, const char *server, char *out, size_t len)
+{
+    int64_t asked = w->ok_ms && w->ok_ms + every_ms > w->up_ms ? w->ok_ms + every_ms : w->up_ms;
+    out[0] = 0;
+    if (!w->up_ms || now_ms - asked < SN_NTP_QUIET_MS) {
+        return;
+    }
+    char at[24] = "";
+    if (w->ok_ms) {
+        struct tm then, now;
+        time_t t = w->ok_at + (time_t)((now_ms - w->ok_ms) / 1000);
+        localtime_r(&w->ok_at, &then);
+        localtime_r(&t, &now);
+        bool today = then.tm_yday == now.tm_yday && then.tm_year == now.tm_year;
+        strftime(at, sizeof(at), today ? "%H:%M" : "%Y-%m-%d %H:%M", &then);
+    }
+    snprintf(out, len, "The time server %s doesn't answer. Clock %s%s.", server, at[0] ? "last set " : "not set since the start", at);
+}
+
 /* A number of at most `max` at *p. */
 static bool number(const char **p, int min, int max)
 {

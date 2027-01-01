@@ -4,6 +4,8 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <time.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,6 +21,19 @@ extern "C" {
 
 /* A host name or an IPv4 address. */
 bool sn_ntp_ok(const char *s);
+/* Whether the server answers. There is no second one behind it: who sets a server of their own may not want questions to go outside,
+ * so a silent one is said instead. */
+#define SN_NTP_QUIET_MS 300000
+typedef struct {
+    int64_t up_ms;          /* asked since then; 0: no network */
+    int64_t ok_ms;          /* its last answer; 0: none */
+    time_t ok_at;           /* ... as a date */
+} sn_ntp_watch_t;
+/* Every few seconds: is there a network? And at each answer. Times in ms from a clock that is never set, above 0. */
+void sn_ntp_net(sn_ntp_watch_t *w, int64_t now_ms, bool up);
+void sn_ntp_answered(sn_ntp_watch_t *w, int64_t now_ms, time_t at);
+/* A sentence when it has not answered for SN_NTP_QUIET_MS although it was asked; every_ms is the time between two questions. Else "". */
+void sn_ntp_note(const sn_ntp_watch_t *w, int64_t now_ms, int64_t every_ms, const char *server, char *out, size_t len);
 /* A POSIX time zone rule, as far as the C library has to understand it: a name, an offset, and when there is daylight
  * saving, its name and both changes as M<month>.<week>.<day>, with an hour from 0 to 167. */
 bool sn_tz_ok(const char *s);

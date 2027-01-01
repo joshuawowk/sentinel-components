@@ -91,6 +91,9 @@ sn_ip4_err_t sn_ip4_parse(const char *text, sn_ip4_t *out)
     char mask[17];
     size_t n = 0;
     const char *p = text ? text : "";
+    if (strlen(p) >= SN_IP4_IN_LEN) {
+        return SN_IP4_TEXT;
+    }
     while (*p == ' ') {
         p++;
     }
@@ -162,8 +165,9 @@ static sn_addr_act_t go(sn_addr_watch_t *w, int64_t now_ms, sn_addr_phase_t to, 
     return act;
 }
 
-void sn_addr_start(sn_addr_watch_t *w, int64_t now_ms)
+void sn_addr_start(sn_addr_watch_t *w, int64_t now_ms, bool keep)
 {
+    w->keep = keep;
     go(w, now_ms, SN_ADDR_CHECKING, SN_ADDR_NONE);
 }
 
@@ -175,6 +179,9 @@ sn_addr_act_t sn_addr_step(sn_addr_watch_t *w, int64_t now_ms, bool gateway_answ
         if (gateway_answers) {
             return go(w, now_ms, SN_ADDR_GOOD, SN_ADDR_NONE);
         }
+        if (t >= SN_ADDR_NOTICE_MS && w->keep) {
+            return go(w, now_ms, SN_ADDR_ALONE, SN_ADDR_NONE);
+        }
         if (t >= SN_ADDR_NOTICE_MS) {
             w->phase = SN_ADDR_NO_GATEWAY;      /* since: still from the start */
             return SN_ADDR_NOTICE;
@@ -182,10 +189,13 @@ sn_addr_act_t sn_addr_step(sn_addr_watch_t *w, int64_t now_ms, bool gateway_answ
         return SN_ADDR_NONE;
     case SN_ADDR_NO_GATEWAY:
         return gateway_answers ? go(w, now_ms, SN_ADDR_GOOD, SN_ADDR_NONE) :
+               w->keep ? go(w, now_ms, SN_ADDR_ALONE, SN_ADDR_NONE) :
                t >= SN_ADDR_AUTO_MS ? go(w, now_ms, SN_ADDR_TRYING_AUTO, SN_ADDR_GO_AUTO) : SN_ADDR_NONE;
     case SN_ADDR_TRYING_AUTO:
         return have_lease ? go(w, now_ms, SN_ADDR_AUTO, SN_ADDR_NONE) :
                t >= SN_ADDR_LEASE_MS ? go(w, now_ms, SN_ADDR_ALONE, SN_ADDR_GO_FIXED) : SN_ADDR_NONE;
+    case SN_ADDR_ALONE:                         /* the router is back after a power cut */
+        return gateway_answers ? go(w, now_ms, SN_ADDR_GOOD, SN_ADDR_NONE) : SN_ADDR_NONE;
     default:
         return SN_ADDR_NONE;
     }

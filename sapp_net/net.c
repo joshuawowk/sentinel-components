@@ -228,27 +228,54 @@ int net_rssi(void)
     return s_state == NET_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
 }
 
+/* The time server, and whether it answers. Torn by another task the worst is one wrong sentence on the screen. */
+static char s_ntp[SN_NTP_LEN];
+static sn_ntp_watch_t s_ntp_w;
+
 static void on_time_synced(struct timeval *tv)
 {
     board_rtc_set(tv->tv_sec);      /* keep the battery-backed clock right */
+    sn_ntp_answered(&s_ntp_w, esp_timer_get_time() / 1000, tv->tv_sec);
 }
 
 static void sntp_once(void);
 static void np_do(unsigned actions);
 
 /* The launcher's fixed addresses, by network; read once, before the first join. */
-static struct { char ssid[SN_WIFI_SSID_LEN]; sn_ip4_t ip; } s_fixed[SN_WIFI_MAX];
+typedef struct { char ssid[SN_WIFI_SSID_LEN]; sn_ip4_t ip; bool keep; } fixed_t;
+static fixed_t s_fixed[SN_WIFI_MAX];
 static net_addr_t s_addr, s_addr_x;     /* on the C6, and on the second radio (event task only) */
 
-static const sn_ip4_t *fixed_for(const char *ssid)
+static const fixed_t *fixed_for(const char *ssid)
 {
-    static const sn_ip4_t automatic;
+    static const fixed_t automatic;
     for (int i = 0; i < SN_WIFI_MAX; i++) {
         if (s_fixed[i].ssid[0] && !strcmp(s_fixed[i].ssid, ssid)) {
-            return &s_fixed[i].ip;
+            return &s_fixed[i];
         }
     }
     return &automatic;
+}
+
+/*
+ * With two radios on one network, only one of them has the fixed address: the C6 if it joins too. The other one comes up with an
+ * automatic address and gets the fixed one here, as soon as the first is off the network. Event task, after every change.
+ */
+static bool s_x_told, s_x_live;         /* the second radio was told to come up with it; it has an address */
+static esp_netif_t *sta(void) { return esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"); }
+
+static void addr_pass_on(void)
+{
+    const net_extra_t *x = np_on() ? net_extra_get(s_wx) : NULL;
+    if (!x || !x->fixed || s_leaving || s_addr.netif || s_addr_x.netif) {
+        return;
+    }
+    const fixed_t *f = fixed_for(s_ssid);
+    if (s_x_live && !s_x_told && !s_np.c6_on) {
+        net_addr_up(&s_addr_x, x->netif, &f->ip, f->keep);
+    } else if (s_assoc && !s_dead && !s_np.x_on && !s_x_live) {
+        net_addr_up(&s_addr, sta(), &f->ip, f->keep);
+    }
 }
 static void np_c6_changed(void);
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
@@ -266,6 +293,7 @@ static void on_link_failure(void *arg, esp_event_base_t base, int32_t id, void *
     s_ip[0] = 0;
     s_dead = true;
     s_state = NET_OFF;
+    s_addr.netif = NULL;
     np_c6_changed();            /* a second radio takes over, if there is one */
 }
 
@@ -285,7 +313,10 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         xEventGroupSetBits(s_ev, BIT_STARTED);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
         s_assoc = true;
-        net_addr_up(&s_addr, esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"), fixed_for(s_ssid));
+        if (!np_on() || !s_x_told || (!s_np.x_on && !s_x_live)) {
+            const fixed_t *f = fixed_for(s_ssid);
+            net_addr_up(&s_addr, sta(), &f->ip, f->keep);
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *d = data;
         ESP_LOGI(TAG, "disconnected, reason %d", d ? d->reason : -1);
@@ -295,6 +326,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         s_stuck = false;
         s_assoc = false;
         net_addr_down(&s_addr);
+        addr_pass_on();
         s_ip[0] = 0;
         if (ours && s_want && d && d->reason == WIFI_REASON_ASSOC_LEAVE) {
             /* The disconnect join() sent before switching networks. It is not a failure of
@@ -352,11 +384,12 @@ static void sntp_once(void)
 {
     static bool sntp;
     if (!sntp) {
-        static char server[SN_NTP_LEN];         /* the client keeps the pointer */
-        if (!cfg_get_str(SN_NTP_KEY, server, sizeof(server)) || !sn_ntp_ok(server)) {
-            strlcpy(server, SN_NTP_DEFAULT, sizeof(server));
+        /* The client keeps the pointer. The app's own, then the launcher's, and only without either the public one. */
+        if ((!cfg_get_str(SN_NTP_KEY, s_ntp, sizeof(s_ntp)) || !sn_ntp_ok(s_ntp)) &&
+            (!cfg_get_shared(SN_NTP_KEY, s_ntp, sizeof(s_ntp)) || !sn_ntp_ok(s_ntp))) {
+            strlcpy(s_ntp, SN_NTP_DEFAULT, sizeof(s_ntp));
         }
-        esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG(server);
+        esp_sntp_config_t cfg = ESP_NETIF_SNTP_DEFAULT_CONFIG(s_ntp);
         cfg.sync_cb = on_time_synced;
         esp_netif_sntp_init(&cfg);
         sntp = true;
@@ -412,10 +445,12 @@ static void on_extra(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
     if (np_on() && e->id == s_wx) {
         const net_extra_t *x = net_extra_get(s_wx);
-        if (!e->up || !x || !x->fixed) {
+        s_x_live = e->up && x;
+        if (!s_x_live || !x->fixed) {
             s_addr_x.netif = NULL;          /* the radio itself goes back to DHCP */
-        } else if (!s_addr_x.netif) {
-            net_addr_watch(&s_addr_x, x->netif, fixed_for(s_ssid));
+        } else if (!s_addr_x.netif && s_x_told) {
+            const fixed_t *f = fixed_for(s_ssid);
+            net_addr_watch(&s_addr_x, x->netif, &f->ip, f->keep);
         }
         np_do(np_x_up(&s_np, now_ms(), e->up));
     }
@@ -523,6 +558,7 @@ static void on_retry_timer(void *arg)
     (void)arg;
     static sn_wifi_watch_t w;
     bool on = s_want && !s_dead;
+    sn_ntp_net(&s_ntp_w, now_ms(), s_ntp[0] && net_active() != NET_IF_NONE);
     sn_wifi_act_t act = sn_wifi_watch(&w, now_ms(), on && s_state == NET_CONNECTING && !s_choosing, on && s_state == NET_FAILED,
                                       s_retries, s_n_saved > 1 && !np_on());
     if (s_addr.netif || s_addr_x.netif) {
@@ -576,6 +612,14 @@ static void on_addr(void *arg, esp_event_base_t base, int32_t id, void *data)
 void net_wifi_addr_note(char *out, size_t len)
 {
     net_addr_note(s_addr_x.netif ? &s_addr_x : &s_addr, out, len);
+}
+
+void net_time_note(char *out, size_t len)
+{
+#ifndef CONFIG_LWIP_SNTP_UPDATE_DELAY
+#define CONFIG_LWIP_SNTP_UPDATE_DELAY 3600000
+#endif
+    sn_ntp_note(&s_ntp_w, now_ms(), CONFIG_LWIP_SNTP_UPDATE_DELAY, s_ntp, out, len);
 }
 
 static void on_retry(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -682,6 +726,7 @@ static void bringup_task(void *arg)
     sn_wifilist_t *l = nets_new();      /* s_n_saved */
     for (int i = 0; l && i < l->n; i++) {
         s_fixed[i].ip = l->net[i].ip;
+        s_fixed[i].keep = l->net[i].keep;
         memcpy(s_fixed[i].ssid, l->net[i].ssid, sizeof(s_fixed[i].ssid));
     }
     nets_free(l);
@@ -1486,16 +1531,18 @@ static void np_do(unsigned a)
     }
     if ((a & NP_X_JOIN) && x) {
         ESP_LOGI(TAG, "%s joins \"%s\"", x->name, s_ssid);
-        const sn_ip4_t *ip = fixed_for(s_ssid);
+        const fixed_t *f = fixed_for(s_ssid);
         if (x->fixed) {
             esp_netif_ip_info_t i;
-            net_addr_info(ip, &i);
-            x->fixed(x->ctx, ip->bits ? &i : NULL);
+            net_addr_info(&f->ip, &i);
+            s_x_told = f->ip.bits && !s_np.c6_on && !s_addr.netif;
+            x->fixed(x->ctx, s_x_told ? &i : NULL);
         }
         if (!x->join(x->ctx, s_ssid, s_pass)) {
             ESP_LOGW(TAG, "%s refused to join \"%s\"", x->name, s_ssid);
         }
     }
+    addr_pass_on();
     if (a & NP_LEARN) {
         prefs_learn(s_ssid, s_np.learned);
     }

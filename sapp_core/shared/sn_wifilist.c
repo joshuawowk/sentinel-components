@@ -20,7 +20,8 @@ static bool put_net(uint8_t *out, size_t cap, size_t *at, int i, const sn_wifi_n
     bool ok = sn_shared_put(out, cap, at, KEY("ssid"), w->ssid) &&
               (!w->pass[0] || sn_shared_put(out, cap, at, KEY("pass"), w->pass)) &&
               (!w->hidden || sn_shared_put(out, cap, at, KEY("hid"), "1")) &&
-              (!w->ip.bits || sn_shared_put(out, cap, at, KEY("ip"), sn_ip4_format(&w->ip, ip)));
+              (!w->ip.bits || sn_shared_put(out, cap, at, KEY("ip"), sn_ip4_format(&w->ip, ip))) &&
+              (!w->keep || sn_shared_put(out, cap, at, KEY("keep"), "1"));
     for (size_t p = 0; ok && p < w->more_len;) {
         const char *f = w->more + p, *v = f + strlen(f) + 1;
         ok = sn_shared_put(out, cap, at, KEY(f), v);
@@ -95,6 +96,8 @@ bool sn_wifilist_decode(const uint8_t *blob, size_t len, sn_wifilist_t *l)
             bad[i] |= !put(w->pass, sizeof(w->pass), v);
         } else if (!strcmp(f, "hid")) {
             w->hidden = !strcmp(v, "1");
+        } else if (!strcmp(f, "keep")) {
+            w->keep = !strcmp(v, "1");
         } else if (!strcmp(f, "ip") && sn_ip4_parse(v, &w->ip) == SN_IP4_OK) {
             continue;
         } else if (f[0]) {
@@ -222,8 +225,19 @@ bool sn_wifilist_set_ip(sn_wifilist_t *l, const char *ssid, const sn_ip4_t *ip)
         return false;
     }
     drop_more(&l->net[i], "ip");        /* one in a format this version can't read */
-    l->net[i].ip = on ? *ip : (sn_ip4_t){0};
+    sn_ip4_t *was = &l->net[i].ip;
+    l->net[i].keep &= on && ip->addr == was->addr && ip->gw == was->gw && ip->bits == was->bits;
+    *was = on ? *ip : (sn_ip4_t){0};
     return true;
+}
+
+bool sn_wifilist_set_keep(sn_wifilist_t *l, const char *ssid)
+{
+    int i = sn_wifilist_find(l, ssid);
+    if (i >= 0 && l->net[i].ip.bits) {
+        l->net[i].keep = true;
+    }
+    return i >= 0 && l->net[i].keep;
 }
 
 bool sn_wifilist_remove(sn_wifilist_t *l, const char *ssid)

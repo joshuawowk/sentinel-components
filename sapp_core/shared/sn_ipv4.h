@@ -27,7 +27,8 @@ typedef enum {
     SN_IP4_DNS,
 } sn_ip4_err_t;
 
-#define SN_IP4_TEXT_LEN 68  /* the longest text with its NUL */
+#define SN_IP4_TEXT_LEN 68  /* the longest text with its NUL, as sn_ip4_format() writes it */
+#define SN_IP4_IN_LEN   100 /* ... and as it is taken from a person: longer is refused, never cut */
 
 /* "192.168.1.50/24 192.168.1.1 1.1.1.1"; the mask also as 255.255.255.0. out is all zero unless it returns SN_IP4_OK. */
 sn_ip4_err_t sn_ip4_parse(const char *text, sn_ip4_t *out);
@@ -57,20 +58,21 @@ typedef enum {
 typedef enum {
     SN_ADDR_OFF = 0,        /* no fixed address, or not connected */
     SN_ADDR_CHECKING,
-    SN_ADDR_GOOD,           /* the gateway answered, or a person said to keep it */
+    SN_ADDR_GOOD,           /* the gateway answered */
     SN_ADDR_NO_GATEWAY,     /* said so, still asking */
     SN_ADDR_TRYING_AUTO,
     SN_ADDR_AUTO,           /* an automatic one instead, until the next connection */
-    SN_ADDR_ALONE,          /* neither a gateway nor DHCP: the fixed one stays */
+    SN_ADDR_ALONE,          /* the fixed one stays, without a gateway (no DHCP either, or to be kept); still asking */
 } sn_addr_phase_t;
 
 typedef struct {
     int64_t since;
     sn_addr_phase_t phase;
+    bool keep;              /* a person said to keep it: no notice, and never DHCP */
 } sn_addr_watch_t;
 
 /* The fixed address was set just now. */
-void sn_addr_start(sn_addr_watch_t *w, int64_t now_ms);
+void sn_addr_start(sn_addr_watch_t *w, int64_t now_ms, bool keep);
 sn_addr_act_t sn_addr_step(sn_addr_watch_t *w, int64_t now_ms, bool gateway_answers, bool have_lease);
 
 #ifdef __cplusplus

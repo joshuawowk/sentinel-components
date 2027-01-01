@@ -196,8 +196,27 @@ static void fresh(void)
 #define LEAVE(call) do { fresh(); if (!setjmp(s_out)) { call; } } while (0)
 #define STEPS(want) do { CHECK(!strcmp(s_steps, want)); if (strcmp(s_steps, want)) printf("  got: %s\n", s_steps); } while (0)
 
+/* What an app shows beside the time: whole and half hours, summer, and the days around New Year. */
+static void test_utc_offset(void)
+{
+    static const struct { const char *tz; time_t t; int min; } C[] = {
+        {"UTC0", 1798761600, 0}, {"CET-1CEST,M3.5.0,M10.5.0/3", 1798761600, 60}, {"CET-1CEST,M3.5.0,M10.5.0/3", 1814400000, 120},
+        {"<+0545>-5:45", 1798761600, 345}, {"NST3:30NDT,M3.2.0,M11.1.0", 1798761600, -210}, {"<+14>-14", 1798750000, 840},
+        {"<-11>11", 1798761600 + 3600, -660}, {"<+1245>-12:45<+1345>,M9.5.0/2:45,M4.1.0/3:45", 1798761600, 825},
+        {"<-02>2", 1830297600, -120},       /* 2028-01-01, and the next one in a leap year's end */
+        {"<+03>-3", 1861919999, 180}};
+    for (size_t i = 0; i < sizeof(C) / sizeof(C[0]); i++) {
+        setenv("TZ", C[i].tz, 1);
+        tzset();
+        CHECK(sapp_utc_offset_min(C[i].t) == C[i].min);
+    }
+    unsetenv("TZ");
+    tzset();
+}
+
 int main(void)
 {
+    test_utc_offset();
     LEAVE(sapp_return_to_launcher());
     STEPS(CAM "late app-saves erase-otadata " UI "delay restart " QUIET "cpu-reset");
     CHECK(fake_lp_store[15] == MARKER);     /* not under Sentinel: LP_STORE15 is not ours */

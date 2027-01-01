@@ -75,11 +75,11 @@ static const char *run(int gw_at, int dhcp_ms, int keep_at, int *auto_at)
     static char log[64];
     sn_addr_watch_t w;
     int n = 0, switched = -1;
-    sn_addr_start(&w, 1000);
+    sn_addr_start(&w, 1000, false);
     *auto_at = -1;
     for (int t = 0; t <= 300000; t += 5000) {
         if (keep_at >= 0 && t >= keep_at && (w.phase == SN_ADDR_NO_GATEWAY)) {
-            w.phase = SN_ADDR_GOOD;
+            w.keep = true;
         }
         bool lease = switched >= 0 && dhcp_ms >= 0 && t - switched >= dhcp_ms;
         switch (sn_addr_step(&w, 1000 + t, gw_at >= 0 && t >= gw_at, lease)) {
@@ -102,7 +102,21 @@ static void test_watch(void)
     CHECK(!strcmp(run(30000, -1, -1, &at), "nG"));          /* said so, and then it came */
     CHECK(!strcmp(run(-1, 5000, -1, &at), "naA") && at == 60000);
     CHECK(!strcmp(run(-1, -1, -1, &at), "nafL") && at == 60000);
-    CHECK(!strcmp(run(-1, -1, 20000, &at), "nG"));          /* a person said to keep it */
+    CHECK(!strcmp(run(-1, -1, 20000, &at), "nL"));          /* a person said to keep it */
+    CHECK(!strcmp(run(100000, -1, -1, &at), "nafG"));       /* the router is back, long after both failed */
+    sn_addr_watch_t k;                                      /* kept from before: no notice, no DHCP */
+    sn_addr_start(&k, 0, true);
+    for (int t = 0; t < 300000; t += 5000) {
+        CHECK(sn_addr_step(&k, t, false, false) == SN_ADDR_NONE);
+    }
+    CHECK(k.phase == SN_ADDR_ALONE && sn_addr_step(&k, 300000, true, false) == SN_ADDR_NONE && k.phase == SN_ADDR_GOOD);
+    /* A longer text is refused, never cut: 192.168.1.253 must not become .25. */
+    char l[140];
+    sn_ip4_t a;
+    snprintf(l, sizeof(l), "192.168.1.50/24 192.168.1.1 %*s", SN_IP4_IN_LEN - 28 - 1, "192.168.1.253");
+    CHECK(strlen(l) == SN_IP4_IN_LEN - 1 && sn_ip4_parse(l, &a) == SN_IP4_OK && a.dns[0] == 0xC0A801FD);
+    snprintf(l, sizeof(l), "192.168.1.50/24 192.168.1.1 %*s", SN_IP4_IN_LEN - 28, "192.168.1.253");
+    CHECK(sn_ip4_parse(l, &a) == SN_IP4_TEXT && !a.bits);
     sn_addr_watch_t off = {0};
     CHECK(sn_addr_step(&off, 999999, false, false) == SN_ADDR_NONE);
 }

@@ -4,6 +4,7 @@
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 
 const els = {}, sent = [], asked = [];
+let refuse = '', signal = true;
 let answer = '', yes = true, up = true, api = {networks: [], max: 8};
 const make = tag => {
   const e = {tag, on: {}, dataset: {}, hidden: false, value: '', kids: [], textContent: '', classes: new Set(),
@@ -16,13 +17,13 @@ const body = make('body');
 const text = e => e.textContent + e.kids.map(text).join('|');
 const ctx = vm.createContext({
   document: {getElementById: $, createElement: make, body},
-  location: {host: 'tab5'}, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {}, console, AbortSignal,
+  location: {host: 'tab5'}, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {}, console, get AbortSignal() { return signal ? AbortSignal : {}; },
   WebSocket: class { close() {} },
   confirm: t => { asked.push(t); return yes; }, prompt: (t, v) => { asked.push(t); return answer === undefined ? v : answer; },
   fetch: async (path, o) => {
     if (!up) throw new Error('gone');
     const b = o.body && JSON.parse(o.body);
-    if (o.method === 'POST') { sent.push([path, b]); return {ok: true, status: 200, json: async () => ({})}; }
+    if (o.method === 'POST') { sent.push([path, b]); if (refuse) return {ok: false, status: 400, json: async () => ({error: refuse})}; return {ok: true, status: 200, json: async () => ({})}; }
     const j = path === '/api/v1/wifi' ? api : path === '/api/v1/status' ?
       {launcher: {version: '1'}, power: {}, wifi: {state: 'connected', ssid: 'home', ip: '1.2.3.4', rssi: -40}, tailnet: {state: 'off'}} : {};
     return {ok: true, status: 200, json: async () => j};
@@ -58,6 +59,23 @@ const li = i => $('nets').kids[i], button = (i, name) => li(i).kids[1].kids.find
   answer = '';
   await button(1, 'Address').on.click();
   assert.strictEqual(JSON.stringify(sent.pop()), '["/api/v1/wifi/address",{"ssid":"work","ip":""}]');
+
+  // An address the Tab5 refuses: its reason is on the page.
+  refuse = 'The gateway must be another address in the same network.';
+  answer = '10.0.0.2/24 10.9.0.1';
+  await button(1, 'Address').on.click();
+  await new Promise(r => setImmediate(r));
+  sent.pop();
+  assert.strictEqual($('note').textContent, refuse);
+  assert.ok(!$('note').hidden);
+  refuse = '';
+
+  // A browser without AbortSignal.timeout (Safari before 16): the page loads all the same.
+  signal = false;
+  $('nets').replaceChildren();
+  await ctx.t.loadNets();
+  assert.match(text(li(0)), /home/);
+  signal = true;
 
   // A launcher from before the fixed address: no word about it and no button.
   api = {max: 8, networks: [{ssid: 'home', connected: true}]};

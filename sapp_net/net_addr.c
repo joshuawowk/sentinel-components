@@ -5,6 +5,7 @@
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
 #include "esp_timer.h"
+#include "lwip/dns.h"
 #include "lwip/etharp.h"
 #include "lwip/netif.h"
 #include "net_addr.h"
@@ -36,6 +37,21 @@ void net_addr_info(const sn_ip4_t *ip, esp_netif_ip_info_t *out)
     };
 }
 
+/* On lwIP's task. ESP-IDF forgets the DNS servers of all interfaces when it starts one's DHCP client. */
+static esp_err_t dhcp_on(void *ctx)
+{
+    esp_netif_t *n = ctx, *def = esp_netif_get_default_netif();
+    ip_addr_t was[2];
+    for (int i = 0; i < 2; i++) {
+        was[i] = *dns_getserver((u8_t)i);
+    }
+    esp_err_t e = esp_netif_dhcpc_start(n);
+    for (int i = 0; def && def != n && i < 2; i++) {
+        dns_setserver((u8_t)i, &was[i]);
+    }
+    return e;
+}
+
 static void set_fixed(esp_netif_t *n, const sn_ip4_t *ip)
 {
     esp_netif_ip_info_t i;
@@ -44,34 +60,34 @@ static void set_fixed(esp_netif_t *n, const sn_ip4_t *ip)
     esp_err_t e = esp_netif_set_ip_info(n, &i);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "the fixed address was not set: %s", esp_err_to_name(e));
-        esp_netif_dhcpc_start(n);
+        esp_netif_tcpip_exec(dhcp_on, n);
         return;
     }
     dns_servers(n, ip);
 }
 
-static bool begin(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip)
+static bool begin(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip, bool keep)
 {
     a->netif = netif && ip && ip->bits ? netif : NULL;
     if (a->netif) {
         char t[SN_IP4_TEXT_LEN];
         ESP_LOGI(TAG, "fixed address %s", sn_ip4_format(ip, t));
         a->ip = *ip;
-        sn_addr_start(&a->w, ms());
+        sn_addr_start(&a->w, ms(), keep);
     }
     return a->netif != NULL;
 }
 
-void net_addr_up(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip)
+void net_addr_up(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip, bool keep)
 {
-    if (begin(a, netif, ip)) {
+    if (begin(a, netif, ip, keep)) {
         set_fixed(netif, ip);
     }
 }
 
-void net_addr_watch(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip)
+void net_addr_watch(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip, bool keep)
 {
-    if (begin(a, netif, ip)) {
+    if (begin(a, netif, ip, keep)) {
         dns_servers(netif, ip);
     }
 }
@@ -79,7 +95,7 @@ void net_addr_watch(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip)
 void net_addr_down(net_addr_t *a)
 {
     if (a->netif) {
-        esp_netif_dhcpc_start(a->netif);
+        esp_netif_tcpip_exec(dhcp_on, a->netif);
         a->netif = NULL;
         a->w = (sn_addr_watch_t){0};
     }
@@ -106,7 +122,7 @@ sn_addr_act_t net_addr_tick(net_addr_t *a)
         return SN_ADDR_NONE;
     }
     bool gw = false, lease = false;
-    if (a->w.phase == SN_ADDR_CHECKING || a->w.phase == SN_ADDR_NO_GATEWAY) {
+    if (a->w.phase == SN_ADDR_CHECKING || a->w.phase == SN_ADDR_NO_GATEWAY || a->w.phase == SN_ADDR_ALONE) {
         gw = esp_netif_tcpip_exec(ask_gateway, a) == ESP_OK;
     } else if (a->w.phase == SN_ADDR_TRYING_AUTO) {
         esp_netif_ip_info_t i;
@@ -120,7 +136,7 @@ sn_addr_act_t net_addr_tick(net_addr_t *a)
         break;
     case SN_ADDR_GO_AUTO:
         ESP_LOGW(TAG, "no gateway: an automatic address for this connection");
-        esp_netif_dhcpc_start(a->netif);
+        esp_netif_tcpip_exec(dhcp_on, a->netif);
         break;
     case SN_ADDR_GO_FIXED:
         ESP_LOGW(TAG, "no DHCP server either: back to the fixed address");

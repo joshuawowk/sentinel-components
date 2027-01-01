@@ -53,6 +53,7 @@ static void add_nets(int n, bool ip, int eap)
         A("pass", 64);
         A("hid", 1);
         if (ip) {
+            A("keep", 1);
             A("ip", 66);        /* 255.255.255.255/32 and three more addresses */
         }
         for (size_t e = 0; i < eap && e < sizeof(E) / sizeof(E[0]); e++) {
@@ -76,7 +77,7 @@ static void test_where(void)
     CHECK(later > 0 && later <= (int)SN_REMOTE_AT);         /* the old block has room for the coming settings */
     S.n = 0; add_settings(false); add_nets(8, false, 0); int one174 = size_of();
     S.n = 0; add_settings(true); add_nets(8, true, 0); int one = size_of();
-    CHECK(one <= (int)SN_REMOTE_AT && one > (int)SN_REMOTE_AT - 16);    /* full to the last bytes */
+    CHECK(one > (int)SN_REMOTE_AT && sn_shared_encode(S.kv, S.n, b, SN_REMOTE_AT) == -1);       /* no room beside them */
     S.n = 0; add_settings(true); add_nets(8, true, 2); int one_eap = size_of();
     CHECK(sn_shared_encode(S.kv, S.n, b, SN_REMOTE_AT) == -1);          /* does not fit below web control's record */
     S.n = 0; add_nets(8, false, 0); int own174 = size_of();
@@ -265,6 +266,18 @@ static void test_ip(void)
     n = sn_wifilist_encode(&m, b, sizeof(b), &left);
     CHECK(sn_wifilist_decode(b, (size_t)n, &m) && m.net[0].ip.bits == 24);
     CHECK(sn_shared_get(b, (size_t)n, "wn0_min", v, sizeof(v)) && sn_shared_get(b, (size_t)n, "wn0_eap", v, sizeof(v)));
+    /* "Keep it" is written, read again, and ends with the address, not with another DNS server. */
+    uint8_t kb[SN_WIFI_SIZE];
+    CHECK(!sn_wifilist_set_keep(&l, "nowhere") && sn_wifilist_set_keep(&l, "home"));
+    int kn = sn_wifilist_encode(&l, kb, sizeof(kb), NULL);
+    CHECK(kn > 0 && sn_wifilist_decode(kb, (size_t)kn, &l) && l.net[1].keep && !l.net[1].more_len);
+    sn_ip4_t other = l.net[1].ip;
+    other.dns[0] = 0x01010101;
+    CHECK(sn_wifilist_set_ip(&l, "home", &other) && l.net[1].keep);
+    other.addr ^= 1;
+    CHECK(sn_wifilist_set_ip(&l, "home", &other) && !l.net[1].keep);
+    CHECK(sn_wifilist_set_keep(&l, "home") && sn_wifilist_set_ip(&l, "home", NULL) && !l.net[1].keep);
+    CHECK(!sn_wifilist_set_keep(&l, "home"));
 }
 
 /* A slow network is left only for another saved one that the scan showed. */

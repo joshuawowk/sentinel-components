@@ -14,11 +14,12 @@ typedef struct {
 } net_addr_t;
 
 /* On WIFI_EVENT_STA_CONNECTED, after ESP-IDF's handler has started DHCP: this address instead, and watch over it. Not earlier: an
- * interface that is up reports it at once, which would count for the network before. ip with bits 0: nothing to do. */
-void net_addr_up(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip);
+ * interface that is up reports it at once, which would count for the network before. ip with bits 0: nothing to do.
+ * keep: it stays also when the gateway does not answer. */
+void net_addr_up(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip, bool keep);
 /* The same when the interface came up with the address already: its DNS servers, and the watch. */
-void net_addr_watch(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip);
-/* After the network is gone: DHCP for the next one. */
+void net_addr_watch(net_addr_t *a, esp_netif_t *netif, const sn_ip4_t *ip, bool keep);
+/* After the network is gone: DHCP for the next one. The DNS servers of another interface that carries the traffic stay. */
 void net_addr_down(net_addr_t *a);
 /* Every few seconds while a->netif is set. It has done what it returns. */
 sn_addr_act_t net_addr_tick(net_addr_t *a);

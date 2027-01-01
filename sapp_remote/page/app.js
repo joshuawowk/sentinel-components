@@ -19,7 +19,7 @@ async function call(path, opts = {}) {
   }
   if (o.method !== 'GET' && csrf) o.headers['X-CSRF-Token'] = csrf;
   // A Tab5 that is gone answers nothing at all: without a limit the page would wait for minutes.
-  if (opts.file === undefined && o.method === 'GET') o.signal = AbortSignal.timeout(6000);
+  if (opts.file === undefined && o.method === 'GET' && AbortSignal.timeout) o.signal = AbortSignal.timeout(6000);
   const r = await fetch(path, o);
   let j = {};
   try { j = await r.json(); } catch (e) { /* not JSON */ }
@@ -78,7 +78,7 @@ function live() {
   s.last = Date.now();
   s.onopen = () => {
     s.opened = Date.now();
-    s.dog = setInterval(() => { if (Date.now() - s.last > 12000) { misses++; lost(s); } }, 2000);
+    s.dog = setInterval(() => { if (Date.now() - s.last > 15000) { misses++; lost(s); } }, 2000);
   };
   s.onmessage = e => {
     s.last = Date.now();
