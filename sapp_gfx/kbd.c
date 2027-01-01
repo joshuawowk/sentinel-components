@@ -197,6 +197,7 @@ static struct {
     lv_obj_t *obj;
     gfx_kbd_raw_fn_t fn;
     void *arg;
+    bool own;           /* a full-screen header's button: what is typed there is no secret */
 } s_raw[MAX_RAW];
 static unsigned s_raw_refused;          /* gfx_kbd_set_raw() calls that found no slot (said once) */
 
@@ -250,7 +251,17 @@ void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg)
     }
     s_raw[i].fn = fn;
     s_raw[i].arg = arg;
+    s_raw[i].own = false;
     s_dirty = true;
+}
+
+void gfx_kbd_set_raw_own(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg)
+{
+    gfx_kbd_set_raw(obj, fn, arg);
+    int i = fn ? raw_find(obj) : -1;
+    if (i >= 0) {
+        s_raw[i].own = true;
+    }
 }
 
 /* ------------------------------------------------------------ focus targets */
@@ -328,7 +339,8 @@ static bool is_secret(lv_obj_t *o)
  * a terminal, another computer's screen), where nobody can tell which of them are a password. */
 static bool keys_secret(lv_obj_t *o)
 {
-    return o && (is_secret(o) || raw_find(o) >= 0);
+    int i = raw_find(o);
+    return o && (is_secret(o) || (i >= 0 && !s_raw[i].own));
 }
 
 static int64_t s_secret_us;     /* when such a key was last typed (esp_timer) */
