@@ -12,6 +12,7 @@
 #include "gfx.h"
 #include "gfx_theme.h"
 #include "gfx_priv.h"
+#include "gfx_kbd.h"
 #include "lvgl_private.h"       /* lv_obj_get_ext_draw_size(): the room the header draws in below itself */
 
 #define SLIDE_MS 180            /* the header's slide in from above */
@@ -179,7 +180,7 @@ static void raw_all(fs_t *s, bool on)
             if (on && !has_cb(b, button_clicked)) {
                 lv_obj_add_event_cb(b, button_clicked, LV_EVENT_CLICKED, s);  /* after the button's own */
             }
-            gfx_kbd_set_raw(b, on ? raw_key : NULL, on ? s : NULL);
+            gfx_kbd_set_raw_own(b, on ? raw_key : NULL, on ? s : NULL);
             if (on) {
                 /* The focus ring, as kbd.c draws it, but shown whatever showed the header: kbd.c hides its
                  * ring after a touch and draws none with no keyboard attached, and the header is where

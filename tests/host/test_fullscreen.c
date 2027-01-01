@@ -38,7 +38,16 @@ uint8_t board_kbd_version(void) { return 0; }
 uint8_t board_kbd_mode_found(void) { return 0; }
 uint32_t board_kbd_connects(void) { return 0; }
 uint32_t board_kbd_events(void) { return 0; }
-int board_kbd_history(board_kbd_event_t *out, uint32_t *age_ms, int max) { (void)out; (void)age_ms; (void)max; return 0; }
+static uint32_t s_key_age;              /* of the one key in the history, an 'a'; 0: none */
+int board_kbd_history(board_kbd_event_t *out, uint32_t *age_ms, int max)
+{
+    if (!s_key_age || max < 1) {
+        return 0;
+    }
+    out[0] = (board_kbd_event_t){.keycode = 0x04};
+    age_ms[0] = s_key_age;
+    return 1;
+}
 void console_register(const char *name, const char *help, console_fn_t fn) { (void)name; (void)help; (void)fn; }
 void console_ok(const char *fmt, ...) { (void)fmt; }
 void console_err(const char *fmt, ...) { (void)fmt; }
@@ -768,6 +777,32 @@ static const char *kbd_status(void)
     return s_console;
 }
 
+/* The header's buttons take raw keys too, but what is typed there is no secret; what the view got before is. */
+static bool takes_all(lv_obj_t *o, uint8_t usage, uint8_t mod, void *arg)
+{
+    (void)o; (void)usage; (void)mod; (void)arg;
+    return true;
+}
+
+static void test_kbd_shows_header_keys(void)
+{
+    int64_t was = s_secret_us;
+    make_view();
+    gfx_fullscreen_peek(s_bar);
+    wait_ms(300);
+    s_secret_us = INT64_MIN / 2;
+    s_key_age = 1;
+    CHECK(gfx_fullscreen_shown(s_bar) && raw_find(lv_group_get_focused(s_group)) >= 0);
+    CHECK(strstr(kbd_status(), "code 0x04") && !strstr(s_console, "hidden:"));
+    s_secret_us = esp_timer_get_time();                     /* the view had a key just now */
+    CHECK(!strstr(kbd_status(), "code 0x04") && strstr(s_console, "hidden:"));
+    s_secret_us = INT64_MIN / 2;
+    gfx_kbd_set_raw(lv_group_get_focused(s_group), takes_all, NULL);      /* an app's own */
+    CHECK(!strstr(kbd_status(), "code 0x04") && strstr(s_console, "hidden:"));
+    s_key_age = 0;
+    s_secret_us = was;
+}
+
 static void test_status_says_the_ring_is_drawn(void)
 {
     make_view();
@@ -792,7 +827,7 @@ int main(void)
     lv_indev_set_display(s_ptr_indev, disp);
     gfx_kbd_init(disp);
 
-    void (*cases[])(void) = {test_hidden_at_start, test_status_says_the_ring_is_drawn, test_esc_esc_leaves, test_esc_enter_leaves, test_tap_tap_leaves,
+    void (*cases[])(void) = {test_hidden_at_start, test_status_says_the_ring_is_drawn, test_kbd_shows_header_keys, test_esc_esc_leaves, test_esc_enter_leaves, test_tap_tap_leaves,
                              test_tap_picture_hides, test_other_key_hides, test_timeout, test_app_button, test_peek,
                              test_not_in_front, test_delete, test_leave_deletes_view, test_peek_finger_down,
                              test_view_is_screen, test_touch_modes, test_esc_back, test_video_rows, test_ring, test_ring_no_keyboard, test_header_clear_of_window, test_six_buttons,

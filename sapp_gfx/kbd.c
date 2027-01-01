@@ -197,6 +197,7 @@ static struct {
     lv_obj_t *obj;
     gfx_kbd_raw_fn_t fn;
     void *arg;
+    bool own;           /* a full-screen header's button: what is typed there is no secret */
 } s_raw[MAX_RAW];
 static unsigned s_raw_refused;          /* gfx_kbd_set_raw() calls that found no slot (said once) */
 
@@ -250,7 +251,17 @@ void gfx_kbd_set_raw(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg)
     }
     s_raw[i].fn = fn;
     s_raw[i].arg = arg;
+    s_raw[i].own = false;
     s_dirty = true;
+}
+
+void gfx_kbd_set_raw_own(lv_obj_t *obj, gfx_kbd_raw_fn_t fn, void *arg)
+{
+    gfx_kbd_set_raw(obj, fn, arg);
+    int i = fn ? raw_find(obj) : -1;
+    if (i >= 0) {
+        s_raw[i].own = true;
+    }
 }
 
 /* ------------------------------------------------------------ focus targets */
@@ -324,7 +335,15 @@ static bool is_secret(lv_obj_t *o)
 #endif
 }
 
-static int64_t s_secret_us;     /* when a key last went to a password field (esp_timer) */
+/* Keys that `kbd` must not print: those of a password field, and all of a control that takes every key (gfx_kbd_set_raw():
+ * a terminal, another computer's screen), where nobody can tell which of them are a password. */
+static bool keys_secret(lv_obj_t *o)
+{
+    int i = raw_find(o);
+    return o && (is_secret(o) || (i >= 0 && !s_raw[i].own));
+}
+
+static int64_t s_secret_us;     /* when such a key was last typed (esp_timer) */
 
 static bool is_keyboard(lv_obj_t *o)
 {
@@ -1722,7 +1741,7 @@ static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     }
     board_kbd_event_t ev;
     while (next_press(&ev)) {
-        if (s_group && is_secret(lv_group_get_focused(s_group))) {
+        if (s_group && keys_secret(lv_group_get_focused(s_group))) {
             s_secret_us = esp_timer_get_time();     /* `kbd` hides this key and the ones before */
         }
         uint32_t key = handle(ev);
@@ -1927,9 +1946,9 @@ static void cmd_kbd(int argc, char **argv)
             console_err("keyboard not present");
             return;
         }
-        /* The keyboard's HID registers hold the key that is down: not one typed into a password. */
+        /* The keyboard's HID registers hold the key that is down: not a secret one. */
         gfx_lock();
-        bool in_secret = s_group && is_secret(lv_group_get_focused(s_group));
+        bool in_secret = s_group && keys_secret(lv_group_get_focused(s_group));
         gfx_unlock();
         if (in_secret) {
             hid[0] = hid[1] = 0;
@@ -1972,7 +1991,7 @@ static void cmd_kbd(int argc, char **argv)
     bool ring = f && lv_obj_get_style_outline_width(f, LV_PART_MAIN) > 0 &&
                 lv_obj_get_style_outline_opa(f, LV_PART_MAIN) > LV_OPA_TRANSP;
     bool secret = is_secret(f);
-    int64_t secret_us = secret ? INT64_MAX : s_secret_us;
+    int64_t secret_us = keys_secret(f) ? INT64_MAX : s_secret_us;
     if (f) {
         lv_area_t a;
         lv_obj_get_coords(f, &a);
@@ -2000,7 +2019,7 @@ static void cmd_kbd(int argc, char **argv)
     for (int i = 0; i < n; i++) {
         char nb[8];
         if (now - (int64_t)age[i] * 1000 <= secret_us) {
-            console_line("key (hidden: a password field had the keys) %u ms ago", (unsigned)age[i]);
+            console_line("key (hidden: for a password field or a control that takes every key) %u ms ago", (unsigned)age[i]);
             continue;
         }
         console_line("key %-9s code 0x%02x mod 0x%02x %u ms ago", key_name(&ev[i], nb, sizeof(nb)), ev[i].keycode,
