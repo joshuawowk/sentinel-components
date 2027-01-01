@@ -42,7 +42,15 @@ uint8_t board_kbd_version(void) { return 0; }
 uint8_t board_kbd_mode_found(void) { return 0; }
 uint32_t board_kbd_connects(void) { return 0; }
 uint32_t board_kbd_events(void) { return 0; }
-int board_kbd_history(board_kbd_event_t *out, uint32_t *age_ms, int max) { (void)out; (void)age_ms; (void)max; return 0; }
+static int s_hist_n;                /* keys in the history: all 'a', now */
+int board_kbd_history(board_kbd_event_t *out, uint32_t *age_ms, int max)
+{
+    for (int i = 0; i < s_hist_n && i < max; i++) {
+        out[i] = (board_kbd_event_t){.keycode = 0x04};
+        age_ms[i] = 1;
+    }
+    return s_hist_n < max ? s_hist_n : max;
+}
 void console_register(const char *name, const char *help, console_fn_t fn) { (void)name; (void)help; (void)fn; }
 static char s_console[512];         /* every console_line() since the test cleared it */
 void console_ok(const char *fmt, ...) { (void)fmt; }
@@ -2698,6 +2706,23 @@ static void test_marked_key_readers(void)
     }
 }
 
+/* `kbd` prints no key that went to a control with raw keys: it may be a password for another computer. */
+static void test_raw_keys_hidden(void)
+{
+    lv_obj_t *b[2], *ta;
+    marked_page(b, &ta);
+    s_hist_n = 1;
+    s_secret_us = -1000000;             /* no secret key so far: the clock here starts at 0 */
+    CHECK(strstr(kbd_status(), "code 0x04") && !strstr(kbd_status(), "hidden:"));
+    gfx_kbd_set_raw(b[0], raw_hands_back, NULL);
+    CHECK(!strstr(kbd_status(), "code 0x04") && strstr(kbd_status(), "hidden:"));
+    gfx_kbd_set_raw(b[0], NULL, NULL);
+    CHECK(strstr(kbd_status(), "code 0x04"));
+    s_hist_n = 0;
+    lv_obj_clean(lv_screen_active());
+    sync_group();
+}
+
 /* A dialog opened with a tap on a default button of the app's: the first Enter shows the ring, the second answers.
  * Opened with a key, the ring is there and one Enter answers. A dialog with a field: Enter is the field's OK at once. */
 static void test_marked_dialog(void)
@@ -2940,7 +2965,7 @@ int main(void)
                              test_return_switch_and_dialog, test_return_away_ends, test_return_keys_over_tabs, test_return_dialog_field_stays,
                              test_return_dialog_to_back, test_return_keyboard_away, test_return_touch_only,
                              test_marked_after_tap, test_marked_by_moving, test_marked_space_held, test_marked_text_field,
-                             test_marked_key_readers, test_marked_dialog, test_marked_esc, test_marked_values,
+                             test_marked_key_readers, test_raw_keys_hidden, test_marked_dialog, test_marked_esc, test_marked_values,
                              test_marked_dropdown, test_marked_matrix, test_marked_scrolled_away,
                              test_marked_full_screen_view, test_marked_remote,
     };
