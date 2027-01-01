@@ -19,7 +19,7 @@ async function call(path, opts = {}) {
   }
   if (o.method !== 'GET' && csrf) o.headers['X-CSRF-Token'] = csrf;
   // A Tab5 that is gone answers nothing at all: without a limit the page would wait for minutes.
-  if (opts.file === undefined && o.method === 'GET') o.signal = AbortSignal.timeout(8000);
+  if (opts.file === undefined && o.method === 'GET') o.signal = AbortSignal.timeout(6000);
   const r = await fetch(path, o);
   let j = {};
   try { j = await r.json(); } catch (e) { /* not JSON */ }
@@ -78,7 +78,7 @@ function live() {
   s.last = Date.now();
   s.onopen = () => {
     s.opened = Date.now();
-    s.dog = setInterval(() => { if (Date.now() - s.last > 15000) lost(s); }, 3000);
+    s.dog = setInterval(() => { if (Date.now() - s.last > 12000) { misses++; lost(s); } }, 2000);
   };
   s.onmessage = e => {
     s.last = Date.now();
@@ -291,6 +291,7 @@ async function gotStatus(s, withApps) {
   if (misses > 1) {             // back after a restart or an app: the notes are old, the list may be too
     note('');
     withApps = true;
+    netsFor = null;
   }
   misses = 0;
   lastOk = Date.now();
@@ -311,8 +312,9 @@ async function gotStatus(s, withApps) {
   renderStatus(s);
   if (mode === 'launcher' && !ws && !wsTimer) live();
   const w = s.wifi || {};
-  if (mode === 'launcher' && netsFor !== `${w.state} ${w.ssid} ${w.ip}`) {
-    netsFor = `${w.state} ${w.ssid} ${w.ip}`;
+  const nets = `${w.state} ${w.ssid} ${w.ip} ${Math.floor(Date.now() / 30000)}`;      // it can change on the Tab5 too
+  if (mode === 'launcher' && netsFor !== nets) {
+    netsFor = nets;
     loadNets();
   }
   if (withApps && mode === 'launcher') await loadApps();
@@ -334,20 +336,20 @@ async function loadNets() {
   const nets = r.j.networks || [];
   $('wn').textContent = nets.length ? `${nets.length} of ${r.j.max} saved, the one used last first.` : 'No saved network.';
   $('nets').replaceChildren(...nets.map(n => {
-    const li = el('li');
-    const t = el('div', 'grow');
-    t.append(el('b', '', n.ssid));
-    t.append(el('span', 'muted', [n.connected ? 'connected' : '', 'ip' in n ? (n.ip ? `fixed address ${n.ip}` : 'automatic address') : '',
-                                  n.note || ''].filter(Boolean).join(', ')));
-    li.append(t);
+    const li = el('li'), t = el('div', 't'), nm = el('div', 'n', n.ssid), bs = el('div', 'b');
+    if (n.connected) nm.append(el('span', 'tag', 'connected'));
+    t.append(nm);
+    if ('ip' in n) t.append(el('div', 'v', n.ip ? `Fixed address ${n.ip}` : 'Automatic address'));
+    if (n.note) t.append(el('div', 'v', n.note));
     if ('ip' in n) {
       const a = el('button', 'ghost', 'Address');
       a.addEventListener('click', () => netAddress(n));
-      li.append(a);
+      bs.append(a);
     }
     const f = el('button', 'ghost', 'Forget');
     f.addEventListener('click', () => netForget(n));
-    li.append(f);
+    bs.append(f);
+    li.append(t, bs);
     return li;
   }));
 }
