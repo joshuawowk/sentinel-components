@@ -12,4 +12,4 @@ project(sentinel-components-build-all)
 idf_build_get_property(elf EXECUTABLE)
 add_custom_command(TARGET ${elf} POST_BUILD VERBATIM
                    COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DELF=$<TARGET_FILE:${elf}>
-                           -P ${CMAKE_CURRENT_LIST_DIR}/check_camera_wraps.cmake)
+                           -DMAP=${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.map -P ${CMAKE_CURRENT_LIST_DIR}/check_camera_wraps.cmake)
