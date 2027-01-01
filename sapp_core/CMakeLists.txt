@@ -1,4 +1,4 @@
-idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "random.c" "authlock.c" "sdcfg.c" "app_info.c" "handoff.c" "hwloop_trap.S" "shared/sn_shared.c" "shared/sn_wifilist.c" "shared/sn_handoff.c" "shared/sn_webauth.c" "shared/sn_drbg.c"
+idf_component_register(SRCS "sapp.c" "console.c" "settings.c" "crashlog.c" "sn_logring.c" "cmds_core.c" "auth.c" "random.c" "authlock.c" "sdcfg.c" "app_info.c" "handoff.c" "hwloop_trap.S" "shared/sn_shared.c" "shared/sn_wifilist.c" "shared/sn_ipv4.c" "shared/sn_time.c" "shared/sn_handoff.c" "shared/sn_webauth.c" "shared/sn_drbg.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "shared"
                        REQUIRES esp_system

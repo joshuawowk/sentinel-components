@@ -156,6 +156,8 @@ const esp_app_desc_t *esp_app_get_description(void) { static const esp_app_desc_
 esp_err_t esp_register_shutdown_handler(void (*fn)(void)) { (void)fn; return ESP_OK; }
 int esp_reset_reason(void) { return 0; }
 esp_err_t cfg_init(void) { return ESP_OK; }
+bool cfg_get_shared(const char *key, char *out, size_t len) { (void)key; (void)out; (void)len; return false; }
+bool cfg_is_shared(const char *key) { (void)key; return false; }
 bool cfg_get_str(const char *k, char *o, size_t n) { (void)k; (void)o; (void)n; return false; }
 void logring_init(void) {}
 void crashlog_persist(void) {}

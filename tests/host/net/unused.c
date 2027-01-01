@@ -16,3 +16,4 @@ U(net_c5_start) U(net_eth_ip) U(net_eth_state) U(net_extra_addr) U(net_extra_bes
 U(net_extra_live) U(net_extra_mdns) U(net_extra_netif) U(vTaskDelete)
 U(xEventGroupCreate) U(xEventGroupWaitBits) U(xSemaphoreCreateMutex) U(xSemaphoreGive) U(xSemaphoreTake)
 U(xTaskCreate) U(heap_caps_malloc) U(heap_caps_calloc) U(net_c5_state) U(sapp_networks_get)
+U(net_addr_down) U(net_addr_info) U(net_addr_note) U(net_addr_tick) U(net_addr_up) U(net_addr_watch) U(sn_ntp_ok)

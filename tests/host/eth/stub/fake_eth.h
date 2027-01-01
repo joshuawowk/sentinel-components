@@ -64,6 +64,7 @@ typedef struct { uint32_t addr; } esp_ip4_addr_t;
 #define IPSTR "%d.%d.%d.%d"
 #define IP2STR(a) (int)((a)->addr & 255), (int)((a)->addr >> 8 & 255), (int)((a)->addr >> 16 & 255), (int)((a)->addr >> 24)
 typedef struct esp_netif_obj esp_netif_t;
+typedef struct { struct { unsigned addr; } ip, netmask, gw; } esp_netif_ip_info_t;
 typedef struct { struct { esp_ip4_addr_t ip; } ip_info; esp_netif_t *esp_netif; } ip_event_got_ip_t;
 typedef struct esp_netif_driver_base_s {
     esp_err_t (*post_attach)(esp_netif_t *netif, void *h);

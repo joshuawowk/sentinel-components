@@ -103,6 +103,7 @@ static const char *s_ssid = "";
 const char *net_ssid(void) { return s_ssid; }
 void net_ip(char out[16]) { out[0] = 0; }
 void net_wifi_ip(char out[16]) { out[0] = 0; }
+void net_wifi_addr_note(char *out, size_t len) { (void)len; out[0] = 0; }
 bool net_wifi_link(net_wifi_link_t *out) { (void)out; return false; }
 const char *net_wifi_band(uint8_t channel) { return channel > 14 ? "5 GHz" : "2.4 GHz"; }
 const char *net_wifi_phy_name(uint8_t wifi_gen) { (void)wifi_gen; return "802.11ax"; }
