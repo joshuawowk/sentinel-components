@@ -772,10 +772,9 @@ static uint16_t hexcfg(const char *key, uint16_t def)
     return (*end || end == b || v > 0xFFFF) ? def : (uint16_t)v;
 }
 
-/* Into hid mode, or fido mode */
-static esp_err_t do_enter_device(bool fido)
+static esp_err_t do_enter_hid(void)
 {
-    if (s_mode != USBC_CONSOLE) {
+    if (s_mode == USBC_HID) {
         return ESP_OK;
     }
     /* The CDC console is off by default: the host computer would get a serial port to the
@@ -785,10 +784,8 @@ static esp_err_t do_enter_device(bool fido)
     s_rid_rel = s_cdc ? RID_REL : 0;
     s_inst_abs = s_cdc ? 1 : 2;
     s_dev_desc.idVendor = hexcfg("usb_vid", 0x303A);
-    uint16_t pid = fido ? (s_cdc ? (s_cfg.pid_fido_cdc ? s_cfg.pid_fido_cdc : 0x4015) : (s_cfg.pid_fido ? s_cfg.pid_fido : 0x4014))
-                   : s_cdc ? (s_cfg.pid_cdc ? s_cfg.pid_cdc : 0x4005) : (s_cfg.pid ? s_cfg.pid : 0x4004);
-    s_dev_desc.idProduct = fido ? pid : hexcfg("usb_pid", pid);
-    s_dev_desc.iSerialNumber = fido ? 0 : 3;
+    uint16_t pid = s_cdc ? (s_cfg.pid_cdc ? s_cfg.pid_cdc : 0x4005) : (s_cfg.pid ? s_cfg.pid : 0x4004);
+    s_dev_desc.idProduct = hexcfg("usb_pid", pid);
     if (s_cdc) {
         s_dev_desc.bDeviceClass = TUSB_CLASS_MISC;
         s_dev_desc.bDeviceSubClass = MISC_SUBCLASS_COMMON;
@@ -812,7 +809,7 @@ static esp_err_t do_enter_device(bool fido)
                  mac[4], mac[5]);
     }
 
-    ESP_LOGW(TAG, "USB-C becomes a %s (console moves to %s)", fido ? "security key" : "USB keyboard and mouse",
+    ESP_LOGW(TAG, "USB-C becomes a USB keyboard and mouse (console moves to %s)",
              s_cdc ? "the CDC port and the network" : "the network");
     vTaskDelay(pdMS_TO_TICKS(50));      /* let that line reach the USB-Serial-JTAG host */
     sapp_usb_c_to_otg();
@@ -824,10 +821,9 @@ static esp_err_t do_enter_device(bool fido)
         .descriptor = {.device = &s_dev_desc,
                        .string = s_strings,
                        .string_count = sizeof(s_strings) / sizeof(s_strings[0]),
-                       .full_speed_config = fido ? (s_cdc ? s_cfg_fido_cdc : s_cfg_fido) : s_cdc ? s_cfg_cdc : s_cfg_hid},
+                       .full_speed_config = s_cdc ? s_cfg_cdc : s_cfg_hid},
         .event_cb = on_usb_event,
     };
-    s_fido = fido;
     esp_err_t e = tinyusb_driver_install(&cfg);
     if (e != ESP_OK) {
         /* Swapping the PHYs back live left USB-Serial-JTAG enumerated but deaf (seen on the
@@ -846,8 +842,56 @@ static esp_err_t do_enter_device(bool fido)
             console_tp_add(&s_cdc_tp);
         }
     }
-    s_mode = fido ? USBC_FIDO : USBC_HID;
+    s_mode = USBC_HID;
     return ESP_OK;
+}
+
+/* fido mode: the same way as above, on its own, so that the keyboard mode stays as it was tested */
+static void do_enter_fido(void)
+{
+    if (s_mode != USBC_CONSOLE) {
+        return;
+    }
+    s_cdc = cfg_get_int("usb_cdc", 0) != 0;
+    s_dev_desc.idVendor = hexcfg("usb_vid", 0x303A);
+    s_dev_desc.idProduct = s_cdc ? (s_cfg.pid_fido_cdc ? s_cfg.pid_fido_cdc : 0x4015) : (s_cfg.pid_fido ? s_cfg.pid_fido : 0x4014);
+    s_dev_desc.iSerialNumber = 0;
+    s_dev_desc.bDeviceClass = s_cdc ? TUSB_CLASS_MISC : 0;
+    s_dev_desc.bDeviceSubClass = s_cdc ? MISC_SUBCLASS_COMMON : 0;
+    s_dev_desc.bDeviceProtocol = s_cdc ? MISC_PROTOCOL_IAD : 0;
+    strcpy(s_str_mfr, "Sentinel");
+    snprintf(s_str_prod, sizeof(s_str_prod), "%s", s_cfg.product ? s_cfg.product : sapp_info() ? sapp_info()->name : "Sentinel");
+
+    ESP_LOGW(TAG, "USB-C becomes a security key (console moves to %s)", s_cdc ? "the CDC port and the network" : "the network");
+    vTaskDelay(pdMS_TO_TICKS(50));      /* let that line reach the USB-Serial-JTAG host */
+    s_fido = true;
+    sapp_usb_c_to_otg();
+
+    tinyusb_config_t cfg = {
+        .port = TINYUSB_PORT_FULL_SPEED_0,
+        .phy = {.skip_setup = false, .self_powered = false},
+        .task = {.size = 6144, .priority = 5, .xCoreID = 1},
+        .descriptor = {.device = &s_dev_desc,
+                       .string = s_strings,
+                       .string_count = sizeof(s_strings) / sizeof(s_strings[0]),
+                       .full_speed_config = s_cdc ? s_cfg_fido_cdc : s_cfg_fido},
+        .event_cb = on_usb_event,
+    };
+    esp_err_t e = tinyusb_driver_install(&cfg);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "TinyUSB did not start: %s; restarting with USB-C as the console", esp_err_to_name(e));
+        do_enter_console();
+    }
+    if (s_cdc) {
+        tinyusb_config_cdcacm_t acm = {.cdc_port = TINYUSB_CDC_ACM_0, .callback_rx = cdc_rx};
+        if (tinyusb_cdcacm_init(&acm) == ESP_OK) {
+            s_cdc_tp.name = "usb-cdc";
+            s_cdc_tp.write = cdc_write;
+            s_cdc_tp.authed = false;
+            console_tp_add(&s_cdc_tp);
+        }
+    }
+    s_mode = USBC_FIDO;
 }
 
 /* Back to the USB-Serial-JTAG console: a restart, so that a wedged USB stack cannot
@@ -884,27 +928,28 @@ static void mode_task(void *arg)
         if (xQueueReceive(s_req, &r, portMAX_DELAY) != pdTRUE) {
             continue;
         }
-        if (r == REQ_HID || r == REQ_FIDO) {
-            do_enter_device(r == REQ_FIDO);
-        } else if (s_mode != USBC_CONSOLE) {
+        if (r == REQ_HID && s_mode != USBC_FIDO) {
+            do_enter_hid();
+        } else if (r == REQ_FIDO) {
+            do_enter_fido();
+        } else if (r == REQ_CONSOLE && s_mode != USBC_CONSOLE) {
             do_enter_console();
         }
     }
 }
 
-static esp_err_t enter_device(req_t r, int deadman_s)
+esp_err_t usbdev_enter_hid(int deadman_s)
 {
+    if (s_mode == USBC_FIDO) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (deadman_s > 0) {
         s_deadman_end_us = esp_timer_get_time() + (int64_t)deadman_s * 1000000;
         esp_timer_stop(s_deadman);
         esp_timer_start_once(s_deadman, (uint64_t)deadman_s * 1000000);
     }
+    req_t r = REQ_HID;
     return xQueueSend(s_req, &r, 0) == pdTRUE ? ESP_OK : ESP_FAIL;
-}
-
-esp_err_t usbdev_enter_hid(int deadman_s)
-{
-    return s_mode == USBC_FIDO ? ESP_ERR_INVALID_STATE : enter_device(REQ_HID, deadman_s);
 }
 
 esp_err_t usbdev_enter_fido(const usbhid_fido_t *cb, int deadman_s)
@@ -913,7 +958,13 @@ esp_err_t usbdev_enter_fido(const usbhid_fido_t *cb, int deadman_s)
         return ESP_ERR_INVALID_STATE;
     }
     s_fido_cb = cb;
-    return enter_device(REQ_FIDO, deadman_s);
+    if (deadman_s > 0) {
+        s_deadman_end_us = esp_timer_get_time() + (int64_t)deadman_s * 1000000;
+        esp_timer_stop(s_deadman);
+        esp_timer_start_once(s_deadman, (uint64_t)deadman_s * 1000000);
+    }
+    req_t r = REQ_FIDO;
+    return xQueueSend(s_req, &r, 0) == pdTRUE ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t usbdev_enter_console(void)
