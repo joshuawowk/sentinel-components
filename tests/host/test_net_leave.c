@@ -2,7 +2,7 @@
  * The way out of an app (net_stop_for_launch() in sapp_net/net.c, included to set its state): the
  * restart that follows must not call the ESP32-C6 after its power was cut, which cost 5 s on every
  * exit (issue 137), and the second radio must stay off the network it was told to leave. What the
- * fakes see is one string of steps.
+ * fakes see is one string of steps. Also which of two radios has a network's fixed address.
  */
 #include "t.h"
 #include "../../sapp_net/net.c"
@@ -84,7 +84,107 @@ static bool x_join(void *ctx, const char *ssid, const char *pass)
 }
 static void x_leave(void *ctx) { (void)ctx; step("c5-leave"); }
 static const net_extra_t s_x5 = {.name = "C5 Wi-Fi", .join = x_join, .leave = x_leave, .key = "c5"};
-const net_extra_t *net_extra_get(int id) { return id == 0 ? &s_x5 : NULL; }
+/* ... and as the C5 with this version's sapp_radio: it can come up with a fixed address. */
+static void x_fixed(void *ctx, const esp_netif_ip_info_t *ip) { (void)ctx; step(ip ? "c5-told" : "c5-told-dhcp"); }
+static int s_ifs[2];
+static esp_netif_t *const C6_IF = (esp_netif_t *)&s_ifs[0], *const C5_IF = (esp_netif_t *)&s_ifs[1];
+static const net_extra_t s_x6 = {.name = "C5 Wi-Fi", .join = x_join, .leave = x_leave, .fixed = x_fixed, .key = "c5",
+                                 .netif = (esp_netif_t *)&s_ifs[1]};
+static const net_extra_t *s_x = &s_x5;
+const net_extra_t *net_extra_get(int id) { return id == 0 ? s_x : NULL; }
+
+/* net_addr.c: who has the address. */
+static bool s_has[2], s_both, s_kept;
+static void has(esp_netif_t *n, bool on)
+{
+    s_has[n == C5_IF] = on;
+    s_both |= s_has[0] && s_has[1];
+}
+void net_addr_info(const sn_ip4_t *ip, esp_netif_ip_info_t *out) { (void)ip; (void)out; }
+void net_addr_up(net_addr_t *a, esp_netif_t *n, const sn_ip4_t *ip, bool keep)
+{
+    if (ip->bits) {
+        a->netif = n;
+        s_kept = keep;
+        step(n == C5_IF ? "c5-fixed" : "c6-fixed");
+        has(n, true);
+    }
+}
+void net_addr_watch(net_addr_t *a, esp_netif_t *n, const sn_ip4_t *ip, bool keep) { net_addr_up(a, n, ip, keep); }
+void net_addr_down(net_addr_t *a)
+{
+    if (a->netif) {
+        has(a->netif, false);
+        a->netif = NULL;
+    }
+}
+esp_netif_t *esp_netif_get_handle_from_ifkey(const char *k) { (void)k; return C6_IF; }
+bool cfg_get_shared(const char *key, char *out, size_t len) { (void)key; (void)len; out[0] = 0; return false; }
+int32_t cfg_get_int(const char *key, int32_t def) { (void)key; return def; }
+esp_err_t esp_netif_sntp_init(const esp_sntp_config_t *c) { (void)c; return ESP_OK; }
+esp_err_t esp_wifi_set_ps(int p) { (void)p; return ESP_OK; }
+/* The task that would store which radio got there. */
+BaseType_t xTaskCreate(void (*fn)(void *), const char *name, uint32_t stack, void *arg, unsigned prio, void *h)
+{
+    (void)fn, (void)name, (void)stack, (void)arg, (void)prio, (void)h;
+    return pdFALSE;
+}
+
+/* What the radios report. */
+static void c6_event(int32_t id)
+{
+    wifi_event_sta_disconnected_t d = {.reason = WIFI_REASON_ASSOC_LEAVE};
+    on_event(NULL, WIFI_EVENT, id, &d);
+}
+static void c6_ip(void)
+{
+    ip_event_got_ip_t e = {0};
+    on_event(NULL, IP_EVENT, IP_EVENT_STA_GOT_IP, &e);
+}
+static void c5_up(bool up)
+{
+    extra_ev_t e = {.id = 0, .up = up};
+    if (!up) {
+        has(C5_IF, false);                  /* the radio itself */
+    }
+    on_extra(NULL, NULL, 0, &e);
+}
+
+static void fresh(net_state_t st, bool dead)
+{
+    s_steps[0] = 0;
+    s_waited_ms = 0;
+    s_c6_on = s_handler = true;
+    s_c6_busy = false;
+    s_state = st;
+    s_dead = dead;
+    s_leaving = false;
+    s_want = st == NET_CONNECTED;
+    s_wx = -1;
+    s_np_x_on = false;
+    s_np_active = NP_NONE;
+    memset(&s_np, 0, sizeof(s_np));
+    strcpy(s_ssid, "net");
+}
+
+/* Two radios and one fixed address: never on both, and always on the one that stays. */
+static void two_radios(bool learned_x)
+{
+    fresh(NET_IDLE, false);
+    s_x = &s_x6;
+    s_mdns_started = false;
+    s_wx = 0;
+    s_want = true;
+    s_x_told = s_x_live = s_assoc = s_both = s_has[0] = s_has[1] = false;
+    s_addr.netif = s_addr_x.netif = NULL;
+    strcpy(s_fixed[0].ssid, "net");
+    s_fixed[0].ip.bits = 24;
+    s_fixed[0].keep = learned_x;
+    np_init(&s_np);
+    np_sync();
+    s_np.learned = learned_x ? NP_X : NP_C6;
+    np_do(np_start(&s_np, now_ms(), false));
+}
 
 EventBits_t xEventGroupSetBits(EventGroupHandle_t g, EventBits_t b) { (void)g; return b; }
 EventBits_t xEventGroupClearBits(EventGroupHandle_t g, EventBits_t b) { (void)g; return b; }
@@ -109,21 +209,60 @@ static bool named(const sapp_info_t *app, const char *host, const char *name)
     return !strcmp(s_mdns_host, host) && !strcmp(s_mdns_name, name);
 }
 
-static void fresh(net_state_t st, bool dead)
+
+static void test_two_radios(void)
 {
-    s_steps[0] = 0;
-    s_waited_ms = 0;
-    s_c6_on = s_handler = true;
-    s_c6_busy = false;
-    s_state = st;
-    s_dead = dead;
-    s_leaving = false;
-    s_want = st == NET_CONNECTED;
-    s_wx = -1;
-    s_np_x_on = false;
-    s_np_active = NP_NONE;
-    memset(&s_np, 0, sizeof(s_np));
-    strcpy(s_ssid, "net");
+    /* Both start at once. The C6 is to have it, so the C5 comes up without; it wins, and gets it when the C6 is off. */
+    two_radios(true);
+    CHECK(strstr(s_steps, "c5-told-dhcp c5-join"));
+    c6_event(WIFI_EVENT_STA_CONNECTED);
+    CHECK(s_has[0] && s_kept);
+    s_waited_ms += NP_SETTLE_MS + 1000;
+    np_do(np_replan(&s_np, now_ms()));
+    c5_up(true);
+    CHECK(!s_np.c6_on && s_np.carrier == NP_X && !s_has[1]);        /* told to leave, not gone yet */
+    c6_event(WIFI_EVENT_STA_DISCONNECTED);
+    CHECK(s_has[1] && !s_has[0]);
+
+    /* The C5's link drops and comes back: it asks for DHCP as it was told, and gets the address again. */
+    c5_up(false);
+    c5_up(true);
+    CHECK(s_has[1] && !s_both);
+
+    /* It loses the network for good: the C6 joins, and has it from the start or after the C5 is gone. */
+    c5_up(false);
+    s_waited_ms += NP_DOWN_GRACE_MS + 1000;
+    np_do(np_replan(&s_np, now_ms()));
+    CHECK(s_np.c6_on);
+    c6_event(WIFI_EVENT_STA_CONNECTED);
+    c6_ip();
+    CHECK(s_np.carrier == NP_C6 && s_has[0] && !s_has[1] && !s_both);
+
+    /* The C6 alone from the start, and its link fails: the C5 is told the address itself. The C5 then keeps it ... */
+    two_radios(false);
+    c6_event(WIFI_EVENT_STA_CONNECTED);
+    c6_ip();
+    CHECK(s_has[0] && !strstr(s_steps, "c5"));
+    on_link_failure(NULL, NULL, 0, NULL);
+    has(C6_IF, false);                      /* nothing is sent there any more */
+    CHECK(strstr(s_steps, "c5-told c5-join"));
+    c5_up(true);
+    CHECK(s_has[1] && !s_both);
+
+    /* ... while a C6 that joins beside it, because the C5 lost the network, waits for it. */
+    two_radios(false);
+    s_np.pick = NP_PIN_X;
+    np_do(np_replan(&s_np, now_ms()));
+    c5_up(true);
+    CHECK(strstr(s_steps, "c5-told c5-join") && s_has[1]);
+    s_np.pick = NP_AUTO;
+    c5_up(false);
+    s_waited_ms += NP_DOWN_GRACE_MS + 1000;
+    np_do(np_replan(&s_np, now_ms()));
+    c6_event(WIFI_EVENT_STA_CONNECTED);
+    CHECK(s_np.c6_on && !s_has[0]);         /* the C5 is still trying, and would come up with it */
+    c6_ip();
+    CHECK(s_np.carrier == NP_C6 && !s_np.x_on && s_has[0] && !s_both);
 }
 
 int main(void)
@@ -194,5 +333,6 @@ int main(void)
     CHECK(named(&(sapp_info_t){.name = "Sentinel TAK", .id = "tak"}, "sentinel-tak", "Sentinel TAK"));
     CHECK(named(NULL, "sentinel-tab5", "sentinel-tab5"));
     CHECK(named(&(sapp_info_t){.name = "", .id = ""}, "sentinel-tab5", "sentinel-tab5"));
+    test_two_radios();
     return DONE();
 }

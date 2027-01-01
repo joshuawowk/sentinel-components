@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "sn_time.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -312,23 +313,31 @@ void crashlog_persist(void);
 void handoff_load(void);
 void sapp_random_init(void);
 
-/* The time zone, when the app or the launcher (a shared setting) sets tz_h: whole hours from UTC.
- * An app that sets TZ itself afterwards overrides this. */
+/* The time zone, from the app's settings or the launcher's (sn_time.h): a rule with daylight saving (tz), or whole hours from
+ * UTC (tz_h). An app that sets TZ itself afterwards overrides this. */
 static void apply_tz(void)
 {
-    char v[8];
-    if (!cfg_get_str("tz_h", v, sizeof(v)) || !v[0]) {
-        return;
+    char own[2][SN_TZ_LEN] = {"", ""}, shared[2][SN_TZ_LEN] = {"", ""}, tz[SN_TZ_LEN];
+    static const char *const keys[] = {SN_TZ_KEY, "tz_h"};
+    for (int i = 0; i < 2; i++) {
+        cfg_get_shared(keys[i], shared[i], SN_TZ_LEN);
+        if (!cfg_is_shared(keys[i])) {
+            cfg_get_str(keys[i], own[i], SN_TZ_LEN);
+        }
     }
-    char *end;
-    long h = strtol(v, &end, 10);
-    if (*end || h < -12 || h > 14) {
-        return;
+    if (sn_tz_pick(own[0], own[1], shared[0], shared[1], tz)) {
+        setenv("TZ", tz, 1);
+        tzset();
     }
-    char tz[12];
-    snprintf(tz, sizeof(tz), "UTC%+ld", -h);     /* POSIX counts the other way: UTC+5 is 5 h behind */
-    setenv("TZ", tz, 1);
-    tzset();
+}
+
+int sapp_utc_offset_min(time_t t)
+{
+    struct tm l, g;
+    localtime_r(&t, &l);
+    gmtime_r(&t, &g);
+    int days = l.tm_year != g.tm_year ? (l.tm_year > g.tm_year ? 1 : -1) : l.tm_yday - g.tm_yday;
+    return (days * 24 + l.tm_hour - g.tm_hour) * 60 + l.tm_min - g.tm_min;
 }
 
 void sapp_set_info(const sapp_info_t *info)

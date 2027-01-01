@@ -96,6 +96,12 @@ int net_scan(net_ap_t *out, int max);
 esp_err_t net_connect(const char *ssid, const char *pass, int timeout_ms);
 /* Join a network whose password is known: the app's own, or one the launcher shares. ESP_ERR_NOT_FOUND: neither. */
 esp_err_t net_connect_saved(const char *ssid, int timeout_ms);
+
+/* A network can have a fixed address, set in the launcher (docs/shared-settings.md). One sentence when that is not in order: its
+ * gateway does not answer, or an automatic address is used instead. "" otherwise. Any task. */
+void net_wifi_addr_note(char *out, size_t len);
+/* One sentence when the time server has not answered for some minutes: which, and when the clock was last set. "" otherwise. Any task. */
+void net_time_note(char *out, size_t len);
 /* The names of the networks this app joins by itself, the one it tries first in front; returns their number. */
 int net_saved(char (*ssid)[33], int max);
 void net_forget(void);
@@ -156,6 +162,9 @@ typedef struct {
      * the count, or -1 when the radio cannot scan now. Blocks; called from net_scan()'s task. */
     int (*scan)(void *ctx, void (*add)(void *arg, const char *ssid, int8_t rssi, uint8_t channel, bool secure),
                 void *arg, uint32_t timeout_ms);
+    /* Optional: the fixed address the interface has to come up with, for the joins from now on; NULL: DHCP. Called before
+     * join(). Same rules as status(). Without it this radio always uses DHCP. */
+    void (*fixed)(void *ctx, const esp_netif_ip_info_t *ip);
 } net_extra_t;
 
 typedef struct {

@@ -222,6 +222,27 @@ static void test_adopt(void)
     CHECK(JOINS(a) == 0 && P.c6_on && !P.x_on);
 }
 
+/* A search of 100 s, asked every second: the next one starts 30 s after its end, not at once. */
+static void test_search_again(void)
+{
+    int64_t next = 0, started = -1, ended = 0;
+    int starts = 0;
+    for (int64_t t = 1000; t < 600000; t += 1000) {
+        bool searching = started >= 0 && t - started < 100000;
+        if (started >= 0 && t - started == 100000) {
+            ended = t;
+        }
+        if (np_search_now(&next, t, searching, true)) {
+            CHECK(!starts || t - ended >= NP_SEARCH_AGAIN_MS - 1000);
+            started = t;
+            starts++;
+        }
+    }
+    CHECK(starts == 5);
+    CHECK(!np_search_now(&next, 900000, false, false));
+    CHECK(np_search_now(&next, 900000, false, true));
+}
+
 int main(void)
 {
     test_search_due();
@@ -237,5 +258,6 @@ int main(void)
     test_c6_down_for_good();
     test_stop_and_restart();
     test_adopt();
+    test_search_again();
     return DONE();
 }

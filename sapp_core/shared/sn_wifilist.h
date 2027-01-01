@@ -17,11 +17,14 @@
  *   wnN_hid    "1": the network was not in a scan, so it is tried without having been seen
  *   wnN_sec    how to sign in, when it is more than a password. A reader that does not know the value never joins
  *              the network
+ *   wnN_ip     a fixed address, "address/bits gateway [dns [dns]]" (sn_ipv4.h); not there, or not readable: DHCP
+ *   wnN_keep   "1": a person said to keep that address although its gateway did not answer: no DHCP instead
  * Reserved for later versions:
- *   wnN_ip     a fixed address: "address/bits gateway dns dns"
+ *   wnN_ip6    a fixed IPv6 address
  *   wnN_min    the lowest security to accept. A reader that does not know it joins as before; that is why it is not
  *              in wnN_sec
- *   wnN_eap, wnN_id, wnN_user, wnN_ca, wnN_dom    WPA-Enterprise, with wnN_sec "eap"
+ *   wnN_eap, wnN_id, wnN_user, wnN_ca, wnN_dom    WPA-Enterprise, with wnN_sec "eap". Together at most about 440 bytes,
+ *              names included: an older version keeps SN_WIFI_MORE_LEN bytes of all that it does not know of a network
  * Rules for later versions:
  *   - Keys a version does not know stay with their network when it rewrites the list (sn_wifi_net_t, more).
  *   - wifi_ssid and wifi_pass always name a network with a password or an open one, never an Enterprise one: older
@@ -36,6 +39,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "sn_ipv4.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -56,6 +60,8 @@ typedef struct {
     char pass[SN_WIFI_PASS_LEN];        /* "": an open network */
     bool hidden;
     bool foreign;                       /* signs in in a way this version does not know: kept, never joined */
+    sn_ip4_t ip;                        /* bits 0: an automatic address */
+    bool keep;                          /* ... stays although its gateway does not answer */
     uint16_t more_len;
     char more[SN_WIFI_MORE_LEN];        /* its keys that this version does not know: field, NUL, value, NUL ... */
 } sn_wifi_net_t;
@@ -92,6 +98,13 @@ void sn_wifilist_known(sn_wifilist_t *l);
  * longest ago: its name goes to dropped ("" when none was; may be NULL). False: the name or the password
  * is too long, or there is no name; l is as before. */
 bool sn_wifilist_put(sn_wifilist_t *l, const char *ssid, const char *pass, bool hidden, char dropped[SN_WIFI_SSID_LEN]);
+
+/* Set a network's fixed address; ip NULL or with bits 0: automatic. Its place in the list stays. False when there is no such
+ * network, or the address is not a valid one. */
+bool sn_wifilist_set_ip(sn_wifilist_t *l, const char *ssid, const sn_ip4_t *ip);
+
+/* Keep its address although the gateway does not answer. Another address ends that. False when it has no fixed address. */
+bool sn_wifilist_set_keep(sn_wifilist_t *l, const char *ssid);
 
 /* False when there is no such network. */
 bool sn_wifilist_remove(sn_wifilist_t *l, const char *ssid);

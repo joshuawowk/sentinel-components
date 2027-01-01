@@ -5,6 +5,7 @@
  * and a reset or power cycle returns to the launcher. See docs/app-guidelines.md.
  */
 #pragma once
+#include <time.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
@@ -38,6 +39,10 @@ esp_err_t sapp_init(const sapp_info_t *info);
  * net_start() and sapp_remote_start(): net_start() takes the host name from it and keeps it, and without it every such app
  * is "sentinel-tab5" on the network. NULL changes nothing. Since v0.37.0. */
 void sapp_set_info(const sapp_info_t *info);
+
+/* Minutes that local time is ahead of UTC at t, daylight saving included. For an app that writes the offset down; to show a
+ * time, localtime_r() is enough. Do not compute it from the setting tz_h: that has whole hours only. */
+int sapp_utc_offset_min(time_t t);
 /* NULL before either of them. */
 const sapp_info_t *sapp_info(void);
 

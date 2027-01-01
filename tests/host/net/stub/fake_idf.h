@@ -74,6 +74,7 @@ esp_err_t esp_event_post(esp_event_base_t b, int32_t id, const void *d, size_t n
 
 /* esp_netif, SNTP, mDNS */
 typedef struct esp_netif_obj esp_netif_t;
+typedef struct { struct { unsigned addr; } ip, netmask, gw; } esp_netif_ip_info_t;
 typedef struct { uint32_t addr; } esp_ip4_addr_t;
 typedef struct { struct { esp_ip4_addr_t ip; } ip_info; } ip_event_got_ip_t;
 #define IP_EVENT_STA_GOT_IP 0

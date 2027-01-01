@@ -233,6 +233,15 @@ bool np_search_due(const np_t *p, bool x_usable, int64_t down_ms)
     return !np_slow(p, x_usable) || down_ms >= (x_usable ? NP_SEARCH_MS : NP_SEARCH_ALONE_MS);
 }
 
+bool np_search_now(int64_t *next, int64_t now_ms, bool searching, bool due)
+{
+    if (searching) {
+        *next = now_ms + NP_SEARCH_AGAIN_MS;
+        return false;
+    }
+    return due && now_ms >= *next;
+}
+
 bool np_hopeless(const np_t *p)
 {
     return p->want && np_active(p) == NP_NONE && !p->x_on && (p->c6_gave_up || !p->c6_on);

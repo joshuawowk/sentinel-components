@@ -94,6 +94,11 @@ bool np_hopeless(const np_t *p);
  * the second radio can join at all now; a C5 that is registered but not plugged in counts as trying (x_on) for ever. */
 /* Wanted and not up, but a radio may still get there: it waits for an address, or has not had its time. */
 bool np_slow(const np_t *p, bool x_usable);
+/* Whether to look for another network now: when it is due, and NP_SEARCH_AGAIN_MS after the last search has ended. Asked every
+ * second, also while one runs (`searching`): counted from its start, a long one would be followed by the next at once, and a
+ * slow network would not get its time in between. *next starts at 0. */
+#define NP_SEARCH_AGAIN_MS 30000
+bool np_search_now(int64_t *next, int64_t now_ms, bool searching, bool due);
 bool np_search_due(const np_t *p, bool x_usable, int64_t down_ms);
 
 #ifdef __cplusplus
