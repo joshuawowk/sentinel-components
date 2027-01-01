@@ -15,13 +15,15 @@ esp_err_t handoff_write_leaving(const char *app, const char *arg);
 struct fake_hp_sys HP_SYS_CLKRST;
 struct fake_lp_sys LP_SYS;
 struct fake_usj USB_SERIAL_JTAG;
-/* USB-C back to the console: for how long nothing pulled up, with the port already switched */
+/* USB-C back to the console: for how long the line was held low, with the port already switched */
 static uint32_t s_gone_us;
 void esp_rom_delay_us(uint32_t us)
 {
-    if (!USB_SERIAL_JTAG.conf0.usb_pad_enable && !LP_SYS.usb_ctrl.sw_usb_phy_sel && !LP_SYS.usb_ctrl.sw_hw_usb_phy_sel) {
+    if (USB_SERIAL_JTAG.conf0.pad_pull_override && USB_SERIAL_JTAG.conf0.dp_pulldown && !USB_SERIAL_JTAG.conf0.dp_pullup &&
+        USB_SERIAL_JTAG.conf0.usb_pad_enable && !LP_SYS.usb_ctrl.sw_usb_phy_sel && !LP_SYS.usb_ctrl.sw_hw_usb_phy_sel) {
         s_gone_us += us;
     }
+}
 }
 uint32_t fake_lp_store[16];
 
@@ -222,19 +224,34 @@ static void test_utc_offset(void)
     tzset();
 }
 
-/* The computer must see a USB device of the app's go, whichever way the app ends: nothing on the line for 20 ms */
+/* The computer must see a USB device of the app's go, whichever way the app ends: the line low for 20 ms, once */
+static bool usb_c_console(void)
+{
+    return !sapp_usb_c_is_otg() && USB_SERIAL_JTAG.conf0.usb_pad_enable == 1 && !USB_SERIAL_JTAG.conf0.pad_pull_override &&
+           !USB_SERIAL_JTAG.conf0.dp_pulldown && !USB_SERIAL_JTAG.conf0.dm_pulldown;
+}
 static void test_usb_c_disconnect(void)
 {
-    void (*const back[])(void) = {sapp_usb_c_to_console, sapp_usb_hw_reset, on_shutdown};
+    void (*const back[])(void) = {sapp_usb_c_to_console, on_shutdown, sapp_early_usb_reset};
     for (int i = 0; i < 3; i++) {
         s_gone_us = 0;
         sapp_usb_c_to_otg();
         CHECK(sapp_usb_c_is_otg() && !USB_SERIAL_JTAG.conf0.usb_pad_enable);
         back[i]();
-        CHECK(!sapp_usb_c_is_otg() && USB_SERIAL_JTAG.conf0.usb_pad_enable == 1 && s_gone_us == 20000);
-        back[i]();                  /* the console already: it stays connected */
-        CHECK(USB_SERIAL_JTAG.conf0.usb_pad_enable == 1 && s_gone_us == 20000);
+        CHECK(usb_c_console() && s_gone_us == 20000);
+        sapp_early_usb_reset();     /* the start after it: the console stays connected */
+        CHECK(usb_c_console() && s_gone_us == 20000);
     }
+    /* a crash: the panic handler switches, the next start lets go; and a start with a random word in the RTC memory doesn't */
+    s_gone_us = 0;
+    sapp_usb_c_to_otg();
+    sapp_usb_hw_reset();
+    CHECK(usb_c_console() && s_gone_us == 0);
+    sapp_early_usb_reset();
+    CHECK(usb_c_console() && s_gone_us == 20000);
+    s_usb_device = 0x12345678;
+    sapp_early_usb_reset();
+    CHECK(s_gone_us == 20000);
 }
 
 int main(void)

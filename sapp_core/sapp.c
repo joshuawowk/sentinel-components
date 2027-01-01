@@ -41,23 +41,39 @@ static int s_nexit;
 /*
  * USB-C from a USB device of the app's (keyboard, security key) back to the console. The computer has to see the device go: both have a
  * pull-up on the same line, and when one follows the other at once it goes on talking to the old device, which answers
- * nothing, and there is no console until somebody pulls the cable. So nothing pulls up for 20 ms. An app that leaves in order
- * has let go before (usbhid.c); this is for a crash, a watchdog and a bare esp_restart() (found on a Tab5, 2027-01-01).
+ * nothing, and there is no console until somebody pulls the cable (found on a Tab5, 2027-01-01). So the line is held low for 20 ms.
+ *
+ * An app that leaves in order has let go before (usbhid.c), and esp_restart() comes through here. A crash and a watchdog's reset can't be
+ * relied on for it, so they leave s_usb_device set, and the next start makes up for it, before anything else uses USB.
  * Registers and ROM only: see sapp_usb_hw_reset().
  */
 #define USB_C_GONE_US 20000
-static void IRAM_ATTR usb_c_to_console(void)
+#define USB_DEVICE_MAGIC 0x56454455u    /* "UDEV" */
+static RTC_NOINIT_ATTR uint32_t s_usb_device;   /* USB_DEVICE_MAGIC: the computer last saw a device of the app's */
+
+static void IRAM_ATTR usb_c_route_console(void)
 {
-    bool device = LP_SYS.usb_ctrl.sw_hw_usb_phy_sel && LP_SYS.usb_ctrl.sw_usb_phy_sel;
-    if (device) {
-        USB_SERIAL_JTAG.conf0.usb_pad_enable = 0;
-    }
     LP_SYS.usb_ctrl.sw_usb_phy_sel = 0;
     LP_SYS.usb_ctrl.sw_hw_usb_phy_sel = 0;
-    if (device) {
-        esp_rom_delay_us(USB_C_GONE_US);
-    }
     USB_SERIAL_JTAG.conf0.usb_pad_enable = 1;
+}
+
+static void IRAM_ATTR usb_c_let_go(void)
+{
+    if (s_usb_device != USB_DEVICE_MAGIC) {
+        return;
+    }
+    USB_SERIAL_JTAG.conf0.dp_pullup = 0;
+    USB_SERIAL_JTAG.conf0.dm_pullup = 0;
+    USB_SERIAL_JTAG.conf0.dp_pulldown = 1;
+    USB_SERIAL_JTAG.conf0.dm_pulldown = 1;
+    USB_SERIAL_JTAG.conf0.pad_pull_override = 1;
+    usb_c_route_console();
+    esp_rom_delay_us(USB_C_GONE_US);
+    USB_SERIAL_JTAG.conf0.pad_pull_override = 0;    /* the controller's own pull-up again */
+    USB_SERIAL_JTAG.conf0.dp_pulldown = 0;
+    USB_SERIAL_JTAG.conf0.dm_pulldown = 0;
+    s_usb_device = 0;
 }
 
 /*
@@ -84,7 +100,7 @@ void IRAM_ATTR sapp_usb_hw_reset(void)
         LP_AON_CLKRST.hp_usb_clkrst_ctrl1.usb_otg20_phyref_clk_en = 0;
     }
     if (LP_SYS.usb_ctrl.sw_hw_usb_phy_sel || LP_SYS.usb_ctrl.sw_usb_phy_sel) {
-        usb_c_to_console();
+        usb_c_route_console();
     }
 }
 
@@ -92,6 +108,7 @@ void IRAM_ATTR sapp_usb_hw_reset(void)
 __attribute__((constructor(101))) static void sapp_early_usb_reset(void)
 {
     sapp_usb_hw_reset();
+    usb_c_let_go();
 }
 
 const sapp_info_t *sapp_info(void)
@@ -113,13 +130,15 @@ void sapp_on_exit(sapp_exit_fn_t fn)
  */
 void sapp_usb_c_to_console(void)
 {
-    usb_c_to_console();
+    usb_c_let_go();
+    usb_c_route_console();
 }
 
 void sapp_usb_c_to_otg(void)
 {
     /* USB-Serial-JTAG ends up on PHY 1, whose pads double as I2S pins on the Tab5: keep
      * its pull-ups and drivers off them. */
+    s_usb_device = USB_DEVICE_MAGIC;
     USB_SERIAL_JTAG.conf0.usb_pad_enable = 0;
     LP_SYS.usb_ctrl.sw_hw_usb_phy_sel = 1;
     LP_SYS.usb_ctrl.sw_usb_phy_sel = 1;
