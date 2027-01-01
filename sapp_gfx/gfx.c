@@ -16,6 +16,7 @@
 #include "gfx_lock.h"
 #include "gfx_priv.h"
 #include "vid_geom.h"
+#include "touch_origin.h"
 
 static const char *TAG = "gfx";
 
@@ -59,6 +60,8 @@ static struct {
     int64_t up_us[2];
     int64_t start_us, hold_us, dur_us;
 } s_inj;
+
+static touch_origin_t s_origin;         /* of the presses LVGL's pointer gets; UI task */
 
 static void inj_finger(int i, int64_t t, int *x, int *y)
 {
@@ -446,6 +449,7 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
             data->state = LV_INDEV_STATE_PRESSED;
         }
         logical_to_native(x, y, &data->point.x, &data->point.y);
+        touch_origin_read(&s_origin, data->state == LV_INDEV_STATE_PRESSED, true);
         return;
     }
     uint16_t x, y;
@@ -456,6 +460,13 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     } else {
         data->state = LV_INDEV_STATE_RELEASED;
     }
+    touch_origin_read(&s_origin, data->state == LV_INDEV_STATE_PRESSED, false);
+}
+
+bool gfx_event_by_finger(lv_event_t *e)
+{
+    /* The pointer that is being worked on right now: not a key, not lv_obj_send_event(), not an event kept for later */
+    return s_indev && lv_indev_active() == s_indev && lv_event_get_param(e) == (void *)s_indev && s_origin.real;
 }
 
 int gfx_inject_points(gfx_pt_t *pts, int max)
