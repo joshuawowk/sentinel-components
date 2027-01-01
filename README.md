@@ -33,6 +33,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `tc358743/` | HDMI-to-CSI bridge support (KVM) |
 | `usb_host_uvc/` | Espressif's UVC driver, patched for bulk capture dongles (KVM) |
 | `idf_fixes/esp_driver_sdmmc/` | ESP-IDF's SD/SDIO host driver with two fixes: a transfer ends only once its DMA has written the data, and on 6.x the C6's interrupt is not dropped after the card is unmounted (opt-in, [README](idf_fixes/esp_driver_sdmmc/README.md)) |
+| `idf_fixes/nvs_page/` | NVS keeps a blob through a power cut: ESP-IDF's page code with one condition changed, in every app and the launcher without a line of their own ([README](idf_fixes/nvs_page/README.md)) |
 
 `firmware/c5_radio/` is not a component: it is the C5 radio service itself, an ESP-IDF project
 for the ESP32-C5 ([C5 radio service](#c5-radio-service)).

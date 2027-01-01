@@ -1,0 +1,12 @@
+# cmake -DNM=... -DELF=... -P: an ELF file with NVS's page code must have been linked with the fixed copy of it (fix.cmake).
+execute_process(COMMAND ${NM} ${ELF} OUTPUT_VARIABLE syms RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "${NM} ${ELF}: ${rc}")
+endif()
+if(syms MATCHES " A sn_nvs_page_fixed\n")
+    message(STATUS "NVS: the fixed page code is linked")
+elseif(syms MATCHES " _ZN3nvs4Page")
+    message(FATAL_ERROR "sentinel-components, idf_fixes/nvs_page: ${ELF} holds ESP-IDF's own NVS page code instead of the fixed copy")
+else()
+    message(STATUS "NVS: not linked")
+endif()

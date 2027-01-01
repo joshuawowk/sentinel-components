@@ -110,6 +110,40 @@ jobs:
             pip install --quiet "idf-component-manager==2.5.2" &&
             idf.py build
 
+  # idf_fixes/nvs_page on ESP-IDF's own NVS code, built for a computer: a power cut at every word of a save. Without the fix the
+  # test must find the loss. That the fixed copy is what an app links: test_apps/build_all and each app's own build.
+  nvs-power-cuts:
+    name: NVS keeps a blob through a power cut (ESP-IDF ${{ matrix.idf }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        idf: [v5.4.1, v5.4.4, v5.5.6, v6.1.1]
+    container: espressif/idf:${{ matrix.idf }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cut saves at every word, with the fix and without
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          tests/nvs_page/run.sh build/nvs
+      - name: Another nvs_page.cpp stops the build, one with the fix is left alone
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          page="$IDF_PATH/components/nvs_flash/src/nvs_page.cpp"
+          configure() { idf.py --preview -C tests/nvs_page -B "$PWD/build/$1" -D SDKCONFIG="$PWD/build/$1/sdkconfig" -D IDF_TARGET=linux reconfigure; }
+          cp "$page" page.orig
+          sed -i 's/^        if (lastItemIndex != INVALID_ENTRY) {$/        if (INVALID_ENTRY != lastItemIndex) {/' "$page"
+          if cmp -s "$page" page.orig; then echo "the line was not found"; exit 1; fi
+          echo '// if (lastItemIndex != INVALID_ENTRY && item.datatype != nvs::ItemType::BLOB_DATA) {' >> "$page"     # said in a comment: not fixed
+          if configure changed > changed.txt 2>&1; then echo "not noticed"; exit 1; fi
+          tr -s ' \n' ' ' < changed.txt | grep -o "this ESP-IDF's nvs_page.cpp is not one the fix knows[^.]*"    # CMake wraps its lines
+          sed 's/^        if (lastItemIndex != INVALID_ENTRY) {$/        if (lastItemIndex != INVALID_ENTRY \&\& item.datatype != nvs::ItemType::BLOB_DATA) {/' page.orig > "$page"
+          configure has-it > has-it.txt 2>&1 || { tail -30 has-it.txt; exit 1; }
+          grep "nvs_page does nothing" has-it.txt
+
   wraps:
     name: An app without the board's card still links (ESP-IDF ${{ matrix.idf }})
     runs-on: ubuntu-latest
