@@ -116,15 +116,10 @@ static void refresh(void)
     net_state_t st = net_state();
     const char *ssid = net_ssid();
     set_text(s_name, ssid && ssid[0] ? ssid : "No network");
-    char buf[160], ip[16];
+    char buf[256], ip[16];
     net_wifi_ip(ip);
     if (st == NET_CONNECTED && ip[0]) {
-        int n = snprintf(buf, sizeof(buf), "Connected, address %s", ip);
-        char note[112];
-        net_wifi_addr_note(note, sizeof(note));
-        if (note[0]) {
-            snprintf(buf + n, sizeof(buf) - (size_t)n, "\n%s", note);
-        }
+        snprintf(buf, sizeof(buf), "Connected, address %s", ip);
     } else {
         snprintf(buf, sizeof(buf), "%s", st <= NET_FAILED ? states[st] : "?");
     }
@@ -136,6 +131,12 @@ static void refresh(void)
         link_text(&l, buf, sizeof(buf));
     } else {
         buf[0] = 0;
+    }
+    char addr[112];                 /* in this label: it has as many lines as it needs */
+    net_wifi_addr_note(addr, sizeof(addr));
+    if (addr[0]) {
+        size_t n = strlen(buf);
+        snprintf(buf + n, sizeof(buf) - n, "%s%s", n ? "\n" : "", addr);
     }
     set_text(s_link, buf);
     bool have = ssid && ssid[0];

@@ -103,7 +103,8 @@ static const char *s_ssid = "";
 const char *net_ssid(void) { return s_ssid; }
 void net_ip(char out[16]) { out[0] = 0; }
 void net_wifi_ip(char out[16]) { out[0] = 0; }
-void net_wifi_addr_note(char *out, size_t len) { (void)len; out[0] = 0; }
+static const char *s_addr_note = "";
+void net_wifi_addr_note(char *out, size_t len) { snprintf(out, len, "%s", s_addr_note); }
 bool net_wifi_link(net_wifi_link_t *out) { (void)out; return false; }
 const char *net_wifi_band(uint8_t channel) { return channel > 14 ? "5 GHz" : "2.4 GHz"; }
 const char *net_wifi_phy_name(uint8_t wifi_gen) { (void)wifi_gen; return "802.11ax"; }
@@ -668,5 +669,12 @@ int main(void)
         s_secret_us = 0;
         cases[i]();
     }
+    /* A fixed address that is not in order has its own line, not the one that ends in "...". */
+    s_addr_note = "The gateway 10.0.0.1 does not answer.";
+    refresh();
+    CHECK(strstr(lv_label_get_text(s_link), s_addr_note) && !strstr(lv_label_get_text(s_state), "gateway"));
+    s_addr_note = "";
+    refresh();
+    CHECK(!strstr(lv_label_get_text(s_link), "gateway"));
     return DONE();
 }
