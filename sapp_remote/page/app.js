@@ -453,7 +453,18 @@ $('up').addEventListener('click', async () => {
 function fill(sel, list, label) {
   sel.replaceChildren(...list.map(v => { const o = el('option', '', label(v)); o.value = v; return o; }));
 }
-fill($('s_tz'), Array.from({length: 27}, (_, i) => i - 12), v => 'UTC' + (v < 0 ? v : '+' + v));
+// The time zones: cities by region, as the Tab5 lists them, then whole hours without daylight saving.
+function fillZones(zones) {
+  const group = (label, opts) => { const g = el('optgroup'); g.label = label; g.append(...opts); return g; };
+  const opt = (v, t) => { const o = el('option', '', t); o.value = v; return o; };
+  const by = {};
+  for (const [name, off] of zones) {
+    const [region, ...city] = name.split('/');
+    (by[region] ||= []).push(opt(name, `${city.pop().replaceAll('_', ' ')} (${off})`));
+  }
+  $('s_tz').replaceChildren(...Object.keys(by).map(r => group(r, by[r])),
+    group('Always the same', Array.from({length: 27}, (_, i) => opt(String(i - 12), i === 12 ? 'UTC' : 'UTC' + (i < 12 ? '' : '+') + (i - 12)))));
+}
 fill($('s_dim'), [30, 60, 120, 300, 600, 0], v => v ? (v < 60 ? v + ' s' : v / 60 + ' min') : 'Never');
 fill($('s_off'), [0, 30, 60, 300, 600], v => v ? (v < 60 ? v + ' s' : v / 60 + ' min') : 'Never');
 
@@ -462,20 +473,36 @@ async function loadSettings() {
     const r = await call('/api/v1/settings');
     if (!r.ok) return;
     $('s_br').value = r.j.brightness;
-    $('s_tz').value = r.j.utc_offset_h;
+    if (!$('s_tz').children.length) {
+      const z = await call('/api/v1/time/zones');
+      fillZones(z.ok ? z.j.zones : []);
+    }
+    gotTime(r.j);
     $('s_dim').value = r.j.dim_s;
     $('s_off').value = r.j.off_s;
   } catch (e) { /* the next sign-in loads them */ }
 }
 
+function gotTime(j) {
+  $('s_tz').value = j.time_zone;
+  $('s_tzn').textContent = j.time_zone_note || '';
+  $('s_ntp').value = j.ntp_server;
+  $('s_ntp').placeholder = j.ntp_default;
+  $('s_ntpn').textContent = j.ntp_note || '';
+}
+
+$('s_test').addEventListener('click', () =>
+  post('/api/v1/time/test', {}, 'Asking the saved time server.', 'Time server'));
+
 $('set').addEventListener('submit', async e => {
   e.preventDefault();
-  const body = {brightness: +$('s_br').value, utc_offset_h: +$('s_tz').value, dim_s: +$('s_dim').value,
+  const body = {brightness: +$('s_br').value, time_zone: $('s_tz').value, ntp_server: $('s_ntp').value.trim(), dim_s: +$('s_dim').value,
                 off_s: +$('s_off').value};
   try {
     const r = await call('/api/v1/settings', {method: 'POST', body});
     if (r.status === 401) return signedOut();
     note(r.ok ? 'Settings saved.' : (r.j.error || 'Not saved.'));
+    if (r.ok) gotTime(r.j);
   } catch (e) {
     note('The Tab5 did not answer.');
   }

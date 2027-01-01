@@ -32,11 +32,18 @@ void sn_ntp_answered(sn_ntp_watch_t *w, int64_t now_ms, time_t at)
 {
     w->ok_ms = now_ms;
     w->ok_at = at;
+    w->other = false;
+}
+
+void sn_ntp_changed(sn_ntp_watch_t *w, int64_t now_ms)
+{
+    w->up_ms = w->up_ms ? now_ms : 0;
+    w->other = true;
 }
 
 void sn_ntp_note(const sn_ntp_watch_t *w, int64_t now_ms, int64_t every_ms, const char *server, char *out, size_t len)
 {
-    int64_t asked = w->ok_ms && w->ok_ms + every_ms > w->up_ms ? w->ok_ms + every_ms : w->up_ms;
+    int64_t asked = w->ok_ms && !w->other && w->ok_ms + every_ms > w->up_ms ? w->ok_ms + every_ms : w->up_ms;
     out[0] = 0;
     if (!w->up_ms || now_ms - asked < SN_NTP_QUIET_MS) {
         return;

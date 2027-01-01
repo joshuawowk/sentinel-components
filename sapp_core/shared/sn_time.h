@@ -28,9 +28,12 @@ typedef struct {
     int64_t up_ms;          /* asked since then; 0: no network */
     int64_t ok_ms;          /* its last answer; 0: none */
     time_t ok_at;           /* ... as a date */
+    bool other;             /* that answer was another server's */
 } sn_ntp_watch_t;
 /* Every few seconds: is there a network? And at each answer. Times in ms from a clock that is never set, above 0. */
 void sn_ntp_net(sn_ntp_watch_t *w, int64_t now_ms, bool up);
+/* Another server is asked from now on. */
+void sn_ntp_changed(sn_ntp_watch_t *w, int64_t now_ms);
 void sn_ntp_answered(sn_ntp_watch_t *w, int64_t now_ms, time_t at);
 /* A sentence when it has not answered for SN_NTP_QUIET_MS although it was asked; every_ms is the time between two questions. Else "". */
 void sn_ntp_note(const sn_ntp_watch_t *w, int64_t now_ms, int64_t every_ms, const char *server, char *out, size_t len);

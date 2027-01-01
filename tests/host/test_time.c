@@ -76,5 +76,11 @@ int main(void)
     CHECK(!NOTE(31 * hour)[0]);
     sn_ntp_net(&w, 31 * hour, true);
     CHECK(!NOTE(31 * hour + q - 1)[0] && NOTE(31 * hour + q)[0]);
+    /* Another server after a good answer: it has its own minutes, and the clock was set all the same. */
+    sn_ntp_answered(&w, 40 * hour, t);
+    sn_ntp_changed(&w, 40 * hour + 1000);
+    CHECK(!NOTE(40 * hour + 1000 + q - 1)[0] && strstr(NOTE(40 * hour + 1000 + q), "last set 02:00"));
+    sn_ntp_answered(&w, 41 * hour, t);
+    CHECK(!NOTE(42 * hour)[0]);
     return DONE();
 }
