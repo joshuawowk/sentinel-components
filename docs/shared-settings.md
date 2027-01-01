@@ -29,16 +29,24 @@ encoder the launcher uses, and prints these sizes:
   Those apps neither see nor print the new sector.
 - **An older launcher** does not list `sn_wifi` in an app's partition table, so an app never reads a list that launcher doesn't know of.
 - **The price:** one more row in each app's partition table and one more sector for the launcher to clear when a network is
-  forgotten, sharing is turned off or secrets are wiped. An older launcher cannot clear it: forget the networks before going back to one.
+  forgotten, sharing is turned off or secrets are wiped. An older launcher cannot clear it or the launcher's own list: use Wipe
+  secrets, or forget the other networks, before going back to one.
 
 ## For the next settings
 
 An NTP server and a time zone go into `sn_shared` as `ntp_server`, `tz` and `tz_name`. A fixed address and WPA-Enterprise go into
-`sn_wifi` under the key names reserved in `sn_wifilist.h`. A reader ignores keys it does not know, and skips a network whose sign-in
-(`wnN_sec`) it does not know.
+`sn_wifi` under the key names reserved in `sn_wifilist.h`. Rules for whoever adds to them:
+
+- A reader ignores keys it does not know, and never joins a network whose sign-in (`wnN_sec`) it does not know.
+- `wnN_min` is reserved for the lowest security to accept. It is a key of its own because an older reader has to go on joining such a
+  network; in `wnN_sec` the value would make it skip the network.
+- A launcher that rewrites the list keeps the keys it does not know with their network, up to 512 bytes for each.
+- `wifi_ssid` and `wifi_pass` always name a network with a password or an open one, never an Enterprise one.
+- What goes beyond one network's keys gets a name of its own in the launcher's NVS, so that an older launcher cannot lose it.
 
 ## Which network an app joins
 
 Its own (`wifi_ssid` in the app's settings) first, else the one the launcher used last. When that is not there, `sapp_net` scans and
-tries the saved networks in range, used last first and strong ones (-75 dBm or better) before weak ones, then the hidden ones. It
-looks again every 30 seconds. An empty `wifi_ssid` in the app means no network at all, as before. Apps never change the launcher's list.
+tries the saved networks in range, used last first and strong ones (-75 dBm or better) before weak ones, then the hidden ones. Open
+networks come after all protected ones, however strong they are: anyone can set up an open network with a known name. It looks again
+every 30 seconds. A network that accepts the Tab5 but gives no address for 20 seconds is left for the others. An empty `wifi_ssid` in the app means no network at all, as before. Apps never change the launcher's list.
