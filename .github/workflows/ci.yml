@@ -138,7 +138,7 @@ jobs:
           sed -i 's/^        if (lastItemIndex != INVALID_ENTRY) {$/        if (INVALID_ENTRY != lastItemIndex) {/' "$page"
           if cmp -s "$page" page.orig; then echo "the line was not found"; exit 1; fi
           if configure changed > changed.txt 2>&1; then echo "not noticed"; exit 1; fi
-          grep "not one the fix knows" changed.txt
+          tr -s ' \n' ' ' < changed.txt | grep -o "this ESP-IDF's nvs_page.cpp is not one the fix knows[^.]*"    # CMake wraps its lines
           sed 's/^        if (lastItemIndex != INVALID_ENTRY) {$/        if (lastItemIndex != INVALID_ENTRY \&\& item.datatype != nvs::ItemType::BLOB_DATA) {/' page.orig > "$page"
           configure has-it > has-it.txt 2>&1 || { tail -30 has-it.txt; exit 1; }
           grep "nvs_page does nothing" has-it.txt
