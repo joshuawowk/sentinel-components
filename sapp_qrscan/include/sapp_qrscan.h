@@ -5,7 +5,7 @@
  *  - The camera runs only while the object lives, and until the app has what it wants. When qrscan_create()'s object is
  *    deleted, when the callback returns true and after qrscan_stop(), the camera is off and the frames, the grey picture, the
  *    preview, the decoder's memory (with CONFIG_SAPP_SCAN_WIPE) and stack and the texts are overwritten by the time the call
- *    returns. It waits for a picture that is being read: some 0.1 to 0.5 s, on the UI task.
+ *    returns. It waits for a picture that is being read, on the UI task: 0.7 s as a rule, up to 3 s.
  *  - Screenshots (the console's `shot`, sapp_mirror's page) show a grey rectangle in place of the picture.
  *  - Nothing of a code goes into the log. What the app makes of the text is the app's.
  *  - Not covered: the panel's frame buffers and LVGL's draw buffers, which the next refreshes write over.

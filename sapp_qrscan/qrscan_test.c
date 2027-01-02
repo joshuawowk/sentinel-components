@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_heap_caps.h"
 #include "qrscan_priv.h"
 #include "sapp_console.h"
@@ -17,6 +19,9 @@ static uint8_t *volatile s_pic;
 void qrscan_test_frame(camera_frame_t *f)
 {
     const uint8_t *p = s_pic;
+    if (p) {
+        vTaskDelay(pdMS_TO_TICKS(100));         /* drawing takes longer than a frame: the decoder below us needs the core too */
+    }
     for (int y = 0; p && y < H; y++) {
         uint16_t *row = (uint16_t *)(void *)(f->data + (size_t)y * (size_t)f->stride);
         for (int x = 0; x < W; x++) {

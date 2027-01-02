@@ -3,8 +3,9 @@
  *
  *  - qr_cam owns the camera: for each frame it makes the half-size preview when the last one was taken, and a grey picture when the
  *    decoder is idle, and gives the frame back.
- *  - qr_read decodes, one picture at a time: half size and full size in turns. Half is quick and best for a code that fills the picture
- *    or is a little blurred; full size reads dense codes (an export of ten accounts) and small ones.
+ *  - qr_read decodes, one picture at a time: three at half size, then one at full size for small and dense codes. On a Tab5 a picture of
+ *    a room without a code takes 0.6 s at half size and 2.5 s at full size; a code is found in 0.2 s (one account) to 0.9 s (ten in one
+ *    code), both at half size. zxing-cpp's try_harder took half as long again on the same room.
  *  - The timer shows the preview and calls the app with what was read.
  *
  * Neither task ever takes gfx_lock: so the UI task can wait for both to end, in an event of LVGL. The buffers pass from one to the
@@ -145,7 +146,7 @@ static void cam_task(void *arg)
 #endif
         qrscan_stats.frames++;
         if (!s->busy) {
-            s->grey_div = turn++ & 1 ? 1 : 2;
+            s->grey_div = ++turn % 4 ? 2 : 1;
             camera_to_grey(&f, s->grey_div, s->grey);
             s->busy = true;
             xTaskNotifyGive(s->dec);
@@ -166,7 +167,7 @@ static void cam_task(void *arg)
 static void dec_task(void *arg)
 {
     scan_t *s = arg;
-    const scan_opts_t o = {.formats = SCAN_QR, .try_harder = true, .try_invert = true, .max_codes = QRSCAN_CODES};
+    const scan_opts_t o = {.formats = SCAN_QR, .try_harder = false, .try_invert = true, .max_codes = QRSCAN_CODES};
     while (!s->stop) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         if (s->stop || !s->busy) {
