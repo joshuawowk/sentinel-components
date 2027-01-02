@@ -81,6 +81,7 @@ extern uint32_t fake_lp_store[16];
 #define REG_WRITE(r, v) (fake_lp_store[r] = (v))
 #define DRAM_ATTR
 #define IRAM_ATTR
+#define RTC_NOINIT_ATTR
 void rv_utils_intr_global_disable(void);
 void esp_rom_delay_us(uint32_t us);
 int esp_cpu_get_core_id(void);
@@ -94,6 +95,6 @@ struct fake_lp_aon {
 struct fake_lp_aon *fake_lp_aon(void);      /* called before every access: the test sees each write, in order */
 #define LP_AON_CLKRST (*fake_lp_aon())
 extern struct fake_lp_sys { struct { int sw_hw_usb_phy_sel, sw_usb_phy_sel; } usb_ctrl; } LP_SYS;
-extern struct fake_usj { struct { int usb_pad_enable; } conf0; } USB_SERIAL_JTAG;
+extern struct fake_usj { struct { int usb_pad_enable, pad_pull_override, dp_pullup, dm_pullup, dp_pulldown, dm_pulldown; } conf0; } USB_SERIAL_JTAG;
 typedef void *TaskHandle_t;
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
