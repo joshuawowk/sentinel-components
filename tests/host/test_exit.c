@@ -252,6 +252,17 @@ static void test_usb_c_disconnect(void)
     s_usb_device = 0x12345678;
     sapp_early_usb_reset();
     CHECK(s_gone_us == 20000);
+    /* the last run left the pull-up off (a Tab5 without USB-C for two hours, 2027-01-01): every start puts it back, and letting go does too */
+    USB_SERIAL_JTAG.conf0.dp_pullup = 0;
+    sapp_early_usb_reset();
+    CHECK(usb_c_console() && s_gone_us == 20000);
+    USB_SERIAL_JTAG.conf0.pad_pull_override = USB_SERIAL_JTAG.conf0.dp_pulldown = USB_SERIAL_JTAG.conf0.dm_pulldown = 1;
+    sapp_early_usb_reset();
+    CHECK(usb_c_console());
+    sapp_usb_c_to_otg();
+    USB_SERIAL_JTAG.conf0.dp_pullup = 0;
+    sapp_usb_c_to_console();
+    CHECK(usb_c_console() && s_gone_us == 40000);
 }
 
 int main(void)
