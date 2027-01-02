@@ -414,7 +414,6 @@ static void look_locked(board_sd_found_t *out)
     if (out->kind == BOARD_SD_FAT) {
         out->kind = BOARD_SD_OTHER;     /* and yet it is not mounted: a damaged one, its files may still be saved */
     }
-    ESP_LOGI(TAG, "looked at the card: %d", out->kind);
 }
 
 void board_sd_look(board_sd_found_t *out)
