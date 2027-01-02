@@ -208,6 +208,11 @@ static void output_only(void)
     CHECK(audio_read(s_buf, 64, 20) == 0 && s_delays == 1 && s_io == 0);
     CHECK(audio_write(s_buf, 64, 20) == 64 && audio_set_mic_gain(30) == ESP_OK && audio_init_output(48000) == ESP_OK);
 
+    /* A speaker the app has on stays on through the tone's own start, with the amplifier off while it starts. */
+    audio_stop();
+    CHECK(audio_speaker(true) == ESP_OK && audio_tone(1000, 10) == ESP_OK && s_amp && audio_speaker_on());
+    CHECK(audio_speaker(false) == ESP_OK && audio_set_volume(40) == ESP_OK && !s_dev_lock->held);
+
     /* audio_stop() and the restart's handler know this state. */
     audio_stop();
     CHECK(!s_tx->on && !audio_output_ready() && !s_tx_lock->held && !s_rx_lock->held);
@@ -217,7 +222,8 @@ static void output_only(void)
     int deleted = fake_deleted;
     CHECK(audio_init(48000) == ESP_OK && audio_ready() && s_chans == 2 && s_devs == 2 && s_rx->on && s_tx->on);
     CHECK(fake_deleted == deleted + 4 && audio_read(s_buf, 64, 20) == 64);
-    CHECK(!s_tone_lock->held && !s_tx_lock->held && !s_rx_lock->held && !s_switching);
+    CHECK(!s_tone_lock->held && !s_tx_lock->held && !s_rx_lock->held && !s_dev_lock->held && !s_switching);
+    CHECK(audio_set_volume(20) == ESP_OK && audio_set_mic_gain(30) == ESP_OK && !s_dev_lock->held);
     /* The output alone does not take the microphones away from who has them. */
     CHECK(audio_init_output(48000) == ESP_OK && audio_tone(1000, 10) == ESP_OK && audio_ready() && s_chans == 2);
 

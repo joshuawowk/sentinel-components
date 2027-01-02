@@ -51,6 +51,9 @@ static esp_codec_dev_handle_t s_out, s_in;
  * capture side; a rate change takes both. */
 static SemaphoreHandle_t s_tx_lock, s_rx_lock;
 static SemaphoreHandle_t s_tone_lock;       /* one audio_tone() at a time */
+/* The codec objects, for the calls that take neither of the above (volume, microphone gain), so that they do not wait
+ * behind a write or a read. Taken last. */
+static SemaphoreHandle_t s_dev_lock;
 static uint32_t s_rate;
 static int s_volume;
 static float s_gain = 24.0f;
@@ -207,6 +210,7 @@ static void codecs_close(void)
  * or without the microphones. */
 static void teardown(void)
 {
+    xSemaphoreTake(s_dev_lock, portMAX_DELAY);
 #define DROP(p, del) do { if (p) { del(p); p = NULL; } } while (0)
     DROP(s_out, esp_codec_dev_delete);
     DROP(s_in, esp_codec_dev_delete);
@@ -217,6 +221,7 @@ static void teardown(void)
     DROP(s_gpio, audio_codec_delete_gpio_if);
     DROP(s_data_if, audio_codec_delete_data_if);
 #undef DROP
+    xSemaphoreGive(s_dev_lock);
     /* A channel must be stopped to be deleted; on a stopped one the driver only says so. */
     if (s_tx) {
         i2s_channel_disable(s_tx);
@@ -243,6 +248,7 @@ static void locks_init(void)
         s_tx_lock = xSemaphoreCreateMutex();
         s_rx_lock = xSemaphoreCreateMutex();
         s_tone_lock = xSemaphoreCreateMutex();
+        s_dev_lock = xSemaphoreCreateMutex();
     }
 }
 
@@ -278,7 +284,8 @@ static esp_err_t make(uint32_t rate, bool full)
 }
 
 /* Both locks held: no audio_stop() is under way. With `keep` (audio_tone() starting by itself) the volume and the
- * amplifier stay as the app has set them; else the sound starts muted with the amplifier off. */
+ * speaker stay as the app has set them; else the sound starts muted with the speaker off. Either way the amplifier is
+ * off while the codecs are set up. */
 static esp_err_t start_locked(uint32_t sample_rate, bool full, bool keep)
 {
     ESP_RETURN_ON_FALSE(!s_leaving, ESP_ERR_INVALID_STATE, TAG, "the app is leaving");
@@ -286,9 +293,10 @@ static esp_err_t start_locked(uint32_t sample_rate, bool full, bool keep)
         board_on_restart(stop_for_restart);
         s_handler = true;
     }
+    bool speaker = keep && s_speaker;
+    board_set_speaker_amp(false);
+    s_speaker = false;
     if (!keep) {
-        board_set_speaker_amp(false);
-        s_speaker = false;
         s_volume = 0;
     }
     s_switching = true;
@@ -308,6 +316,9 @@ static esp_err_t start_locked(uint32_t sample_rate, bool full, bool keep)
         return ESP_ERR_INVALID_STATE;
     }
     s_ready = true;
+    if (speaker) {
+        audio_speaker(true);
+    }
     ESP_LOGI(TAG, "%s at %u Hz", full ? "ES8388 + ES7210" : "ES8388, output only,", (unsigned)sample_rate);
     return ESP_OK;
 }
@@ -441,10 +452,15 @@ esp_err_t audio_set_volume(int percent)
     if (!s_ready) {
         return ESP_OK;
     }
-    int r = esp_codec_dev_set_out_mute(s_out, percent == 0);
-    if (percent > 0) {
-        r |= esp_codec_dev_set_out_vol(s_out, percent);
+    int r = ESP_CODEC_DEV_OK;
+    xSemaphoreTake(s_dev_lock, portMAX_DELAY);
+    if (s_ready) {                  /* else the start under way applies s_volume */
+        r = esp_codec_dev_set_out_mute(s_out, percent == 0);
+        if (percent > 0) {
+            r |= esp_codec_dev_set_out_vol(s_out, percent);
+        }
     }
+    xSemaphoreGive(s_dev_lock);
     return r == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
 }
 
@@ -489,7 +505,13 @@ esp_err_t audio_set_mic_gain(float db)
     if (!s_ready || !s_full) {
         return ESP_OK;
     }
-    return esp_codec_dev_set_in_gain(s_in, db) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
+    int r = ESP_CODEC_DEV_OK;
+    xSemaphoreTake(s_dev_lock, portMAX_DELAY);
+    if (s_ready && s_full) {
+        r = esp_codec_dev_set_in_gain(s_in, db);
+    }
+    xSemaphoreGive(s_dev_lock);
+    return r == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
 }
 
 float audio_mic_gain(void) { return s_gain; }
