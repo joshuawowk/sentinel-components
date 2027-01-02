@@ -425,8 +425,12 @@ static void leave(scan_t *s)
         idle = xSemaphoreTake(s->dec_end, pdMS_TO_TICKS(1000)) == pdTRUE;
     }
     wipe_buffers(s);
-    if (idle) {
-        wipe(s->dec_stack, DEC_STACK);      /* the task sleeps, and the restart comes before anybody wakes it */
+    /* The task still runs for a moment after it has said that it is at its end: its stack may go once it sleeps, not before */
+    for (int i = 0; i < 50 && idle && s->dec && eTaskGetState(s->dec) != eSuspended; i++) {
+        vTaskDelay(1);
+    }
+    if (idle && s->dec && eTaskGetState(s->dec) == eSuspended) {
+        wipe(s->dec_stack, DEC_STACK);      /* the restart comes before anybody wakes it */
     }
 }
 
