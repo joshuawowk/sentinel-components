@@ -9,6 +9,7 @@ out=$(realpath -m "${1:-build/sd_fatfs}")
 PATH=$PATH:/usr/sbin:/sbin
 command -v fsck.fat blkid > /dev/null || { echo "fsck.fat (dosfstools) or blkid is missing"; exit 2; }
 mkdir -p "$out"
+export ASAN_OPTIONS=detect_leaks=0     # FatFs of ESP-IDF 5.4 keeps its buffer when a mount fails
 # ESP-IDF's FatFs is not ours to warn about.
 gcc -O1 -g -w -fsanitize=address,undefined -fno-sanitize=alignment -I"$here/stub" -I"$fat" -c "$fat/ff.c" -o "$out/ff.o"
 gcc -O1 -g -w -I"$here/stub" -I"$fat" -c "$fat/ffunicode.c" -o "$out/ffunicode.o"
