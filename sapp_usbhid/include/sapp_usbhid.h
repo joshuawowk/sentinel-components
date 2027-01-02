@@ -15,6 +15,11 @@
  * console unless "usb keep" arrives in time, so a test that loses the board can never strand it.
  * Going back to console is a restart of the app.
  *
+ * A third mode, for the app that asks for it with usbdev_enter_fido() and for nobody else:
+ *   fido     USB-C is a FIDO security key: one HID interface with reports of 64 bytes each way, whose
+ *            content is the app's business, and with usb_cdc 1 the CDC-ACM console. No setting and no
+ *            command leads to it, so no restart does either. The hid_* calls below send nothing.
+ *
  * Settings: usb_boot (hid|console), usb_grace (ms), usb_cdc (0|1), usb_vid, usb_pid, usb_mfr,
  * usb_product, usb_serial, jiggle (seconds, 0 off; see below).
  * Console commands: usb, hid, jiggle.
@@ -32,7 +37,7 @@
 extern "C" {
 #endif
 
-typedef enum { USBC_CONSOLE = 0, USBC_HID } usbc_mode_t;
+typedef enum { USBC_CONSOLE = 0, USBC_HID, USBC_FIDO } usbc_mode_t;
 
 typedef struct {
     /* Mode when setting usb_boot is not set: true = hid (KVM, jiggler), false = console. */
@@ -42,6 +47,8 @@ typedef struct {
     /* USB product IDs when setting usb_pid is not set (Espressif's VID 0x303A unless usb_vid):
      * without and with the CDC console. 0 = 0x4004 / 0x4005. */
     uint16_t pid, pid_cdc;
+    /* The same for fido mode. 0 = 0x4014 / 0x4015. */
+    uint16_t pid_fido, pid_fido_cdc;
     /*
      * Asked once the start-up grace period is over and nobody used the USB console, before
      * USB-C becomes hid. `explicit_boot` is true when setting usb_boot is set. Return NULL to go
@@ -69,6 +76,23 @@ void usbdev_status(usbdev_status_t *st);
 esp_err_t usbdev_enter_hid(int deadman_s);
 esp_err_t usbdev_enter_console(void);
 void usbdev_keep(void);
+
+/* ---- FIDO security key ---- */
+#define USBHID_FIDO_REPORT 64
+typedef struct {
+    /* A report from the computer. Runs on the USB task: copy it and return. */
+    void (*rx)(const uint8_t report[USBHID_FIDO_REPORT]);
+    /* The computer configured the device (true), or let go of it: cable pulled, computer off (false). May be NULL. USB task. */
+    void (*link)(bool up);
+} usbhid_fido_t;
+/*
+ * From console mode only, else ESP_ERR_INVALID_STATE (hid mode ends with a restart). deadman_s as for usbdev_enter_hid().
+ * usbdev_enter_console() leads back, by a restart of the app. The device has no serial number here: a
+ * computer could tell two security keys apart by it. cb must stay valid.
+ */
+esp_err_t usbdev_enter_fido(const usbhid_fido_t *cb, int deadman_s);
+/* One report to the computer, from any task but the USB task. Waits up to 200 ms for the one before; false when the computer doesn't take it. */
+bool usbhid_fido_send(const uint8_t report[USBHID_FIDO_REPORT]);
 
 /* ---- Mouse jiggler ----
  * Setting-driven (KVM): while USB-C is in hid mode with the host attached and awake, and nothing

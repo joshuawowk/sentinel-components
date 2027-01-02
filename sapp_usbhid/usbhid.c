@@ -86,6 +86,34 @@ static const uint8_t s_cfg_hid[] = {
     TUD_HID_DESCRIPTOR(2, 6, HID_ITF_PROTOCOL_NONE, sizeof(s_desc_abs), EP_EXTRA, 16, 1),
 };
 
+/*
+ * fido mode: one interface, FIDO Alliance usage page, 64 bytes each way (CTAP 2.0, section 8.1.8). With usb_cdc 1 the
+ * CDC console as interfaces 1 and 2.
+ */
+#define EP_FIDO_OUT  0x01
+#define EP_FIDO_IN   0x81
+#define EP_FCDC_NTF  0x82
+#define EP_FCDC_OUT  0x03
+#define EP_FCDC_IN   0x83
+
+static const uint8_t s_desc_fido[] = {TUD_HID_REPORT_DESC_FIDO_U2F(USBHID_FIDO_REPORT)};
+
+#define CFG_LEN_FIDO (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN)
+#define CFG_LEN_FIDO_CDC (CFG_LEN_FIDO + TUD_CDC_DESC_LEN)
+#define DESC_FIDO_ITF                                                                                                 \
+    TUD_HID_INOUT_DESCRIPTOR(0, 5, HID_ITF_PROTOCOL_NONE, sizeof(s_desc_fido), EP_FIDO_OUT, EP_FIDO_IN, USBHID_FIDO_REPORT, 2)
+
+static const uint8_t s_cfg_fido[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 1, 0, CFG_LEN_FIDO, 0, 100),
+    DESC_FIDO_ITF,
+};
+
+static const uint8_t s_cfg_fido_cdc[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 3, 0, CFG_LEN_FIDO_CDC, 0, 100),
+    DESC_FIDO_ITF,
+    TUD_CDC_DESCRIPTOR(1, 4, EP_FCDC_NTF, 8, EP_FCDC_OUT, EP_FCDC_IN, 64),
+};
+
 static tusb_desc_device_t s_dev_desc = {
     .bLength = sizeof(tusb_desc_device_t),
     .bDescriptorType = TUSB_DESC_DEVICE,
@@ -110,13 +138,28 @@ static const char *s_strings[] = {
     "Mouse",             /* 7 */
 };
 
+/* fido mode's own: esp_tinyusb takes 8 strings at most, and the table above is full */
+static const char *s_strings_fido[] = {
+    "\x09\x04",          /* 0: English (US) */
+    s_str_mfr,           /* 1 */
+    s_str_prod,          /* 2 */
+    "",                  /* 3: no serial number */
+    "Console",           /* 4: CDC */
+    "Security key",      /* 5 */
+};
+
 static bool s_cdc;
+static bool s_fido;             /* set before the device appears, and then for good: only a restart leads out */
+static const usbhid_fido_t *s_fido_cb;
 
 /* Where each kind of report goes: instance and report ID (0 = none). */
 static uint8_t s_inst_rel, s_rid_rel, s_inst_abs;
 
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
 {
+    if (s_fido) {
+        return s_desc_fido;
+    }
     if (instance == 0) {
         return s_desc_kbd;
     }
@@ -143,7 +186,7 @@ static int64_t s_deadman_end_us;
 #define FORCE_CONSOLE_MAGIC 0x55534243u     /* "CBSU" */
 static RTC_NOINIT_ATTR uint32_t s_force_console;
 
-typedef enum { REQ_HID, REQ_CONSOLE } req_t;
+typedef enum { REQ_HID, REQ_CONSOLE, REQ_FIDO } req_t;
 static QueueHandle_t s_req;
 
 /* ------------------------------------------------------------ CDC console */
@@ -195,11 +238,17 @@ static void on_usb_event(tinyusb_event_t *ev, void *arg)
         s_mounted = true;
         s_suspended = false;
         ESP_LOGI(TAG, "target configured the device");
+        if (s_fido && s_fido_cb->link) {
+            s_fido_cb->link(true);
+        }
         break;
     case TINYUSB_EVENT_DETACHED:
         s_mounted = false;
         hid_release_all();          /* nothing stays held for when the target comes back */
         ESP_LOGI(TAG, "target let go of the device");
+        if (s_fido && s_fido_cb->link) {
+            s_fido_cb->link(false);
+        }
         break;
 #ifdef CONFIG_TINYUSB_SUSPEND_CALLBACK
     case TINYUSB_EVENT_SUSPENDED:
@@ -234,6 +283,12 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
                            uint16_t bufsize)
 {
     (void)report_id;
+    if (s_fido) {
+        if (report_type == HID_REPORT_TYPE_OUTPUT && bufsize == USBHID_FIDO_REPORT) {
+            s_fido_cb->rx(buffer);
+        }
+        return;
+    }
     if (instance == 0 && report_type == HID_REPORT_TYPE_OUTPUT && bufsize >= 1) {
         uint8_t leds = buffer[bufsize == 2 ? 1 : 0];
         if (leds != s_leds) {
@@ -274,7 +329,7 @@ static uint32_t s_release_gen;
 static bool link_up(void)
 {
     const hid_sink_t *k = s_sink;
-    return k ? k->ready() : s_mounted;
+    return k ? k->ready() : s_mounted && !s_fido;
 }
 
 /* Wait until the endpoint can take a report; false if the device is gone. A sink paces itself. */
@@ -285,7 +340,7 @@ static bool wait_ready(uint8_t inst)
         return k->ready();
     }
     for (int i = 0; i < 100; i++) {
-        if (!s_mounted) {
+        if (!s_mounted || s_fido) {
             return false;
         }
         if (tud_hid_n_ready(inst)) {
@@ -699,6 +754,17 @@ void usbhid_sink_leds(uint8_t leds)
     }
 }
 
+bool usbhid_fido_send(const uint8_t report[USBHID_FIDO_REPORT])
+{
+    for (int i = 0; i < 200 && s_fido && s_mounted; i++) {
+        if (tud_hid_n_ready(0)) {
+            return tud_hid_n_report(0, 0, report, USBHID_FIDO_REPORT);
+        }
+        vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    return false;
+}
+
 /* ------------------------------------------------------------ modes */
 
 static void do_enter_console(void);
@@ -789,12 +855,60 @@ static esp_err_t do_enter_hid(void)
     return ESP_OK;
 }
 
+/* fido mode: the same way as above, on its own, so that the keyboard mode stays as it was tested */
+static void do_enter_fido(void)
+{
+    if (s_mode != USBC_CONSOLE) {
+        return;
+    }
+    s_cdc = cfg_get_int("usb_cdc", 0) != 0;
+    s_dev_desc.idVendor = hexcfg("usb_vid", 0x303A);
+    s_dev_desc.idProduct = s_cdc ? (s_cfg.pid_fido_cdc ? s_cfg.pid_fido_cdc : 0x4015) : (s_cfg.pid_fido ? s_cfg.pid_fido : 0x4014);
+    s_dev_desc.iSerialNumber = 0;
+    s_dev_desc.bDeviceClass = s_cdc ? TUSB_CLASS_MISC : 0;
+    s_dev_desc.bDeviceSubClass = s_cdc ? MISC_SUBCLASS_COMMON : 0;
+    s_dev_desc.bDeviceProtocol = s_cdc ? MISC_PROTOCOL_IAD : 0;
+    strcpy(s_str_mfr, "Sentinel");
+    snprintf(s_str_prod, sizeof(s_str_prod), "%s", s_cfg.product ? s_cfg.product : sapp_info() ? sapp_info()->name : "Sentinel");
+
+    ESP_LOGW(TAG, "USB-C becomes a security key (console moves to %s)", s_cdc ? "the CDC port and the network" : "the network");
+    vTaskDelay(pdMS_TO_TICKS(50));      /* let that line reach the USB-Serial-JTAG host */
+    s_fido = true;
+    sapp_usb_c_to_otg();
+
+    tinyusb_config_t cfg = {
+        .port = TINYUSB_PORT_FULL_SPEED_0,
+        .phy = {.skip_setup = false, .self_powered = false},
+        .task = {.size = 6144, .priority = 5, .xCoreID = 1},
+        .descriptor = {.device = &s_dev_desc,
+                       .string = s_strings_fido,
+                       .string_count = sizeof(s_strings_fido) / sizeof(s_strings_fido[0]),
+                       .full_speed_config = s_cdc ? s_cfg_fido_cdc : s_cfg_fido},
+        .event_cb = on_usb_event,
+    };
+    esp_err_t e = tinyusb_driver_install(&cfg);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "TinyUSB did not start: %s; restarting with USB-C as the console", esp_err_to_name(e));
+        do_enter_console();
+    }
+    if (s_cdc) {
+        tinyusb_config_cdcacm_t acm = {.cdc_port = TINYUSB_CDC_ACM_0, .callback_rx = cdc_rx};
+        if (tinyusb_cdcacm_init(&acm) == ESP_OK) {
+            s_cdc_tp.name = "usb-cdc";
+            s_cdc_tp.write = cdc_write;
+            s_cdc_tp.authed = false;
+            console_tp_add(&s_cdc_tp);
+        }
+    }
+    s_mode = USBC_FIDO;
+}
+
 /* Back to the USB-Serial-JTAG console: a restart, so that a wedged USB stack cannot
  * prevent it. The flag makes the next start stay in console mode once. */
 /* Before any restart: let the target see a clean disconnect. */
 static void usb_exit(void)
 {
-    if (s_mode == USBC_HID) {
+    if (s_mode != USBC_CONSOLE) {
         tud_disconnect();
         vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -823,9 +937,11 @@ static void mode_task(void *arg)
         if (xQueueReceive(s_req, &r, portMAX_DELAY) != pdTRUE) {
             continue;
         }
-        if (r == REQ_HID) {
+        if (r == REQ_HID && s_mode != USBC_FIDO) {
             do_enter_hid();
-        } else if (s_mode == USBC_HID) {
+        } else if (r == REQ_FIDO) {
+            do_enter_fido();
+        } else if (r == REQ_CONSOLE && s_mode != USBC_CONSOLE) {
             do_enter_console();
         }
     }
@@ -833,12 +949,30 @@ static void mode_task(void *arg)
 
 esp_err_t usbdev_enter_hid(int deadman_s)
 {
+    if (s_mode == USBC_FIDO) {
+        return ESP_ERR_INVALID_STATE;
+    }
     if (deadman_s > 0) {
         s_deadman_end_us = esp_timer_get_time() + (int64_t)deadman_s * 1000000;
         esp_timer_stop(s_deadman);
         esp_timer_start_once(s_deadman, (uint64_t)deadman_s * 1000000);
     }
     req_t r = REQ_HID;
+    return xQueueSend(s_req, &r, 0) == pdTRUE ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t usbdev_enter_fido(const usbhid_fido_t *cb, int deadman_s)
+{
+    if (s_mode != USBC_CONSOLE || !cb || !cb->rx) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_fido_cb = cb;
+    if (deadman_s > 0) {
+        s_deadman_end_us = esp_timer_get_time() + (int64_t)deadman_s * 1000000;
+        esp_timer_stop(s_deadman);
+        esp_timer_start_once(s_deadman, (uint64_t)deadman_s * 1000000);
+    }
+    req_t r = REQ_FIDO;
     return xQueueSend(s_req, &r, 0) == pdTRUE ? ESP_OK : ESP_FAIL;
 }
 
@@ -932,7 +1066,7 @@ static void cmd_usb(int argc, char **argv)
     usbdev_status_t st;
     usbdev_status(&st);
     console_ok("usb %s mounted %d suspended %d remote_wakeup %d leds 0x%02x reports %u dropped %u deadman %d out %s",
-               st.mode == USBC_HID ? "hid" : "console", st.mounted, st.suspended, st.remote_wakeup, st.leds,
+               st.mode == USBC_HID ? "hid" : st.mode == USBC_FIDO ? "fido" : "console", st.mounted, st.suspended, st.remote_wakeup, st.leds,
                (unsigned)st.reports, (unsigned)st.dropped, st.deadman_s, st.sink ? "sink" : "usb");
 }
 
