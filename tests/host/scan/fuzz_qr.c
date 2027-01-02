@@ -25,6 +25,9 @@ static void look(int w, int h, const scan_opts_t *o, const char *text)
         bool same = text && !strncmp(res[i].text, text, SCAN_TEXT_MAX - 1);
         s_same += same;
         s_other += !same;
+        if (!same) {
+            printf("picture of %d x %d, drawn: %.60s, read as %s: %.60s (%d bytes)\n", w, h, text ? text : "(noise)", res[i].format, res[i].text, (int)strlen(res[i].text));
+        }
     }
 }
 
@@ -80,7 +83,7 @@ int main(int argc, char **argv)
             look(w, h, &o, NULL);
         }
     }
-    printf("fuzz_qr: %ld pictures, %ld codes read, %ld of them as drawn, %ld with another text\n", n, s_found, s_same, s_other);
+    printf("fuzz_qr: %ld pictures, %ld codes read, %ld of them as drawn, %ld with another text (a Micro QR code by chance has little to check)\n", n, s_found, s_same, s_other);
     return s_same ? 0 : 1;
 }
 #endif
