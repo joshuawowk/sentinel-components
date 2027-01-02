@@ -55,7 +55,7 @@ BarcodesData Reader::read(const BinaryBitmap& image, int maxSymbols) const
 	if (_opts.isPure())
 		return ToVector(readPure(binImg, _opts));
 
-	auto allFPs = FindFinderPatterns(*binImg, _opts.tryHarder());
+	auto allFPs = FindFinderPatterns(*binImg, _opts.tryHarder(), &_opts); // Sentinel change: &_opts
 
 	std::vector<ConcentricPattern> usedFPs;
 	BarcodesData res;
@@ -78,8 +78,10 @@ BarcodesData Reader::read(const BinaryBitmap& image, int maxSymbols) const
 	};
 
 	if (_opts.hasFormat(BarcodeFormat::QRCodeModel1 | BarcodeFormat::QRCodeModel2)) {
-		auto allFPSets = GenerateFinderPatternSets(allFPs);
+		auto allFPSets = GenerateFinderPatternSets(allFPs, &_opts); // Sentinel change: &_opts
 		for (const auto& fpSet : allFPSets) {
+			if (_opts.giveUp()) // Sentinel change, also twice below
+				return res;
 			if (Contains(usedFPs, fpSet.bl) || Contains(usedFPs, fpSet.tl) || Contains(usedFPs, fpSet.tr))
 				continue;
 
@@ -103,6 +105,8 @@ BarcodesData Reader::read(const BinaryBitmap& image, int maxSymbols) const
 
 	if (_opts.hasFormat(BarcodeFormat::MicroQRCode) && !(maxSymbols && Size(res) == maxSymbols)) {
 		for (const auto& fp : allFPs) {
+			if (_opts.giveUp())
+				return res;
 			if (Contains(usedFPs, fp))
 				continue;
 
@@ -116,6 +120,8 @@ BarcodesData Reader::read(const BinaryBitmap& image, int maxSymbols) const
 
 	if (_opts.hasFormat(BarcodeFormat::RMQRCode) && !(maxSymbols && Size(res) == maxSymbols)) {
 		for (const auto& fp : allFPs) {
+			if (_opts.giveUp())
+				return res;
 			if (Contains(usedFPs, fp))
 				continue;
 

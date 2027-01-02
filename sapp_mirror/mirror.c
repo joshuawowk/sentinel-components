@@ -270,6 +270,7 @@ static esp_err_t h_frame(httpd_req_t *req)
     bool same = h == have;
     if (!same) {
         memcpy(s_in, fb, FB_BYTES);
+        gfx_private_blank((uint16_t *)s_in, BOARD_LCD_W, BOARD_LCD_H, true);
     }
     int rot = gfx_rotation() & 3;
     gfx_unlock();

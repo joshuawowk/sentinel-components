@@ -74,6 +74,7 @@ static void cmd_shot(int argc, char **argv)
         }
         gfx_lock();
         memcpy(copy, board_framebuffer(), bytes);
+        gfx_private_blank(copy, BOARD_LCD_W, BOARD_LCD_H, true);
         gfx_unlock();
         send_image(copy, BOARD_LCD_W, BOARD_LCD_H, "fb", gfx_rotation());
         heap_caps_free(copy);
@@ -85,8 +86,8 @@ static void cmd_shot(int argc, char **argv)
     }
     gfx_lock();
     lv_draw_buf_t *snap = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB565);
-    gfx_unlock();
     if (!snap) {
+        gfx_unlock();
         console_err("snapshot failed");
         return;
     }
@@ -97,6 +98,8 @@ static void cmd_shot(int argc, char **argv)
             memmove(snap->data + (size_t)y * w * 2, snap->data + (size_t)y * snap->header.stride, (size_t)w * 2);
         }
     }
+    gfx_private_blank((uint16_t *)snap->data, w, h, false);
+    gfx_unlock();
     send_image((const uint16_t *)snap->data, w, h, "ui", 0);
     gfx_lock();
     lv_draw_buf_destroy(snap);

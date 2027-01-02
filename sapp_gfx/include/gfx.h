@@ -87,6 +87,16 @@ void gfx_inject_cancel(void);
  */
 bool gfx_event_by_finger(lv_event_t *e);
 
+/*
+ * Something on the screen that nobody may see from afar (Vault's camera picture of a code that holds a secret): the console's `shot` and
+ * sapp_mirror's page show a grey rectangle where `obj` is, also just after it was deleted. The Tab5's own screen is unchanged. For as
+ * long as `obj` lives; at most four at a time, with more the whole picture is black. UI task or with gfx_lock held. Since v0.44.0.
+ */
+void gfx_private_area(lv_obj_t *obj);
+/* For code that copies the screen: greys those places in a copy of w x h RGB565 pixels. `native`: a copy of
+ * board_framebuffer(), else of what LVGL draws (logical coordinates). In the same gfx_lock as the copying. */
+void gfx_private_blank(uint16_t *px, int w, int h, bool native);
+
 /* Milliseconds since the last real or injected touch. */
 uint32_t gfx_idle_ms(void);
 

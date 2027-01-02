@@ -27,6 +27,7 @@ its `EXTRA_COMPONENT_DIRS` at it.
 | `sapp_ethdec/` | Ethernet frame decoders (LLDP, CDP, STP, ARP, DHCP, IPv6 router advertisements, protocol mix), link statistics and PCAP/pcapng files, for the Ethernet tap and diagnostic apps |
 | `tab5_audio/` | Speaker, headphone jack and the two microphones (ES8388 + ES7210 on one I2S port) |
 | `tab5_camera/` | The built-in camera (SC202CS on MIPI-CSI through esp_video): newest-frame capture, grey pictures |
+| `sapp_qrscan/` | Scan a QR code with the camera: preview and reader as one LVGL object that gives back text and overwrites everything after |
 | `sapp_scan/` | Barcode and QR code reading (zxing-cpp's readers, Apache-2.0) behind a C API |
 | `sapp_usbkbd/` | USB keyboards and barcode scanners on USB-A, as lines of text (scanner lines told from typing) |
 | `tab5_imu/` | The BMI270 motion sensor: acceleration, rotation, temperature (Bosch's Sensor API, BSD-3-Clause) |
@@ -906,6 +907,32 @@ the format's name, the text and the corners.
 - Host tests (`tests/host/scan`) draw QR, Code 128 and EAN-13 codes from module patterns
   (`scan_vectors.py`) and read them back; `test_apps/av_probe` times a read on the P4 and reads
   camera frames.
+
+- Options (Kconfig): `CONFIG_SAPP_SCAN_QR_ONLY` leaves the other readers out, `CONFIG_SAPP_SCAN_TEXT_MAX` is the longest text
+  (default 512 bytes; 2960 for the fullest QR code), `CONFIG_SAPP_SCAN_WIPE` overwrites what the decoder frees, by replacing C++'s
+  `new` and `delete` in the whole app. `scan_opts_t.give_up` is a function that can end the reading of QR codes early.
+- `tests/host/scan/test_qr_pictures.c` reads QR codes that are turned, tilted, blurred, dark, inverted, small, or two at a time;
+  `fuzz_qr.c` reads broken ones.
+
+### A QR code from the camera: `sapp_qrscan`
+
+`qrscan_create(parent, callback, arg)` makes an object of 640 x 360 with the camera's picture, for a dialog of the app's own. The
+callback gets the texts on the UI task; when it returns true or the object is deleted, the scan is over. Made for codes that are secrets:
+
+- **The end never holds up the screen.** The object lets go of the picture at once; a lock screen is drawn first (`lv_refr_now()`), and the
+  buffers are overwritten right after it, in about 50 ms. Behind that the camera closes and the decoder ends, also in the middle of a
+  picture; what it still finds is thrown away. A scan started meanwhile waits for it. Before writing to the flash, `qrscan_camera_off(ms)` waits for the camera.
+- **Overwritten:** the camera's frames (`camera_set_private()`), preview, grey picture, texts, the decoder's stack, and its heap with
+  `CONFIG_SAPP_SCAN_WIPE`. Not the panel's frame buffers and LVGL's draw buffers: the next refreshes write over them.
+- **Screenshots** (the console's `shot`, `sapp_mirror`'s page) show a grey rectangle there: `gfx_private_area(obj)`, for any object.
+- It reads three pictures at half size, then one at full size. On a Tab5 a code is found in 0.2 s (one account) to 1 s (an export of
+  ten accounts); a picture without a code takes 0.6 s at half size and 2.5 s at full size. After 4 s it is given up: a sheet full of the squares in
+  a QR code's corners would keep the decoder much longer.
+- `CONFIG_SAPP_QRSCAN_TEST` is for test builds: the console command `qrscan` puts made-up codes in place of the camera's picture.
+  A release must not have it; its image then contains "TEST BUILD: the console can put pictures".
+
+`GFX_F_CODE` is the font for a large one-time code or clock, 48 px. With `CONFIG_SAPP_GFX_DIGITS_48` it has only the digits and the space
+(5 KB instead of LVGL's 97 KB; then set `CONFIG_LV_FONT_MONTSERRAT_48=n`).
 
 ## USB barcode scanners and keyboards
 

@@ -12,6 +12,13 @@ menu "sapp_gfx"
             Turn it off only for an app that sets a complete theme of its own. The gfx_theme.h
             helpers (gfx_button, gfx_card, gfx_dialog, ...) work either way.
 
+    config SAPP_GFX_DIGITS_48
+        bool "GFX_F_CODE: a 48 px font with the digits and the space only"
+        default n
+        help
+            For an app that shows a one-time code or a clock in large digits and nothing else at that size. Turn
+            CONFIG_LV_FONT_MONTSERRAT_48 off with it: about 92 KB less image. The digits are the same, pixel for pixel.
+
     config SAPP_GFX_BAND_LINES
         int "Lines of each internal-RAM draw buffer while scrolling or showing a live picture (0, or 16 to 40)"
         range 0 40

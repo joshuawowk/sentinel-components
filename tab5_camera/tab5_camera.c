@@ -60,6 +60,7 @@ static StaticSemaphore_t s_ctl_buf;
 static SemaphoreHandle_t s_ctl;         /* one opening, closing or exit stop at a time */
 static atomic_bool s_leaving;           /* camera_exit_stop(): never streams again */
 static volatile bool s_exit_over;       /* ... and has stopped, or gave up waiting */
+static volatile bool s_private;         /* camera_set_private() */
 static esp_ldo_channel_handle_t s_ldo;
 static uint32_t s_seq, s_frames, s_skipped, s_cut_frames, s_fps_frames;
 static int64_t s_fps_t0;
@@ -205,9 +206,23 @@ static void stream_off(void)
     }
 }
 
+/* camera_set_private(): zeroes over the frames, and out of the cache into the PSRAM. The DMA has stopped. */
+static void wipe_frames(void)
+{
+    for (int i = 0; i < CAM_NBUF; i++) {
+        if (s_private && s_buf[i]) {
+            memset(s_buf[i], 0, s_buf_len[i]);
+            esp_cache_msync(s_buf[i], s_buf_len[i], ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+        }
+    }
+}
+
+void camera_set_private(bool on) { s_private = on; }
+
 /* Unmap the driver's buffers and give them back (REQBUFS 0), so a later open can ask again. */
 static void release_buffers(void)
 {
+    wipe_frames();
     for (int i = 0; i < CAM_NBUF; i++) {
         if (s_buf[i]) {
             munmap(s_buf[i], s_buf_len[i]);
@@ -525,6 +540,7 @@ static bool exit_stop(TickType_t wait)
     }
     s_run = false;
     stream_off();
+    wipe_frames();
     xSemaphoreGive(s_ctl);
     return true;
 }

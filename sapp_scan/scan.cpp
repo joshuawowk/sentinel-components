@@ -51,6 +51,7 @@ static int read_view(const ImageView &img, const scan_opts_t *opts, scan_result_
         ro.setTryRotate(o.try_harder);
         ro.setTryInvert(o.try_invert);
         ro.setTryDownscale(true);
+        ro.setGiveUp(o.give_up, o.give_up_arg);
         ro.setMaxNumberOfSymbols((uint8_t)(limit > 255 ? 255 : limit));
         Barcodes found = ReadBarcodes(img, ro);
         int n = 0;
