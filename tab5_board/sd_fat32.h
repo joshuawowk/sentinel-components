@@ -8,6 +8,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "board_sd_found.h"
 
 #define SD_FAT32_BUF   64      /* sectors of the buffer: 32 KB */
 #define SD_FAT32_ALIGN 8192u   /* sectors, 4 MB: the erase blocks of SD cards. The partition and its first cluster start on one */
@@ -19,17 +20,13 @@ typedef struct {
     void *ctx;
 } sd_disk_t;
 
-typedef enum {
-    SD_FS_UNREAD,           /* a read failed: nothing is known about it */
-    SD_FS_OTHER,            /* read, and not one of those below */
-    SD_FS_FAT,
-    SD_FS_EXFAT,            /* every partition, or the whole card */
-    SD_FS_BLANK,            /* nothing but 0x00 or 0xFF where a partition table or a file system starts */
-    SD_FS_UNFINISHED,       /* sd_fat32_format() was cut off */
-} sd_fs_t;
-
-/* Reads the places where a file system would show itself. `buf`: one sector. `sum`: of everything it read, to compare two looks. */
-sd_fs_t sd_fs_look(const sd_disk_t *d, uint32_t sectors, uint8_t *buf, uint32_t *sum);
+/*
+ * Reads the places where a file system would show itself. BOARD_SD_UNREADABLE: a read failed, so nothing is known about the card. BOARD_SD_FAT:
+ * it looks like one, mounted or not. BOARD_SD_EXFAT: every partition, or the whole card. BOARD_SD_BLANK: nothing but 0x00 or 0xFF where a
+ * partition table or a file system starts. BOARD_SD_UNFINISHED: sd_fat32_format() was cut off. BOARD_SD_OTHER: none of these.
+ * `buf`: one sector. `sum`: of everything it read, to compare two looks.
+ */
+board_sd_kind_t sd_fs_look(const sd_disk_t *d, uint32_t sectors, uint8_t *buf, uint32_t *sum);
 
 typedef struct {
     uint32_t sectors;       /* of the card */
@@ -44,7 +41,7 @@ bool sd_fat32_plan(uint32_t sectors, sd_fat32_t *p);
 
 /*
  * Everything on the card is lost from the first write on. `buf`: SD_FAT32_BUF sectors, aligned to 4 bytes. The first write marks the card as unfinished, and
- * the partition table comes last, once the rest was read back: cut off anywhere between, sd_fs_look() says SD_FS_UNFINISHED and a second
+ * the partition table comes last, once the rest was read back: cut off anywhere between, sd_fs_look() says BOARD_SD_UNFINISHED and a second
  * try works. 0, or the error of the read or write that failed (-1: what was read back is not what was written).
  */
 int sd_fat32_format(const sd_disk_t *d, const sd_fat32_t *p, uint32_t id, uint8_t *buf);

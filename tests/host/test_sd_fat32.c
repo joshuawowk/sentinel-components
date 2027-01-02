@@ -115,7 +115,7 @@ static void card(uint32_t sectors)
 
 static uint32_t u32(const uint8_t *b) { return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
 static uint32_t u16(const uint8_t *b) { return b[0] | (uint32_t)b[1] << 8; }
-static sd_fs_t look(void)
+static board_sd_kind_t look(void)
 {
     uint32_t sum;
     return sd_fs_look(&D, s_size, s_buf, &sum);
@@ -171,7 +171,7 @@ static void test_sizes(void)
         CHECK(sd_fat32_plan(t[i].sectors, &p));
         CHECK(sd_fat32_format(&D, &p, 0xCAFE1234, s_buf) == 0);
         check_layout(t[i].cluster);
-        CHECK(look() == SD_FS_FAT && !s_back);
+        CHECK(look() == BOARD_SD_FAT && !s_back);
     }
     sd_fat32_t p;
     static const uint32_t no[] = {0, 1, 8192, 16384, 16385, 60000, 80000};
@@ -204,7 +204,7 @@ static void test_cuts(void)
         s_cut = n;
         CHECK((sd_fat32_format(&D, &p, 0xCAFE1234, s_buf) == 0) == (n == all));
         s_cut = -1;
-        CHECK(look() == (n == 0 || n == all ? SD_FS_FAT : SD_FS_UNFINISHED));
+        CHECK(look() == (n == 0 || n == all ? BOARD_SD_FAT : BOARD_SD_UNFINISHED));
         uint8_t m[512];
         get(0, m);
         CHECK(n == 0 || n == all || u16(m + 510) != 0xAA55);        /* no other system mounts it either */
@@ -217,7 +217,7 @@ static void test_cuts(void)
         static const uint32_t at[] = {0, 1, 2, 6, 7, 8};
         card(15523840);
         s_deaf = i < 6 ? 8192 + at[i] : 8192 + p.reserved + (uint32_t)(i - 6) * p.fat;
-        CHECK(sd_fat32_format(&D, &p, 1, s_buf) == -1 && look() == SD_FS_UNFINISHED);
+        CHECK(sd_fat32_format(&D, &p, 1, s_buf) == -1 && look() == BOARD_SD_UNFINISHED);
     }
     card(15523840);
     s_deaf = 0;
@@ -266,11 +266,11 @@ static int each_read_fails(void)
     static const uint32_t at[] = {0, 1, 2, 63, 2048, 8192, 32768, 100000, 200000, 15523839};
     int n = 0;
     for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
-        const sd_fs_t good = look();
+        const board_sd_kind_t good = look();
         s_bad = at[i];
-        const sd_fs_t bad = look();
-        CHECK(bad == good || bad == SD_FS_UNREAD);
-        n += bad == SD_FS_UNREAD;
+        const board_sd_kind_t bad = look();
+        CHECK(bad == good || bad == BOARD_SD_UNREADABLE);
+        n += bad == BOARD_SD_UNREADABLE;
         s_bad = -1;
     }
     return n;
@@ -281,55 +281,55 @@ static void test_look(void)
     for (int fill = 0; fill <= 0xFF; fill += 0xFF) {
         card(15523840);
         s_old = (uint8_t)fill;
-        CHECK(look() == SD_FS_BLANK);
+        CHECK(look() == BOARD_SD_BLANK);
         CHECK(each_read_fails() == 8);
         static const uint32_t rest[] = {1, 63, 2048, 8192, 32768, 15523839};
         for (unsigned i = 0; i < sizeof(rest) / sizeof(rest[0]); i++) {     /* its first sector lost: not blank */
             card(15523840);
             boot(rest[i], i % 2 ? "exfat" : "fat32");
-            CHECK(look() == SD_FS_OTHER);
+            CHECK(look() == BOARD_SD_OTHER);
         }
     }
     s_old = 0xA5;
     card(15523840);
-    CHECK(look() == SD_FS_OTHER);
+    CHECK(look() == BOARD_SD_OTHER);
     s_old = 0;
     boot(0, "exfat");
-    CHECK(look() == SD_FS_EXFAT && each_read_fails() == 1);
+    CHECK(look() == BOARD_SD_EXFAT && each_read_fails() == 1);
     card(15523840);
     boot(0, "ntfs");
-    CHECK(look() == SD_FS_OTHER);
+    CHECK(look() == BOARD_SD_OTHER);
     card(15523840);
     table(32768, 0, 7);
     boot(32768, "exfat");
-    CHECK(look() == SD_FS_EXFAT && each_read_fails() == 2);
+    CHECK(look() == BOARD_SD_EXFAT && each_read_fails() == 2);
     table(32768, 100000, 7);
     boot(100000, "exfat");
-    CHECK(look() == SD_FS_EXFAT && each_read_fails() == 3);
+    CHECK(look() == BOARD_SD_EXFAT && each_read_fails() == 3);
     boot(100000, "ntfs");
-    CHECK(look() == SD_FS_OTHER);               /* something else beside it */
+    CHECK(look() == BOARD_SD_OTHER);               /* something else beside it */
     boot(100000, "fat32");
-    CHECK(look() == SD_FS_FAT);
+    CHECK(look() == BOARD_SD_FAT);
     boot(32768, "junk");
-    CHECK(look() == SD_FS_FAT);
+    CHECK(look() == BOARD_SD_FAT);
     table(32768, 0, 7);
-    CHECK(look() == SD_FS_OTHER);
+    CHECK(look() == BOARD_SD_OTHER);
     table(0, 0, 0);
-    CHECK(look() == SD_FS_OTHER);               /* a partition table without partitions */
+    CHECK(look() == BOARD_SD_OTHER);               /* a partition table without partitions */
     table(1, 0, 0xEE);
-    CHECK(look() == SD_FS_OTHER);               /* GPT */
+    CHECK(look() == BOARD_SD_OTHER);               /* GPT */
     table(0xFFFFFFF0u, 32768, 7);
     boot(32768, "exfat");
-    CHECK(look() == SD_FS_OTHER);               /* a partition behind the card's end */
+    CHECK(look() == BOARD_SD_OTHER);               /* a partition behind the card's end */
     /* Two looks of the same card agree, and a change shows. */
     uint32_t a, b;
     table(32768, 0, 7);
-    CHECK(sd_fs_look(&D, s_size, s_buf, &a) == SD_FS_EXFAT && sd_fs_look(&D, s_size, s_buf, &b) == SD_FS_EXFAT && a == b);
+    CHECK(sd_fs_look(&D, s_size, s_buf, &a) == BOARD_SD_EXFAT && sd_fs_look(&D, s_size, s_buf, &b) == BOARD_SD_EXFAT && a == b);
     uint8_t v[512];
     get(32768, v);
     v[100] ^= 1;                                /* the serial number: another exFAT */
     put(32768, v);
-    CHECK(sd_fs_look(&D, s_size, s_buf, &b) == SD_FS_EXFAT && a != b);
+    CHECK(sd_fs_look(&D, s_size, s_buf, &b) == BOARD_SD_EXFAT && a != b);
 }
 
 /* Random first sectors with and without the signatures: no read past the card, and never a go for what is none of the three. */
@@ -359,9 +359,9 @@ static void test_fuzz(void)
             }
         }
         put(0, m);
-        const sd_fs_t fs = look();
-        CHECK(fs == SD_FS_OTHER || (fs == SD_FS_EXFAT && (i & 3) == 3));
-        exfat += fs == SD_FS_EXFAT;
+        const board_sd_kind_t fs = look();
+        CHECK(fs == BOARD_SD_OTHER || (fs == BOARD_SD_EXFAT && (i & 3) == 3));
+        exfat += fs == BOARD_SD_EXFAT;
     }
     CHECK(exfat > 1000);
 }

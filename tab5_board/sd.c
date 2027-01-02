@@ -310,7 +310,7 @@ typedef struct {
 
 static void describe(const sdmmc_card_t *card, board_sd_found_t *f)
 {
-    f->bytes = (uint64_t)(uint32_t)card->csd.capacity * (uint32_t)card->csd.sector_size;
+    f->sectors = card->is_mem && !card->is_mmc && card->csd.sector_size == 512 ? (uint32_t)card->csd.capacity : 0;
     f->serial = (uint32_t)card->cid.serial;
     f->maker = (uint32_t)card->cid.mfg_id << 16 | (uint16_t)card->cid.oem_id;
     f->made = (uint32_t)card->cid.revision << 16 | (uint16_t)card->cid.date;
@@ -318,7 +318,7 @@ static void describe(const sdmmc_card_t *card, board_sd_found_t *f)
     f->name[sizeof(f->name) - 1] = 0;
 }
 
-static int raw_open(void *ctx, int speed, board_sd_found_t *f, uint32_t *sectors)
+static int raw_open(void *ctx, int speed, board_sd_found_t *f)
 {
     raw_t *r = ctx;
     sdmmc_host_t host;
@@ -345,8 +345,6 @@ static int raw_open(void *ctx, int speed, board_sd_found_t *f, uint32_t *sectors
         return err == ESP_ERR_TIMEOUT ? SD_OPEN_SILENT : err;
     }
     describe(&r->card, f);
-    const sdmmc_card_t *c = &r->card;
-    *sectors = c->is_mem && !c->is_mmc && c->csd.sector_size == 512 && c->csd.capacity > 0 ? (uint32_t)c->csd.capacity : 0;
     return 0;
 }
 
@@ -434,7 +432,7 @@ static esp_err_t format_locked(const board_sd_found_t *want, void (*progress)(vo
     if (want->kind < BOARD_SD_FAT || s_lent || (s_card && s_spi)) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (want->bytes / 512 > INT32_MAX || !sd_fat32_plan((uint32_t)(want->bytes / 512), &plan)) {
+    if (want->sectors > INT32_MAX || !sd_fat32_plan(want->sectors, &plan)) {
         return ESP_ERR_INVALID_SIZE;
     }
     if (s_card && (want->kind != BOARD_SD_FAT || !still_there())) {

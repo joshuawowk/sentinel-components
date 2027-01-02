@@ -4,15 +4,14 @@
  */
 #pragma once
 #include <stdint.h>
-#include "board_sd_found.h"
 #include "sd_fat32.h"
 
 #define SD_SPEED_LOWEST (-1)
 
 typedef struct {
-    /* Start the card from nothing: 0, SD_OPEN_SILENT when none answers, or another error. Fills in all of `f` but kind and sum.
-     * `sectors`: 0 for what is no SD memory card with sectors of 512 bytes. `speed`: 0 to speeds - 1, slower each, or the lowest there is. */
-    int (*open)(void *ctx, int speed, board_sd_found_t *f, uint32_t *sectors);
+    /* Start the card from nothing: 0, SD_OPEN_SILENT when none answers, or another error. Fills in all of `f` but sum and kind.
+     * `speed`: 0 to speeds - 1, slower each, or the lowest there is. */
+    int (*open)(void *ctx, int speed, board_sd_found_t *f);
     void (*close)(void *ctx);
     sd_disk_t disk;             /* of the card that is open; its ctx is for all of these */
     int speeds;

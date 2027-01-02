@@ -15,9 +15,9 @@ typedef enum {
 } board_sd_kind_t;
 
 typedef struct {
-    board_sd_kind_t kind;
-    uint64_t bytes;
+    uint32_t sectors;                   /* of 512 bytes; 0: not an SD memory card with such sectors */
     uint32_t serial, maker, made;       /* from the card's identification register (CID) */
     char name[8];                       /* the same: "SD32G" */
     uint32_t sum;                       /* of what was read */
+    board_sd_kind_t kind;
 } board_sd_found_t;

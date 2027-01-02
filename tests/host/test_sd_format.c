@@ -1,5 +1,6 @@
 /* tab5_board/sd_format.c: a card that is swapped, pulled out, changed or stops being readable, at every single call between the confirmation
  * and the last write. The one rule: no card but the confirmed one is ever written to, and none that failed to read. */
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../../tab5_board/sd_format.h"
@@ -8,7 +9,6 @@
 #define SECTORS 15523840u
 typedef struct {
     board_sd_found_t id;
-    uint32_t sectors;
     uint8_t s0[512], s8192[512];        /* what sd_fs_look() needs; the rest is zeros */
     int writes;
     bool left;                          /* not zeros behind the first sector: see blank() */
@@ -28,7 +28,7 @@ static void step(void)
     }
 }
 
-static int m_open(void *ctx, int speed, board_sd_found_t *f, uint32_t *sectors)
+static int m_open(void *ctx, int speed, board_sd_found_t *f)
 {
     (void)ctx;
     step();
@@ -40,10 +40,7 @@ static int m_open(void *ctx, int speed, board_sd_found_t *f, uint32_t *sectors)
         return 5;
     }
     s_open = true;
-    *f = s_in->id;
-    f->kind = 0;
-    f->sum = 0;
-    *sectors = s_in->sectors;
+    memcpy(f, &s_in->id, offsetof(board_sd_found_t, sum));
     return 0;
 }
 
@@ -117,8 +114,7 @@ static void table(uint8_t *b)
 static void fresh(const char *fs)
 {
     memset(&s_a, 0, sizeof(s_a));
-    s_a.id = (board_sd_found_t){.bytes = (uint64_t)SECTORS * 512, .serial = 0x1234, .maker = 0x035344, .made = 0x8001A5, .name = "SU08G"};
-    s_a.sectors = SECTORS;
+    s_a.id = (board_sd_found_t){.sectors = SECTORS, .serial = 0x1234, .maker = 0x035344, .made = 0x8001A5, .name = "SU08G"};
     if (fs) {
         table(s_a.s0);
         boot(s_a.s8192, fs);
@@ -155,7 +151,7 @@ static void test_look(void)
     for (int i = 0; i < 3; i++) {
         fresh(t[i].fs);
         const board_sd_found_t f = look();
-        CHECK(f.kind == t[i].kind && f.serial == 0x1234 && f.bytes == s_a.id.bytes && !strcmp(f.name, "SU08G"));
+        CHECK(f.kind == t[i].kind && f.serial == 0x1234 && f.sectors == SECTORS && !strcmp(f.name, "SU08G"));
         CHECK(s_lowest == 2 && s_faster == 0);
         /* Anything that happens between, or one read that fails or differs, at every call of the two looks. */
         void (*const ev[])(void) = {swap, pull, stop_reading, change};
@@ -189,7 +185,7 @@ static void test_look(void)
     s_fail_open = SD_SPEED_LOWEST;
     CHECK(look().kind == BOARD_SD_UNREADABLE);
     fresh(NULL);
-    s_a.sectors = 0;
+    s_a.id.sectors = 0;
     CHECK(look().kind == BOARD_SD_OTHER);
 }
 
@@ -223,7 +219,7 @@ static void test_format(void)
         for (int k = 0; k <= BOARD_SD_UNFINISHED + 5; k++) {
             board_sd_found_t w = want;
             w.kind = k < BOARD_SD_UNFINISHED + 1 ? (board_sd_kind_t)k : want.kind;
-            w.bytes -= k == BOARD_SD_UNFINISHED + 1;
+            w.sectors -= k == BOARD_SD_UNFINISHED + 1;
             w.name[2] ^= k == BOARD_SD_UNFINISHED + 2;
             w.maker ^= k == BOARD_SD_UNFINISHED + 3;
             w.made ^= k == BOARD_SD_UNFINISHED + 4;

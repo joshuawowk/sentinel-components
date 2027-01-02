@@ -24,16 +24,16 @@ static bool uniform(const uint8_t *b)
     return (b[0] == 0x00 || b[0] == 0xFF) && !memcmp(b, b + 1, SEC - 1);
 }
 
-static sd_fs_t boot_sector(const uint8_t *b)
+static board_sd_kind_t boot_sector(const uint8_t *b)
 {
     if (!signed_55aa(b)) {
-        return SD_FS_OTHER;
+        return BOARD_SD_OTHER;
     }
     if (!memcmp(b, "\xEB\x76\x90" "EXFAT   ", 11)) {
-        return SD_FS_EXFAT;
+        return BOARD_SD_EXFAT;
     }
     const bool jump = b[0] == 0xEB || b[0] == 0xE9 || b[0] == 0xE8;
-    return jump && (!memcmp(b + 82, "FAT32   ", 8) || !memcmp(b + 54, "FAT1", 4)) ? SD_FS_FAT : SD_FS_OTHER;
+    return jump && (!memcmp(b + 82, "FAT32   ", 8) || !memcmp(b + 54, "FAT1", 4)) ? BOARD_SD_FAT : BOARD_SD_OTHER;
 }
 
 static bool load(const sd_disk_t *d, uint32_t sector, uint8_t *buf, uint32_t *sum)
@@ -47,14 +47,14 @@ static bool load(const sd_disk_t *d, uint32_t sector, uint8_t *buf, uint32_t *su
     return true;
 }
 
-sd_fs_t sd_fs_look(const sd_disk_t *d, uint32_t sectors, uint8_t *buf, uint32_t *sum)
+board_sd_kind_t sd_fs_look(const sd_disk_t *d, uint32_t sectors, uint8_t *buf, uint32_t *sum)
 {
     *sum = 2166136261u;
     if (!load(d, 0, buf, sum)) {
-        return SD_FS_UNREAD;
+        return BOARD_SD_UNREADABLE;
     }
     if (!memcmp(buf, MARK, sizeof(MARK))) {
-        return SD_FS_UNFINISHED;
+        return BOARD_SD_UNFINISHED;
     }
     if (uniform(buf)) {
         /* A lost first sector is no blank card: nothing either where GPT has its two headers and where partitions start. */
@@ -63,39 +63,34 @@ sd_fs_t sd_fs_look(const sd_disk_t *d, uint32_t sectors, uint8_t *buf, uint32_t 
         for (unsigned i = 0; i < sizeof(at) / sizeof(at[0]); i++) {
             if (at[i] < sectors) {
                 if (!load(d, at[i], buf, sum)) {
-                    return SD_FS_UNREAD;
+                    return BOARD_SD_UNREADABLE;
                 }
                 blank = blank && uniform(buf);
             }
         }
-        return blank ? SD_FS_BLANK : SD_FS_OTHER;
+        return blank ? BOARD_SD_BLANK : BOARD_SD_OTHER;
     }
-    sd_fs_t fs = boot_sector(buf);
-    if (fs != SD_FS_OTHER || !signed_55aa(buf)) {
+    board_sd_kind_t fs = boot_sector(buf);
+    if (fs != BOARD_SD_OTHER || !signed_55aa(buf)) {
         return fs;
     }
-    uint32_t start[4];
+    uint32_t start[4], seen = 0;        /* a bit for each kind */
     for (int i = 0; i < 4; i++) {
         start[i] = get32(buf + 446 + 16 * i + 8);
     }
-    bool fat = false, exfat = false, other = false;
     for (int i = 0; i < 4; i++) {
-        if (!start[i]) {
-            continue;
+        if (start[i]) {
+            fs = BOARD_SD_OTHER;
+            if (start[i] < sectors) {
+                if (!load(d, start[i], buf, sum)) {
+                    return BOARD_SD_UNREADABLE;
+                }
+                fs = boot_sector(buf);
+            }
+            seen |= 1u << fs;
         }
-        if (start[i] >= sectors) {
-            other = true;
-            continue;
-        }
-        if (!load(d, start[i], buf, sum)) {
-            return SD_FS_UNREAD;
-        }
-        fs = boot_sector(buf);
-        fat = fat || fs == SD_FS_FAT;
-        exfat = exfat || fs == SD_FS_EXFAT;
-        other = other || fs == SD_FS_OTHER;
     }
-    return fat ? SD_FS_FAT : exfat && !other ? SD_FS_EXFAT : SD_FS_OTHER;
+    return seen & 1u << BOARD_SD_FAT ? BOARD_SD_FAT : seen == 1u << BOARD_SD_EXFAT ? BOARD_SD_EXFAT : BOARD_SD_OTHER;
 }
 
 bool sd_fat32_plan(uint32_t sectors, sd_fat32_t *p)
