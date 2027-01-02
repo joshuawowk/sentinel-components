@@ -1,5 +1,7 @@
 /* microSD on SDMMC slot 0. Mount point /sdcard. */
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "driver/gpio.h"
@@ -17,7 +19,9 @@
 #include "freertos/task.h"
 #include "board.h"
 #include "sd_bus.h"
+#include "sd_format.h"
 #include "sd_wake.h"
+#include "sd_wraps.h"
 
 static const char *TAG = "sd";
 
@@ -163,6 +167,43 @@ esp_err_t board_sd_mount(void)
     return err;
 }
 
+static esp_err_t power_pads(void)
+{
+    if (s_pwr) {
+        return ESP_OK;
+    }
+    /* LDO channel 4 feeds the SD I/O pads (not the card itself). */
+    sd_pwr_ctrl_ldo_config_t ldo = {.ldo_chan_id = 4};
+    return sd_pwr_ctrl_new_on_chip_ldo(&ldo, &s_pwr);
+}
+
+/* The card in SD mode: host and pins. The caller sets the speed and the width. */
+static __attribute__((noinline)) void sd_mode(sdmmc_host_t *host, sdmmc_slot_config_t *slot)
+{
+    *host = (sdmmc_host_t)SDMMC_HOST_DEFAULT();
+    host->slot = SDMMC_HOST_SLOT_0;
+    host->pwr_ctrl_handle = s_pwr;
+    /* The SDMMC host is shared with the ESP32-C6 link on slot 1: a failed mount
+     * must release only this slot, not tear the whole host down. */
+    host->flags |= SDMMC_HOST_FLAG_DEINIT_ARG;
+    host->deinit_p = sdmmc_host_deinit_slot;
+    host->do_transaction = sd_card_do_sd;
+    sd_card_finish_on_restart();
+    *slot = (sdmmc_slot_config_t)SDMMC_SLOT_CONFIG_DEFAULT();
+    slot->clk = PIN_CLK;
+    slot->cmd = PIN_CMD;
+    slot->d0 = PIN_D0;
+    slot->d1 = PIN_D1;
+    slot->d2 = PIN_D2;
+    slot->d3 = PIN_D3;
+    slot->flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+}
+
+static const struct {
+    int khz, width;
+} s_tries[] = {{SDMMC_FREQ_HIGHSPEED, 4}, {SDMMC_FREQ_DEFAULT, 4}, {SDMMC_FREQ_DEFAULT, 1}};
+#define TRIES (sizeof(s_tries) / sizeof(s_tries[0]))
+
 static esp_err_t mount_locked(void)
 {
     if (s_lent) {
@@ -171,13 +212,9 @@ static esp_err_t mount_locked(void)
     if (s_card) {
         return ESP_OK;
     }
-    if (!s_pwr) {
-        /* LDO channel 4 feeds the SD I/O pads (not the card itself). */
-        sd_pwr_ctrl_ldo_config_t ldo = {.ldo_chan_id = 4};
-        esp_err_t err = sd_pwr_ctrl_new_on_chip_ldo(&ldo, &s_pwr);
-        if (err != ESP_OK) {
-            return err;
-        }
+    esp_err_t err = power_pads();
+    if (err != ESP_OK) {
+        return err;
     }
     /* Never reformat someone's card behind their back. */
     esp_vfs_fat_sdmmc_mount_config_t mc = {
@@ -185,36 +222,18 @@ static esp_err_t mount_locked(void)
         .max_files = s_max_files,
         .allocation_unit_size = 16 * 1024,
     };
-    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
-    host.slot = SDMMC_HOST_SLOT_0;
-    host.pwr_ctrl_handle = s_pwr;
-    /* The SDMMC host is shared with the ESP32-C6 link on slot 1: a failed mount
-     * must release only this slot, not tear the whole host down. */
-    host.flags |= SDMMC_HOST_FLAG_DEINIT_ARG;
-    host.deinit_p = sdmmc_host_deinit_slot;
-    host.do_transaction = sd_card_do_sd;
-    sd_card_finish_on_restart();
+    sdmmc_host_t host;
+    sdmmc_slot_config_t slot;
+    sd_mode(&host, &slot);
 
-    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
-    slot.clk = PIN_CLK;
-    slot.cmd = PIN_CMD;
-    slot.d0 = PIN_D0;
-    slot.d1 = PIN_D1;
-    slot.d2 = PIN_D2;
-    slot.d3 = PIN_D3;
-    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
-
-    static const struct {
-        int khz, width;
-    } tries[] = {{SDMMC_FREQ_HIGHSPEED, 4}, {SDMMC_FREQ_DEFAULT, 4}, {SDMMC_FREQ_DEFAULT, 1}};
-    esp_err_t err = ESP_FAIL;
-    for (size_t i = 0; i < sizeof(tries) / sizeof(tries[0]); i++) {
-        host.max_freq_khz = tries[i].khz;
-        slot.width = (uint8_t)tries[i].width;
+    err = ESP_FAIL;
+    for (size_t i = 0; i < TRIES; i++) {
+        host.max_freq_khz = s_tries[i].khz;
+        slot.width = (uint8_t)s_tries[i].width;
         err = esp_vfs_fat_sdmmc_mount(BOARD_SD_MOUNT, &host, &slot, &mc, &s_card);
         if (err == ESP_OK) {
             s_spi = false;
-            ESP_LOGI(TAG, "mounted, %d kHz %d-bit", tries[i].khz, tries[i].width);
+            ESP_LOGI(TAG, "mounted, %d kHz %d-bit", s_tries[i].khz, s_tries[i].width);
             return ESP_OK;
         }
         s_card = NULL;
@@ -236,9 +255,8 @@ static esp_err_t mount_locked(void)
     return err;
 }
 
-void board_sd_unmount(void)
+static void unmount_locked(void)
 {
-    sd_lock();
     if (s_card && !s_lent) {
         esp_vfs_fat_sdcard_unmount(BOARD_SD_MOUNT, s_card);
         s_card = NULL;
@@ -247,6 +265,12 @@ void board_sd_unmount(void)
             s_spi = false;
         }
     }
+}
+
+void board_sd_unmount(void)
+{
+    sd_lock();
+    unmount_locked();
     xSemaphoreGive(s_sd_lock);
 }
 
@@ -274,4 +298,161 @@ void *board_sd_lend(void)
     }
     xSemaphoreGive(s_sd_lock);
     return card;
+}
+
+/* ------------------------------------------------------- formatting (sd_format.c) */
+
+/* The card while it is open here, without a file system. Under s_sd_lock. */
+static struct {
+    sdmmc_card_t card;
+    void (*progress)(void *user, uint32_t done, uint32_t total);
+    void *user;
+} s_raw;
+
+static void describe(const sdmmc_card_t *card, board_sd_found_t *f)
+{
+    f->sectors = card->is_mem && !card->is_mmc && card->csd.sector_size == 512 ? (uint32_t)card->csd.capacity : 0;
+    f->serial = (uint32_t)card->cid.serial;
+    f->maker = (uint32_t)card->cid.mfg_id << 16 | (uint16_t)card->cid.oem_id;
+    f->made = (uint32_t)card->cid.revision << 16 | (uint16_t)card->cid.date;
+    memcpy(f->name, card->cid.name, sizeof(f->name));
+    f->name[sizeof(f->name) - 1] = 0;
+}
+
+static int raw_open(void *ctx, int speed, board_sd_found_t *f)
+{
+    (void)ctx;
+    sdmmc_host_t host;
+    sdmmc_slot_config_t slot;
+    esp_err_t err = power_pads();
+    if (err != ESP_OK) {
+        return err;
+    }
+    sd_mode(&host, &slot);
+    host.max_freq_khz = speed < 0 ? SDMMC_FREQ_PROBING : s_tries[speed].khz;    /* 400 kHz: what every card starts with */
+    slot.width = speed < 0 ? 1 : (uint8_t)s_tries[speed].width;
+    err = sdmmc_host_init();
+    if (err == ESP_OK) {
+        err = sdmmc_host_init_slot(host.slot, &slot);
+        if (err == ESP_OK) {
+            memset(&s_raw.card, 0, sizeof(s_raw.card));
+            err = sdmmc_card_init(&host, &s_raw.card);
+        }
+        if (err != ESP_OK) {
+            sdmmc_host_deinit_slot(host.slot);
+        }
+    }
+    if (err != ESP_OK) {
+        return err == ESP_ERR_TIMEOUT ? SD_OPEN_SILENT : err;
+    }
+    describe(&s_raw.card, f);
+    return 0;
+}
+
+static void raw_close(void *ctx)
+{
+    (void)ctx;
+    sdmmc_host_deinit_slot(SDMMC_HOST_SLOT_0);
+}
+
+/* ctx: the card, this one or the mounted one */
+static int raw_read(void *ctx, uint32_t sector, void *buf, uint32_t n)
+{
+#ifdef BOARD_SD_FAULTS
+    esp_err_t err;
+    if (sd_fault_read && sd_fault_read(sector, &err)) {
+        return err;
+    }
+#endif
+    return sdmmc_read_sectors(ctx, buf, sector, n);
+}
+
+static int raw_write(void *ctx, uint32_t sector, const void *buf, uint32_t n)
+{
+    return sdmmc_write_sectors(ctx, buf, sector, n);
+}
+
+static void raw_progress(void *ctx, uint32_t done, uint32_t total)
+{
+    (void)ctx;
+    if (s_raw.progress) {
+        s_raw.progress(s_raw.user, done, total);
+    }
+}
+
+static const sd_card_t s_ops = {raw_open, raw_close, {raw_read, raw_write, raw_progress, &s_raw.card}, TRIES};
+
+/* A card put in since the mount has not got the address that this asks for, and one that was out has lost it: no answer. */
+static bool still_there(void)
+{
+    return sdmmc_get_status(s_card) == ESP_OK;
+}
+
+static void look_locked(board_sd_found_t *out)
+{
+    memset(out, 0, sizeof(*out));       /* BOARD_SD_NONE */
+    if (s_lent) {
+        return;
+    }
+    if (s_card && s_spi) {
+        out->kind = BOARD_SD_SPI;
+        return;
+    }
+    if (s_card && !still_there()) {
+        return;
+    }
+    uint8_t *buf = board_io_buffer(512);
+    if (buf && s_card) {
+        const sd_disk_t d = {.read = raw_read, .ctx = s_card};
+        describe(s_card, out);
+        sd_fs_look(&d, buf, out);
+    } else if (buf) {
+        sd_look(&s_ops, buf, out);
+    }
+    free(buf);
+    /* FAT and not mounted, or the other way round: one of the two reads is wrong. */
+    if (!buf || (out->kind != BOARD_SD_NONE && (out->kind == BOARD_SD_FAT) != (s_card != NULL))) {
+        out->kind = BOARD_SD_UNREADABLE;
+    }
+}
+
+void board_sd_look(board_sd_found_t *out)
+{
+    sd_lock();
+    look_locked(out);
+    xSemaphoreGive(s_sd_lock);
+}
+
+static esp_err_t format_locked(const board_sd_found_t *want, void (*progress)(void *user, uint32_t done, uint32_t total), void *user)
+{
+    sd_fat32_t plan;
+    if (want->kind < BOARD_SD_FAT || s_lent || (s_card && s_spi)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (want->sectors > INT32_MAX || !sd_fat32_plan(want->sectors, &plan)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (s_card && (want->kind != BOARD_SD_FAT || !still_there())) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    uint8_t *buf = board_io_buffer(SD_FAT32_BUF * 512);
+    if (!buf) {
+        return ESP_ERR_NO_MEM;
+    }
+    unmount_locked();
+    s_raw.progress = progress;
+    s_raw.user = user;
+    _Static_assert(SD_FORMATTED == ESP_OK && SD_FORMAT_CUT == ESP_FAIL && (int)SD_FORMAT_CHANGED == ESP_ERR_NOT_FOUND &&
+                   (int)SD_FORMAT_UNREAD == ESP_ERR_INVALID_RESPONSE, "sd_format.h");
+    const esp_err_t err = (esp_err_t)sd_format(&s_ops, want, &plan, (uint32_t)time(NULL) ^ want->serial, buf);
+    free(buf);
+    return err;
+}
+
+esp_err_t board_sd_format(const board_sd_found_t *want, void (*progress)(void *user, uint32_t done, uint32_t total), void *user)
+{
+    sd_lock();
+    const esp_err_t err = format_locked(want, progress, user);
+    xSemaphoreGive(s_sd_lock);
+    return err;
 }

@@ -68,6 +68,8 @@ static const void *const used[] = {
     (const void *)bitdec_pocsag,    /* sapp_bitdec */
     (const void *)ethd_parse_frame, /* sapp_ethdec */
     (const void *)board_init,       /* tab5_board */
+    (const void *)board_sd_look,
+    (const void *)board_sd_format,
     (const void *)tc358743_probe,   /* tc358743 */
     (const void *)uvc_host_install, /* usb_host_uvc */
     (const void *)sdmmc_fix_get_stats, /* idf_fixes/esp_driver_sdmmc */

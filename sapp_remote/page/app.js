@@ -524,6 +524,33 @@ async function showLog(name) {
 }
 $('log_l').addEventListener('click', () => showLog('launcher'));
 $('log_r').addEventListener('click', () => showLog('remote'));
+// The launcher's problem report (its v0.1.44 and later): shown, to be read, and saved as a file. The Tab5 sends it nowhere.
+$('log_p').addEventListener('click', async () => {
+  $('log_p').disabled = true;
+  try {
+    const r = await fetch('/api/v1/report', {credentials: 'same-origin', cache: 'no-store'});
+    if (r.status === 401) return signedOut();
+    const t = await r.text();
+    if (!r.ok) {
+      let why = 'No report.';
+      try { why = JSON.parse(t).error; } catch (e) { /* as it is */ }
+      return note(why);
+    }
+    $('log').textContent = t;
+    $('log').hidden = false;
+    $('log').scrollTop = 0;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([t], {type: 'text/plain'}));
+    a.download = 'sentinel-report.txt';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    note('Saved by your browser. Read it before you pass it on.');
+  } catch (e) {
+    note('The Tab5 did not answer.');
+  } finally {
+    $('log_p').disabled = false;
+  }
+});
 
 $('f').addEventListener('submit', async e => {
   e.preventDefault();
