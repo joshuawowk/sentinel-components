@@ -97,7 +97,7 @@ static void boot(uint8_t *b, const char *fs)
 {
     memset(b, 0, 512);
     memcpy(b, !strcmp(fs, "exfat") ? "\xEB\x76\x90" "EXFAT   " : "\xEB\x58\x90" "MSDOS5.0", 11);
-    memcpy(b + 82, !strcmp(fs, "exfat") ? "        " : "FAT32   ", 8);
+    memcpy(b + 82, !strcmp(fs, "fat") ? "FAT32   " : "        ", 8);
     b[510] = 0x55;
     b[511] = 0xAA;
 }
@@ -147,8 +147,8 @@ static void test_look(void)
     static const struct {
         const char *fs;
         board_sd_kind_t kind;
-    } t[] = {{NULL, BOARD_SD_BLANK}, {"exfat", BOARD_SD_EXFAT}, {"fat", BOARD_SD_FAT}};
-    for (int i = 0; i < 3; i++) {
+    } t[] = {{NULL, BOARD_SD_BLANK}, {"exfat", BOARD_SD_EXFAT}, {"fat", BOARD_SD_FAT}, {"ntfs", BOARD_SD_OTHER}};
+    for (int i = 0; i < 4; i++) {
         fresh(t[i].fs);
         const board_sd_found_t f = look();
         CHECK(f.kind == t[i].kind && f.serial == 0x1234 && f.sectors == SECTORS && !strcmp(f.name, "SU08G"));
@@ -186,14 +186,14 @@ static void test_look(void)
     CHECK(look().kind == BOARD_SD_UNREADABLE);
     fresh(NULL);
     s_a.id.sectors = 0;
-    CHECK(look().kind == BOARD_SD_OTHER);
+    CHECK(look().kind == BOARD_SD_UNREADABLE);
 }
 
 static void test_format(void)
 {
-    static const char *const fs[] = {NULL, "exfat", "fat"};
+    static const char *const fs[] = {NULL, "exfat", "fat", "ntfs"};
     CHECK(sd_fat32_plan(SECTORS, &s_plan));
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         fresh(fs[i]);
         const board_sd_found_t want = look();
         /* Up to the first write: count the calls. */
@@ -216,15 +216,15 @@ static void test_format(void)
             }
         }
         /* Each other kind, another size, name, maker or date, other content: refused, and nothing written. */
-        for (int k = 0; k <= BOARD_SD_UNFINISHED + 5; k++) {
+        for (int k = 0; k <= BOARD_SD_OTHER + 5; k++) {
             board_sd_found_t w = want;
-            w.kind = k < BOARD_SD_UNFINISHED + 1 ? (board_sd_kind_t)k : want.kind;
-            w.sectors -= k == BOARD_SD_UNFINISHED + 1;
-            w.name[2] ^= k == BOARD_SD_UNFINISHED + 2;
-            w.maker ^= k == BOARD_SD_UNFINISHED + 3;
-            w.made ^= k == BOARD_SD_UNFINISHED + 4;
-            w.sum ^= k == BOARD_SD_UNFINISHED + 5;
-            if (w.kind == want.kind && (k <= BOARD_SD_UNFINISHED || (want.kind == BOARD_SD_FAT && k == BOARD_SD_UNFINISHED + 5))) {
+            w.kind = k < BOARD_SD_OTHER + 1 ? (board_sd_kind_t)k : want.kind;
+            w.sectors -= k == BOARD_SD_OTHER + 1;
+            w.name[2] ^= k == BOARD_SD_OTHER + 2;
+            w.maker ^= k == BOARD_SD_OTHER + 3;
+            w.made ^= k == BOARD_SD_OTHER + 4;
+            w.sum ^= k == BOARD_SD_OTHER + 5;
+            if (w.kind == want.kind && (k <= BOARD_SD_OTHER || (want.kind == BOARD_SD_FAT && k == BOARD_SD_OTHER + 5))) {
                 continue;
             }
             fresh(fs[i]);
@@ -248,11 +248,22 @@ static void test_format(void)
     fresh("exfat");
     s_bad_writes = 1 << 20;
     CHECK(format(&want) == SD_FORMAT_CUT && s_a.writes == 0);
-    /* What BOARD_SD_OTHER says can't be formatted, whoever asks. */
     fresh("exfat");
     s_a.s8192[5] = 'N';
     const board_sd_found_t other = look();
-    CHECK(other.kind == BOARD_SD_OTHER && format(&other) == SD_FORMAT_CHANGED && s_a.writes == 0);
+    CHECK(other.kind == BOARD_SD_OTHER && format(&other) == SD_FORMAT_CUT && s_a.writes > 0);
+    fresh("exfat");                     /* it was something else when it was confirmed */
+    CHECK(format(&other) == SD_FORMAT_CHANGED && s_a.writes == 0);
+    /* What is not to be formatted isn't, whoever asks. */
+    for (int k = BOARD_SD_NONE; k < BOARD_SD_FAT; k++) {
+        board_sd_found_t w = want;
+        w.kind = (board_sd_kind_t)k;
+        fresh("exfat");
+        CHECK(format(&w) == SD_FORMAT_CHANGED && s_a.writes == 0);
+        fresh("exfat");
+        stop_reading();
+        CHECK(format(&w) == SD_FORMAT_UNREAD && s_a.writes == 0);
+    }
 }
 
 int main(void)

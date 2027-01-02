@@ -20,7 +20,7 @@ void sd_look(const sd_card_t *c, uint8_t *buf, board_sd_found_t *out)
             out->kind = i == 0 && err == SD_OPEN_SILENT ? BOARD_SD_NONE : BOARD_SD_UNREADABLE;
             return;
         }
-        two[i].kind = two[i].sectors ? sd_fs_look(&c->disk, two[i].sectors, buf, &two[i].sum) : BOARD_SD_OTHER;
+        two[i].kind = two[i].sectors ? sd_fs_look(&c->disk, two[i].sectors, buf, &two[i].sum) : BOARD_SD_UNREADABLE;
         c->close(c->disk.ctx);
     }
     if (!memcmp(&two[0], &two[1], sizeof(two[0]))) {

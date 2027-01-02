@@ -24,14 +24,14 @@ here first. The launcher consumes it through the sentinel-components submodule, 
   `test_apps/wraps` checks that an app without a card links. `BOARD_SD_FAULTS` is for test builds: the app then has to
   define the two functions in `sd_wraps.h` that make transfers fail; a third, for whole commands, is optional.
 - **Formatting a card** (`board_sd_look()`, `board_sd_format()`; `sd_format.c`, `sd_fat32.c`). FAT32 at any size from 40 MB to
-  1 TB: a partition table, 32 KB clusters (smaller under 3 GB, where FAT32 would have too few), the partition and the first
-  cluster on 4 MB boundaries, label SENTINEL. Only a mounted card, a blank one, one with exFAT or one whose formatting was cut off
-  is formatted. A card that isn't mounted is started and read twice at 400 kHz; a read that fails, or two looks that differ, make
-  it "can't be read". Right before the first write the card is looked at again and has to be the one that the user
+  1 TB: a partition table, 32 KB clusters (smaller under about 2.2 GB, where FAT32 would have too few), the partition and the first
+  cluster on 4 MB boundaries, label SENTINEL. A card that isn't mounted is started and read twice at 400 kHz; a read that fails, or two looks that differ, make
+  it "can't be read", and it is refused. So is a card over SPI, and one that has FAT and yet didn't mount. Right before the first write the card is looked at again and has to be the one that the user
   confirmed (its CID, its size and, if it isn't mounted, its content). The first write marks the card as unfinished and the
   partition table comes last, so after a power cut it is offered again. It is a quick format: old files can be recovered with special
   tools. It doesn't use FatFs's `f_mkfs()`, which starts the partition at sector 63 and writes the boot sector before the
-  tables: cut off in between, the card mounts with old data as its tables. GPT cards are refused.
+  tables: cut off in between, the card mounts with old data as its tables.
+  An old GPT and its copy at the end of the card are overwritten. `tests/sd_fatfs` has ESP-IDF's FatFs and `fsck.fat` judge the result.
 - `board_sd_nomem_count()` tells an app whether file work failed for want of memory (a card in SPI mode).
 - Hardware facts and their sources are in the tab5-re research notes,
   `docs/research/hardware-from-source.md` (not public).

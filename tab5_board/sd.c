@@ -412,7 +412,7 @@ static void look_locked(board_sd_found_t *out)
     }
     free(buf);
     if (out->kind == BOARD_SD_FAT) {
-        out->kind = BOARD_SD_OTHER;     /* and yet it is not mounted: a damaged one, its files may still be saved */
+        out->kind = BOARD_SD_UNREADABLE;    /* and yet it didn't mount, at a higher speed: one of the two reads is wrong */
     }
 }
 
