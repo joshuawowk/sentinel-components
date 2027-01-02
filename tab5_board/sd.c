@@ -355,22 +355,21 @@ static void raw_close(void *ctx)
     sdmmc_host_deinit_slot(SDMMC_HOST_SLOT_0);
 }
 
+/* ctx: the card, this one or the mounted one */
 static int raw_read(void *ctx, uint32_t sector, void *buf, uint32_t n)
 {
-    (void)ctx;
 #ifdef BOARD_SD_FAULTS
     esp_err_t err;
     if (sd_fault_read && sd_fault_read(sector, &err)) {
         return err;
     }
 #endif
-    return sdmmc_read_sectors(&s_raw.card, buf, sector, n);
+    return sdmmc_read_sectors(ctx, buf, sector, n);
 }
 
 static int raw_write(void *ctx, uint32_t sector, const void *buf, uint32_t n)
 {
-    (void)ctx;
-    return sdmmc_write_sectors(&s_raw.card, buf, sector, n);
+    return sdmmc_write_sectors(ctx, buf, sector, n);
 }
 
 static void raw_progress(void *ctx, uint32_t done, uint32_t total)
@@ -381,7 +380,7 @@ static void raw_progress(void *ctx, uint32_t done, uint32_t total)
     }
 }
 
-static const sd_card_t s_ops = {raw_open, raw_close, {raw_read, raw_write, raw_progress, NULL}, TRIES};
+static const sd_card_t s_ops = {raw_open, raw_close, {raw_read, raw_write, raw_progress, &s_raw.card}, TRIES};
 
 /* A card put in since the mount has not got the address that this asks for, and one that was out has lost it: no answer. */
 static bool still_there(void)
@@ -395,24 +394,25 @@ static void look_locked(board_sd_found_t *out)
     if (s_lent) {
         return;
     }
-    if (s_card) {
-        if (s_spi) {
-            out->kind = BOARD_SD_SPI;
-        } else if (still_there()) {
-            describe(s_card, out);
-            out->kind = BOARD_SD_FAT;
-        }
+    if (s_card && s_spi) {
+        out->kind = BOARD_SD_SPI;
+        return;
+    }
+    if (s_card && !still_there()) {
         return;
     }
     uint8_t *buf = board_io_buffer(512);
-    if (!buf) {
-        out->kind = BOARD_SD_UNREADABLE;
-    } else {
+    if (buf && s_card) {
+        const sd_disk_t d = {.read = raw_read, .ctx = s_card};
+        describe(s_card, out);
+        sd_fs_look(&d, buf, out);
+    } else if (buf) {
         sd_look(&s_ops, buf, out);
     }
     free(buf);
-    if (out->kind == BOARD_SD_FAT) {
-        out->kind = BOARD_SD_UNREADABLE;    /* and yet it didn't mount, at a higher speed: one of the two reads is wrong */
+    /* FAT and not mounted, or the other way round: one of the two reads is wrong. */
+    if (!buf || (out->kind != BOARD_SD_NONE && (out->kind == BOARD_SD_FAT) != (s_card != NULL))) {
+        out->kind = BOARD_SD_UNREADABLE;
     }
 }
 

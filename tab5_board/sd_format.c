@@ -20,7 +20,7 @@ void sd_look(const sd_card_t *c, uint8_t *buf, board_sd_found_t *out)
             out->kind = i == 0 && err == SD_OPEN_SILENT ? BOARD_SD_NONE : BOARD_SD_UNREADABLE;
             return;
         }
-        two[i].kind = two[i].sectors ? sd_fs_look(&c->disk, two[i].sectors, buf, &two[i].sum) : BOARD_SD_UNREADABLE;
+        sd_fs_look(&c->disk, buf, &two[i]);
         c->close(c->disk.ctx);
     }
     if (!memcmp(&two[0], &two[1], sizeof(two[0]))) {
@@ -30,6 +30,12 @@ void sd_look(const sd_card_t *c, uint8_t *buf, board_sd_found_t *out)
     }
 }
 
+/* The confirmed card with the confirmed content: two cheap cards can have the same identification. */
+static bool confirmed(const board_sd_found_t *now, const board_sd_found_t *want)
+{
+    return same_card(now, want) && now->kind == want->kind && now->sum == want->sum;
+}
+
 sd_format_t sd_format(const sd_card_t *c, const board_sd_found_t *want, const sd_fat32_t *plan, uint32_t id, uint8_t *buf)
 {
     board_sd_found_t now;
@@ -37,7 +43,7 @@ sd_format_t sd_format(const sd_card_t *c, const board_sd_found_t *want, const sd
     if (now.kind == BOARD_SD_UNREADABLE) {
         return SD_FORMAT_UNREAD;
     }
-    if (now.kind < BOARD_SD_FAT || now.kind != want->kind || !same_card(&now, want) || (want->kind != BOARD_SD_FAT && now.sum != want->sum)) {
+    if (now.kind < BOARD_SD_FAT || want->sectors != plan->sectors || !confirmed(&now, want)) {
         return SD_FORMAT_CHANGED;
     }
     sd_format_t r = SD_FORMAT_UNREAD;
@@ -45,12 +51,13 @@ sd_format_t sd_format(const sd_card_t *c, const board_sd_found_t *want, const sd
         if (c->open(c->disk.ctx, i, &now)) {
             continue;                   /* slower */
         }
-        /* Before every first write, also of a second try. */
-        const bool same = same_card(&now, want) && now.sectors == plan->sectors;
+        /* It was off since the last look. Before every first write, also of a second try: then the mark of the first may be on it. */
+        sd_fs_look(&c->disk, buf, &now);
+        const bool same = confirmed(&now, want) || (r == SD_FORMAT_CUT && same_card(&now, want) && now.kind == BOARD_SD_UNFINISHED);
         const int err = same ? sd_fat32_format(&c->disk, plan, id, buf) : 0;
         c->close(c->disk.ctx);
         if (!same) {
-            return r == SD_FORMAT_CUT ? r : SD_FORMAT_CHANGED;
+            return r == SD_FORMAT_CUT ? r : now.kind == BOARD_SD_UNREADABLE ? SD_FORMAT_UNREAD : SD_FORMAT_CHANGED;
         }
         if (!err) {
             return SD_FORMATTED;

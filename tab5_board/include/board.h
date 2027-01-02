@@ -230,7 +230,8 @@ void *board_sd_lend(void);
  */
 #include "board_sd_found.h"
 
-/* A card that is not mounted is started and read twice at the lowest speed, which takes about a second. Not from the UI task. */
+/* A card that is not mounted is started and read twice at the lowest speed, which takes about a second. Not from the UI task. Of a mounted
+ * one a few sectors are read: after writing files it is still the same. */
 void board_sd_look(board_sd_found_t *out);
 /*
  * Erase the card that `want` describes. Close every file first. A card that is mounted is unmounted, or the

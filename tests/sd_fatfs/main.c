@@ -92,8 +92,9 @@ static void old_data(uint32_t from, uint32_t n)
 
 static board_sd_kind_t look(void)
 {
-    uint32_t sum;
-    return sd_fs_look(&D, s_size, s_buf, &sum);
+    board_sd_found_t f = {.sectors = s_size};
+    sd_fs_look(&D, s_buf, &f);
+    return f.kind;
 }
 
 /* ------------------------------------------- what ESP-IDF's FatFs needs */

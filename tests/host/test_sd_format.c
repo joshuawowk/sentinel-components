@@ -11,7 +11,6 @@ typedef struct {
     board_sd_found_t id;
     uint8_t s0[512], s8192[512];        /* what sd_fs_look() needs; the rest is zeros */
     int writes;
-    bool left;                          /* not zeros behind the first sector: see blank() */
 } model_t;
 static model_t s_a, s_b;
 static model_t *s_in;                   /* the card in the slot; NULL: none */
@@ -128,7 +127,17 @@ static void fresh(const char *fs)
     s_fail_open = -99;
 }
 
+static void twin(void);
 static void swap(void) { s_in = s_in == &s_a ? &s_b : &s_a; s_open = false; }
+/* Two cheap cards with the same identification: only what is on them differs. */
+static void twin(void)
+{
+    if (s_in == &s_a) {
+        s_b.id = s_a.id;
+        memset(s_b.s0 + 440, 0x77, 4);          /* the signature in its partition table */
+        swap();
+    }
+}
 static void pull(void) { s_in = NULL; s_open = false; }
 static void change(void) { s_a.s8192[100] ^= 0x55; }        /* written to in a computer meanwhile */
 static void stop_reading(void) { s_bad_reads = 1 << 20; }
@@ -202,8 +211,8 @@ static void test_format(void)
         s_at = 1 << 30;
         format(&want);
         const int all = s_calls;
-        void (*const ev[])(void) = {swap, pull, stop_reading, change};
-        for (int e = 0; e < 4; e++) {
+        void (*const ev[])(void) = {swap, pull, stop_reading, change, twin};
+        for (int e = 0; e < 5; e++) {
             for (int at = 1; at <= all; at++) {
                 fresh(fs[i]);
                 s_event = ev[e];
@@ -224,7 +233,7 @@ static void test_format(void)
             w.maker ^= k == BOARD_SD_OTHER + 3;
             w.made ^= k == BOARD_SD_OTHER + 4;
             w.sum ^= k == BOARD_SD_OTHER + 5;
-            if (w.kind == want.kind && (k <= BOARD_SD_OTHER || (want.kind == BOARD_SD_FAT && k == BOARD_SD_OTHER + 5))) {
+            if (w.kind == want.kind && k <= BOARD_SD_OTHER) {
                 continue;
             }
             fresh(fs[i]);
@@ -254,6 +263,31 @@ static void test_format(void)
     CHECK(other.kind == BOARD_SD_OTHER && format(&other) == SD_FORMAT_CUT && s_a.writes > 0);
     fresh("exfat");                     /* it was something else when it was confirmed */
     CHECK(format(&other) == SD_FORMAT_CHANGED && s_a.writes == 0);
+    /* Swapped for its twin after a write that failed: not touched at the next speed either, unless formatting it was not finished. */
+    for (int writes = 0; writes < 2; writes++) {
+        for (int at = 1; at < 60; at++) {
+            fresh("fat");
+            s_b = s_a;
+            s_b.s8192[67] ^= 1;
+            const board_sd_found_t fat = look();
+            s_calls = 0;
+            s_at = at;
+            s_event = swap;
+            s_bad_writes = writes ? 0 : 1 << 20;
+            CHECK(format(&fat) != SD_FORMATTED && s_b.writes == 0);
+        }
+    }
+    /* A read error before the first write ends it, at every speed. */
+    for (int n = 0; n < 6; n++) {
+        fresh("exfat");
+        s_event = stop_reading;
+        s_at = 1 << 30;
+        s_calls = 0;
+        look();
+        s_at = s_calls + n + 1;
+        const sd_format_t r = format(&want);
+        CHECK(s_a.writes ? r == SD_FORMAT_CUT : r == SD_FORMAT_UNREAD && s_faster <= 1);
+    }
     /* What is not to be formatted isn't, whoever asks. */
     for (int k = BOARD_SD_NONE; k < BOARD_SD_FAT; k++) {
         board_sd_found_t w = want;

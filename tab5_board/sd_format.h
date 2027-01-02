@@ -9,7 +9,7 @@
 #define SD_SPEED_LOWEST (-1)
 
 typedef struct {
-    /* Start the card from nothing: 0, SD_OPEN_SILENT when none answers, or another error. Fills in all of `f` but sum and kind.
+    /* Start the card from nothing: 0, SD_OPEN_SILENT when none answers, or another error. Fills in what is before `sum` in `f`.
      * `speed`: 0 to speeds - 1, slower each, or the lowest there is. */
     int (*open)(void *ctx, int speed, board_sd_found_t *f);
     void (*close)(void *ctx);
@@ -29,5 +29,5 @@ typedef enum {
     SD_FORMAT_UNREAD = 0x108,         /* nothing written: it can't be read, or doesn't start */
 } sd_format_t;
 
-/* `want`: from sd_look(), or of a mounted card (BOARD_SD_FAT, its sum is not compared). `buf`: SD_FAT32_BUF sectors. */
+/* `want`: from sd_look(), or read while the card was mounted. `buf`: SD_FAT32_BUF sectors. */
 sd_format_t sd_format(const sd_card_t *c, const board_sd_found_t *want, const sd_fat32_t *plan, uint32_t id, uint8_t *buf);

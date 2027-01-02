@@ -16,6 +16,10 @@ static int s_n;
 static uint32_t s_size, s_zero_to, s_old_from, s_old_to;
 static long s_writes, s_cut = -1;
 static int64_t s_bad = -1, s_deaf = -1;      /* a sector whose read fails; one whose writes do nothing */
+static long s_deaf_from;                     /* ... after so many writes */
+static uint32_t s_drop_from, s_drop_to;      /* of the run of zeros: these are not written */
+static uint32_t s_real;                      /* what the card has of the size it says; 0: all */
+static bool s_wraps;                         /* and what is behind that goes to the start; else it is dropped */
 static uint8_t s_old = 0xA5;                 /* what was there before, outside s_sec */
 static uint32_t s_last;
 static int s_back;                           /* progress that went back */
@@ -49,7 +53,7 @@ static void get(uint32_t at, uint8_t *b)
     if (i >= 0) {
         memcpy(b, s_sec[i].b, 512);
     } else {
-        memset(b, at >= 1 && at < s_zero_to ? 0 : at >= s_old_from && at < s_old_to ? s_old : 0, 512);
+        memset(b, at >= s_drop_from && at < s_drop_to ? s_old : at >= 1 && at < s_zero_to ? 0 : at >= s_old_from && at < s_old_to ? s_old : 0, 512);
     }
 }
 
@@ -60,7 +64,11 @@ static int rd(void *ctx, uint32_t s, void *buf, uint32_t n)
         if (s + i >= s_size || (int64_t)(s + i) == s_bad) {
             return 7;
         }
-        get(s + i, (uint8_t *)buf + 512 * i);
+        if (!s_real || s + i < s_real || s_wraps) {
+            get(s_real ? (s + i) % s_real : s + i, (uint8_t *)buf + 512 * i);
+        } else {
+            memset((uint8_t *)buf + 512 * i, 0, 512);
+        }
     }
     return 0;
 }
@@ -73,6 +81,12 @@ static int wr(void *ctx, uint32_t s, const void *buf, uint32_t n)
         return 8;
     }
     s_writes++;
+    if (s_real && s >= s_real) {
+        if (!s_wraps) {
+            return 0;
+        }
+        s %= s_real;
+    }
     static const uint8_t zero[SD_FAT32_BUF * 512];
     if (n > 1) {                            /* the long run of zeros from sector 1 on, without gaps */
         CHECK(!memcmp(buf, zero, n * 512) && s <= (s_zero_to ? s_zero_to : 1));
@@ -82,7 +96,7 @@ static int wr(void *ctx, uint32_t s, const void *buf, uint32_t n)
             }
         }
         s_zero_to = s + n;
-    } else if ((int64_t)s != s_deaf) {
+    } else if ((int64_t)s != s_deaf || s_writes <= s_deaf_from) {
         put(s, buf);
         if (s == s_zero_to) {
             s_zero_to = s + 1;
@@ -107,6 +121,8 @@ static void card(uint32_t sectors)
     s_n = 0;
     s_writes = 0;
     s_cut = s_bad = s_deaf = -1;
+    s_deaf_from = 0;
+    s_drop_from = s_drop_to = s_real = 0;
     s_zero_to = 0;
     s_old_from = 0;
     s_old_to = sectors;
@@ -115,10 +131,15 @@ static void card(uint32_t sectors)
 
 static uint32_t u32(const uint8_t *b) { return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
 static uint32_t u16(const uint8_t *b) { return b[0] | (uint32_t)b[1] << 8; }
+static board_sd_found_t found(void)
+{
+    board_sd_found_t f = {.sectors = s_size};
+    sd_fs_look(&D, s_buf, &f);
+    return f;
+}
 static board_sd_kind_t look(void)
 {
-    uint32_t sum;
-    return sd_fs_look(&D, s_size, s_buf, &sum);
+    return found().kind;
 }
 
 /* ---- the layout, read as another system reads it */
@@ -154,7 +175,10 @@ static void check_layout(uint32_t cluster_bytes)
     get(part + data, b);
     CHECK(!memcmp(b, "SENTINEL   \x08", 12) && b[32] == 0);
     CHECK(s_zero_to == part + data + spc);                  /* tables and root folder zeroed to their ends */
-    CHECK(s_n == 11);                                       /* and nothing else holds anything: those, sector 0 and the last */
+    CHECK(s_n == 12);                                       /* and nothing else was written but those, sector 0 and the two far ones */
+    for (int i = 0; i < s_n; i++) {                         /* which are zeros again */
+        CHECK(s_sec[i].at <= part + data || (s_sec[i].b[0] == 0 && !memcmp(s_sec[i].b, s_sec[i].b + 1, 511)));
+    }
     get(s_size - 1, b);
     CHECK(b[0] == 0 && !memcmp(b, b + 1, 511));
 }
@@ -222,6 +246,57 @@ static void test_cuts(void)
     card(15523840);
     s_deaf = 0;
     CHECK(sd_fat32_format(&D, &p, 1, s_buf) == -1 && s_writes == 1);        /* the mark itself: nothing more is written */
+    for (int last = 1; last <= 2; last++) {     /* the partition table, the last write; before it a table, as above */
+        card(15523840);
+        s_deaf = last == 1 ? 0 : 8192 + p.reserved + 2 * p.fat;
+        s_deaf_from = all - last;
+        CHECK(sd_fat32_format(&D, &p, 1, s_buf) == -1 && look() == BOARD_SD_UNFINISHED);
+    }
+}
+
+/* Zeros that the card reports as written and that are not there, and a card that has less than it says. */
+static void test_lost(void)
+{
+    static const uint32_t sizes[] = {1000000, 15523840, 62333952, 1953525168};
+    for (unsigned i = 0; i < 4; i++) {
+        sd_fat32_t p;
+        CHECK(sd_fat32_plan(sizes[i], &p));
+        const uint32_t fats = 8192 + p.reserved, end = fats + 2 * p.fat + p.cluster;
+        const uint32_t runs = i < 2 ? end / 64 : 300;
+        for (uint32_t k = 0; k < runs; k++) {       /* any one of the writes; the last ones in big tables */
+            card(sizes[i]);
+            s_old = 0xA5;
+            s_drop_from = (end - 1) / 64 * 64 - 64 * k;
+            s_drop_to = s_drop_from + 64;
+            CHECK(sd_fat32_format(&D, &p, k, s_buf) == -1 && look() == BOARD_SD_UNFINISHED);
+        }
+        const uint32_t ends[] = {fats + p.fat - 1, fats + 2 * p.fat - 1};
+        for (int k = 0; k < 2; k++) {            /* a table's last sector alone */
+            card(sizes[i]);
+            s_drop_from = ends[k];
+            s_drop_to = ends[k] + 1;
+            CHECK(sd_fat32_format(&D, &p, 1, s_buf) == -1 && look() == BOARD_SD_UNFINISHED);
+        }
+        for (int wraps = 0; wraps < 2; wraps++) {
+            for (uint32_t real = 1u << 31; real > end; real /= 2) {
+                card(sizes[i]);
+                s_real = real;
+                s_wraps = wraps;
+                const int err = sd_fat32_format(&D, &p, 1, s_buf);
+                CHECK(real >= sizes[i] ? err == 0 : err == -1 && look() == BOARD_SD_UNFINISHED);
+            }
+            card(sizes[i]);                         /* a few sectors only */
+            s_real = sizes[i] - 8;
+            s_wraps = wraps;
+            CHECK(sd_fat32_format(&D, &p, 1, s_buf) == -1);
+        }
+        card(sizes[i]);
+        CHECK(sd_fat32_format(&D, &p, 0, s_buf) == 0);
+        for (int k = 0; k < s_n; k++) {             /* nothing is left of the marks */
+            static const uint8_t zero[512];
+            CHECK(s_sec[k].at < end || !memcmp(s_sec[k].b, zero, 512));
+        }
+    }
 }
 
 /* ---- what is on a card */
@@ -322,14 +397,24 @@ static void test_look(void)
     boot(32768, "exfat");
     CHECK(look() == BOARD_SD_OTHER);               /* a partition behind the card's end */
     /* Two looks of the same card agree, and a change shows. */
-    uint32_t a, b;
     table(32768, 0, 7);
-    CHECK(sd_fs_look(&D, s_size, s_buf, &a) == BOARD_SD_EXFAT && sd_fs_look(&D, s_size, s_buf, &b) == BOARD_SD_EXFAT && a == b);
+    const board_sd_found_t a = found(), b = found();
+    CHECK(a.kind == BOARD_SD_EXFAT && a.parts == 1 && !memcmp(&a, &b, sizeof(a)));
     uint8_t v[512];
     get(32768, v);
     v[100] ^= 1;                                /* the serial number: another exFAT */
     put(32768, v);
-    CHECK(sd_fs_look(&D, s_size, s_buf, &b) == BOARD_SD_EXFAT && a != b);
+    const board_sd_found_t c = found();
+    CHECK(c.kind == BOARD_SD_EXFAT && c.sum != a.sum);
+    /* A second partition shows, whatever is in it. */
+    for (int i = 0; i < 2; i++) {
+        boot(32768, i ? "fat32" : "exfat");
+        table(32768, 100000, 7);
+        boot(100000, "junk");
+        CHECK(found().parts == 2 && look() == (i ? BOARD_SD_FAT : BOARD_SD_OTHER));
+    }
+    boot(0, "fat32");
+    CHECK(found().parts == 0);
 }
 
 /* Random first sectors with and without the signatures: no read past the card, and never a go for what is none of the three. */
@@ -370,6 +455,7 @@ int main(void)
 {
     test_sizes();
     test_cuts();
+    test_lost();
     test_look();
     test_fuzz();
     return DONE();
