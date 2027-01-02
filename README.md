@@ -879,7 +879,7 @@ reading and motion detection.
   `test_apps/build_all/sdkconfig.defaults`.
 - The CSI PHY shares LDO channel 3 (2.5 V) with the display; the camera takes it too, so it also
   works with the display off.
-- `camera_close()` takes about 0.1 s and leaves no task and no memory behind (until v0.42.0: 0.7 s, and a sleeping task of 4.4 KB each time).
+- `camera_close()` takes about 75 ms and leaves no task and no memory behind (until v0.42.0: 535 ms, and a sleeping task with 4,352 bytes of internal memory each time).
 - `camera_open()` and `camera_close()` do their work on a short task pinned to the core of the
   display's DMA interrupt (`board_display_dma_core()`, core 0 without a display). ESP-IDF gives
   all DW-GDMA channels one interrupt and adds a channel to it only from that interrupt's core:
