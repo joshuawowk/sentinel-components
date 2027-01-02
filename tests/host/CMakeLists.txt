@@ -339,6 +339,12 @@ add_executable(test_scan scan/test_scan.c ${SCAN}/scan.cpp)
 target_include_directories(test_scan PRIVATE ${SCAN}/include ${CMAKE_CURRENT_LIST_DIR}/scan/stub)
 target_link_libraries(test_scan PRIVATE ZXing)
 add_test(NAME test_scan COMMAND test_scan)
+# The same with the app's `new` and `delete` of CONFIG_SAPP_SCAN_WIPE, and what they leave behind.
+add_executable(test_scan_wipe scan/test_scan.c scan/wipe_check.cpp ${SCAN}/scan.cpp ${SCAN}/wipe.cpp)
+target_include_directories(test_scan_wipe PRIVATE ${SCAN}/include ${CMAKE_CURRENT_LIST_DIR}/scan/stub)
+target_link_libraries(test_scan_wipe PRIVATE ZXing)
+target_link_options(test_scan_wipe PRIVATE -Wl,--wrap=free)
+add_test(NAME test_scan_wipe COMMAND test_scan_wipe)
 
 # sapp_core's SD card settings import (sdcfg.c) with the settings store stubbed.
 set(CORE ${CMAKE_CURRENT_LIST_DIR}/../../sapp_core)

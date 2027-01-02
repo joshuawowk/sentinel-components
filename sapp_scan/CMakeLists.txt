@@ -7,8 +7,7 @@ if(CONFIG_SAPP_SCAN_WIPE)
     list(APPEND srcs "wipe.cpp")
 endif()
 idf_component_register(SRCS ${srcs}
-                       INCLUDE_DIRS "include"
-                       PRIV_REQUIRES heap)
+                       INCLUDE_DIRS "include")
 set(other_readers ON)
 if(CONFIG_SAPP_SCAN_QR_ONLY)
     set(other_readers OFF)
@@ -37,6 +36,6 @@ target_compile_options(ZXing PRIVATE -std=gnu++20 -Os -Wno-error -Wno-unused-var
 set_target_properties(ZXing PROPERTIES POSITION_INDEPENDENT_CODE OFF)
 target_link_libraries(${COMPONENT_LIB} PRIVATE ZXing)
 if(CONFIG_SAPP_SCAN_WIPE)
-    # Nothing calls wipe.cpp by name: without this the linker takes libstdc++'s operator delete.
+    # Nothing calls wipe.cpp by name: without this the linker takes libstdc++'s operators.
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-u sapp_scan_wipe_linked")
 endif()
