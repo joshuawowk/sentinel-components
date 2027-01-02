@@ -80,6 +80,13 @@ int gfx_inject_points(gfx_pt_t *pts, int max);
 /* Drop a gesture still playing (a view that closes must not leave it for the next screen). */
 void gfx_inject_cancel(void);
 
+/*
+ * Did a finger on the panel cause this event? For a button that nobody may press from afar (Vault's "Approve"): ask in its callback for
+ * LV_EVENT_CLICKED, or another event of a press. False for everything injected (console commands tap, drag, touch2, hold; the control
+ * page), for a press that was injected only in part, for keys of any keyboard, and for events sent by code. UI task, inside the callback.
+ */
+bool gfx_event_by_finger(lv_event_t *e);
+
 /* Milliseconds since the last real or injected touch. */
 uint32_t gfx_idle_ms(void);
 
