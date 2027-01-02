@@ -834,6 +834,9 @@ Reads and writes go to the I2S channels directly, with timeouts, and never wait 
 
 - It starts muted with the speaker amplifier off: an app sets `audio_set_volume()` and
   `audio_speaker(true)` itself. `audio_speaker(false)` leaves sound on the headphone jack only.
+- **Output only:** `audio_init_output()`, or `audio_tone()` alone, starts the speaker side without the microphones
+  (no receive DMA, no ES7210), about 24 KB of internal memory less. `audio_ready()` then stays false and
+  `audio_output_ready()` is true; `audio_init()` later replaces it with both directions.
 - `audio_tone(hz, ms)` plays a short sine tone (an alert, a key click) in the left channel, at the volume set. It
   fades in and out, and switches the speaker amplifier on only while it plays. It blocks for the tone plus about
   110 ms. Host tests: `tests/host/test_audio_tone.c` (the samples) and `test_audio_stop.c` (the amplifier and a stop

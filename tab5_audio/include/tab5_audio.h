@@ -14,6 +14,10 @@
  * until an app turns it on. The speaker is mono and plays the LEFT channel only (measured on a
  * Tab5, 2026-12-04): put anything meant for the speaker in the left channel, or in both.
  *
+ * An app that only plays sounds starts the output alone (audio_init_output(), or just audio_tone()): the
+ * microphones' DMA and the ES7210 are not started, which also leaves about 24 KB of internal memory free (measured
+ * on a Tab5, 2027-01-01). audio_init() later adds the microphones.
+ *
  * I2S DMA survives the CPU-only reset that esp_restart() does on the P4 and can write into the
  * next image as it boots; audio_init() makes audio_stop() a shutdown handler before it starts anything, so every
  * esp_restart() (sapp_restart, sapp_return_to_launcher) stops it first.
@@ -39,9 +43,14 @@ extern "C" {
 /* Start I2S and both codecs at `sample_rate` (8000..48000; 48000 is what M5Stack's own
  * firmware uses). Output volume starts at 0 (muted) and the speaker amplifier off. */
 esp_err_t audio_init(uint32_t sample_rate);
-bool audio_ready(void);
+/* The same for the output alone: no microphones. Does nothing to microphones that are already on (but sets the rate).
+ * audio_init() afterwards replaces it with both directions; it waits for a tone under way and starts muted with the
+ * amplifier off, as always: set the volume and the speaker again. */
+esp_err_t audio_init_output(uint32_t sample_rate);
+bool audio_ready(void);         /* both directions: audio_read() and audio_write() work */
+bool audio_output_ready(void);  /* audio_write() and audio_tone() work, with or without the microphones */
 uint32_t audio_rate(void);
-/* Reopen both directions at another rate (a 44.1 kHz file, say). Blocks reads and writes
+/* Reopen what is open at another rate (a 44.1 kHz file, say). Blocks reads and writes
  * meanwhile. */
 esp_err_t audio_set_rate(uint32_t sample_rate);
 
@@ -53,7 +62,13 @@ size_t audio_write(const int16_t *lr, size_t frames, uint32_t timeout_ms);
  * before. Returns when the tone has left the DMA, about 110 ms more than `ms` at 48 kHz, so call it from a task that
  * may wait; a second call waits for the first. Do not call audio_write() from another task meanwhile, the two would
  * be mixed in pieces. ESP_ERR_INVALID_STATE before audio_init() or when audio_stop() cuts it short, ESP_ERR_TIMEOUT
- * when the DMA takes no more samples. */
+ * when the DMA takes no more samples.
+ *
+ * When the sound is not started (never, or after audio_stop()), it starts the output alone at 48 kHz and keeps the
+ * volume and the speaker as they were set before (the volume is 0, silent, until audio_set_volume()).
+ *
+ * The amplifier is switched as the tone found it: audio_speaker(true) from another task during a tone that began with
+ * the speaker off is undone when the tone ends. Set it again after the call returns. */
 #define AUDIO_TONE_MIN_HZ   20
 #define AUDIO_TONE_MAX_MS   5000
 esp_err_t audio_tone(uint32_t hz, uint32_t ms);

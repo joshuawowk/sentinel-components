@@ -8,6 +8,8 @@
 #include "../../tab5_audio/tab5_audio.c"
 
 const int fake_if;
+int fake_deleted;
+static int s_chans, s_devs;             /* channels and codec devices that exist */
 static uint32_t s_now;
 static int s_delays, s_io, s_closed, s_open_calls;
 static bool s_amp;
@@ -53,7 +55,18 @@ esp_err_t i2s_new_channel(const i2s_chan_config_t *c, i2s_chan_handle_t *tx, i2s
 {
     (void)c;
     *tx = calloc(1, sizeof(**tx));
-    *rx = calloc(1, sizeof(**rx));
+    s_chans++;
+    if (rx) {
+        *rx = calloc(1, sizeof(**rx));
+        s_chans++;
+    }
+    return ESP_OK;
+}
+esp_err_t i2s_del_channel(i2s_chan_handle_t c)
+{
+    CHECK(!c->on);                      /* the driver refuses a running one */
+    free(c);
+    s_chans--;
     return ESP_OK;
 }
 esp_err_t i2s_channel_enable(i2s_chan_handle_t c) { c->on = true; return ESP_OK; }
@@ -91,12 +104,24 @@ esp_err_t i2s_channel_write(i2s_chan_handle_t c, const void *b, size_t n, size_t
     return i2s_channel_read(c, (void *)b, n, done, ms);
 }
 static bool s_no_codec;
-esp_codec_dev_handle_t esp_codec_dev_new(const esp_codec_dev_cfg_t *c) { (void)c; return s_no_codec ? NULL : calloc(1, sizeof(*(esp_codec_dev_handle_t)0)); }
+esp_codec_dev_handle_t esp_codec_dev_new(const esp_codec_dev_cfg_t *c)
+{
+    (void)c;
+    if (s_no_codec) {
+        return NULL;
+    }
+    s_devs++;
+    return calloc(1, sizeof(*(esp_codec_dev_handle_t)0));
+}
+void esp_codec_dev_delete(esp_codec_dev_handle_t d) { CHECK(!d->open); free(d); s_devs--; }
 int esp_codec_dev_open(esp_codec_dev_handle_t d, const esp_codec_dev_sample_info_t *i)
 {
     (void)i;
     s_open_calls++;
-    d->open = s_tx->on = s_rx->on = true;
+    d->open = s_tx->on = true;
+    if (s_rx) {
+        s_rx->on = true;
+    }
     others_run();
     return ESP_CODEC_DEV_OK;
 }
@@ -165,12 +190,68 @@ static void tones(void)
     s_on_write = stops_mid_tone;
     CHECK(audio_tone(1000, 1000) == ESP_ERR_INVALID_STATE && !s_amp && !audio_ready() && s_frames < 48000);
     CHECK(!s_tone_lock->held && !s_tx_lock->held);
-    CHECK(audio_tone(1000, 100) == ESP_ERR_INVALID_STATE && !s_amp);
+}
+
+/* The output alone, and the way to both and back. */
+static void output_only(void)
+{
+    s_leaving = false;
+    audio_stop();
+    audio_set_volume(30);
+
+    /* A tone when nothing is started: no receive channel, one codec, the volume as set, the speaker off after it. */
+    s_frames = s_loud_end = 0;
+    CHECK(audio_tone(1000, 10) == ESP_OK);
+    CHECK(s_chans == 1 && s_devs == 1 && !s_rx && !s_in && audio_volume() == 30 && !s_amp && s_loud_end > 0);
+    CHECK(audio_output_ready() && !audio_ready() && audio_rate() == 48000);
+    s_delays = s_io = 0;
+    CHECK(audio_read(s_buf, 64, 20) == 0 && s_delays == 1 && s_io == 0);
+    CHECK(audio_write(s_buf, 64, 20) == 64 && audio_set_mic_gain(30) == ESP_OK && audio_init_output(48000) == ESP_OK);
+
+    /* audio_stop() and the restart's handler know this state. */
+    audio_stop();
+    CHECK(!s_tx->on && !audio_output_ready() && !s_tx_lock->held && !s_rx_lock->held);
+
+    /* audio_init() brings the microphones: everything made anew, nothing left over, muted as always. */
+    CHECK(audio_init_output(48000) == ESP_OK && audio_volume() == 0 && s_chans == 1);
+    int deleted = fake_deleted;
+    CHECK(audio_init(48000) == ESP_OK && audio_ready() && s_chans == 2 && s_devs == 2 && s_rx->on && s_tx->on);
+    CHECK(fake_deleted == deleted + 4 && audio_read(s_buf, 64, 20) == 64);
+    CHECK(!s_tone_lock->held && !s_tx_lock->held && !s_rx_lock->held && !s_switching);
+    /* The output alone does not take the microphones away from who has them. */
+    CHECK(audio_init_output(48000) == ESP_OK && audio_tone(1000, 10) == ESP_OK && audio_ready() && s_chans == 2);
+
+    /* After a stop, a tone starts without them again and their channel is gone. */
+    audio_stop();
+    CHECK(audio_tone(1000, 10) == ESP_OK && s_chans == 1 && s_devs == 1 && !audio_ready());
+    for (int i = 0; i < 5; i++) {
+        CHECK(audio_init(48000) == ESP_OK);
+        audio_stop();
+        CHECK(audio_tone(1000, 10) == ESP_OK);
+    }
+    CHECK(s_chans == 1 && s_devs == 1);
+
+    /* A restart while the microphones are being added: the start stops what it made. */
+    s_other = leaves;
+    CHECK(audio_init(48000) == ESP_ERR_INVALID_STATE && !audio_output_ready() && !s_tx->on && !s_rx->on);
+    s_other = NULL;
+    CHECK(audio_tone(1000, 10) == ESP_ERR_INVALID_STATE && !s_amp && !s_tone_lock->held);
+    CHECK(audio_init_output(48000) == ESP_ERR_INVALID_STATE);
+
+    /* The first sound of an app that only plays tones registers the restart's handler before the DMA. */
+    s_leaving = false;
+    audio_stop();
+    teardown();
+    s_handler = false;
+    s_at_restart = NULL;
+    s_handler_first = false;
+    CHECK(audio_tone(1000, 10) == ESP_OK && s_at_restart && s_handler_first);
+    s_at_restart();
+    CHECK(!audio_output_ready() && !s_tx->on);
 }
 
 int main(void)
 {
-    CHECK(audio_tone(1000, 100) == ESP_ERR_INVALID_STATE && !s_amp);
     CHECK(audio_read(s_buf, 64, 20) == 0 && s_delays == 1);         /* before audio_init(): a pause, no channel */
     /* The restart's handler is there before the channels, also when the start fails after them. */
     s_no_codec = true;
@@ -239,5 +320,6 @@ int main(void)
     CHECK(!audio_ready() && audio_init(48000) == ESP_ERR_INVALID_STATE && s_open_calls == opened && !s_tx->on && !s_tx_lock->held);
     s_leaving = false;
     tones();
+    output_only();
     return DONE();
 }
