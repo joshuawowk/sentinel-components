@@ -2,6 +2,7 @@
  * Camera and flash stress test (issue #83). Not an app for people: everything is driven from the console.
  *
  *   cam on|off                       open or close the camera
+ *   cycle <n>                        open it, take 3 frames, close it, n times: free memory and tasks each time
  *   fix <late 0|1> <clamp 0|1>       tab5_camera's repairs (camera_fix.h) on or off
  *   run <op> <core> <n> <period_ms>  start a load on a core: n operations (0 = until stop), one per period
  *        read   4 KB of flash through SPI1 (cache off, no wear)
@@ -449,6 +450,32 @@ static void cmd_cam(int argc, char **argv)
     e == ESP_OK ? console_ok("cam=%d ms=%d", camera_is_open(), ms) : console_err("camera_open: %s", esp_err_to_name(e));
 }
 
+static void cmd_cycle(int argc, char **argv)
+{
+    int n = argc > 1 ? atoi(argv[1]) : 20;
+    for (int i = 0; i <= n; i++) {
+        int frames = 0, t_open = 0, t_close = 0;
+        if (i) {                                    /* 0: before */
+            int64_t t0 = esp_timer_get_time();
+            esp_err_t e = camera_open(CAMERA_RGB565);
+            int64_t t1 = esp_timer_get_time();
+            camera_frame_t f;
+            while (e == ESP_OK && frames < 3 && camera_get(&f, 1000)) {
+                frames++;
+                camera_put(&f);
+            }
+            int64_t t2 = esp_timer_get_time();
+            camera_close();
+            t_open = (int)((t1 - t0) / 1000);
+            t_close = (int)((esp_timer_get_time() - t2) / 1000);
+            vTaskDelay(pdMS_TO_TICKS(100));         /* the idle tasks free what has ended */
+        }
+        console_line("%2d: frames %d, open %d ms, close %d ms, internal free %u, tasks %u", i, frames, t_open, t_close,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)uxTaskGetNumberOfTasks());
+    }
+    console_ok("cycle");
+}
+
 static void cmd_fix(int argc, char **argv)
 {
     if (argc < 3) {
@@ -632,6 +659,7 @@ void app_main(void)
     static const sapp_info_t info = {.name = "Camera stress", .id = "camstress"};
     sapp_init(&info);
     console_register("cam", "cam on|off", cmd_cam);
+    console_register("cycle", "cycle <n>: open and close the camera n times", cmd_cycle);
     console_register("fix", "fix <late> <clamp>: tab5_camera's repairs on or off", cmd_fix);
     console_register("run", "run <op> <core> <n> <period_ms>: start a load", cmd_run);
     console_register("stop", "stop the loads", cmd_stop);
