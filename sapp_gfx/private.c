@@ -83,13 +83,9 @@ static void blank(uint16_t *px, int w, int h, lv_area_t a, lv_display_t *rotate)
     if (rotate) {
         lv_display_rotate_area(rotate, &a);
     }
-    lv_area_t all = {0, 0, w - 1, h - 1}, r;
-    if (!lv_area_intersect(&r, &a, &all)) {
-        return;
-    }
     uint16_t c = lv_color_to_u16(lv_color_hex(0x808080));
-    for (int y = r.y1; y <= r.y2; y++) {
-        for (int x = r.x1; x <= r.x2; x++) {
+    for (int y = LV_MAX(a.y1, 0); y <= LV_MIN(a.y2, h - 1); y++) {
+        for (int x = LV_MAX(a.x1, 0); x <= LV_MIN(a.x2, w - 1); x++) {
             px[y * w + x] = c;
         }
     }
