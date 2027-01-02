@@ -4,19 +4,18 @@
 
 #define SEC 512
 
+#define LABEL "SENTINEL   "
+typedef uint32_t __attribute__((may_alias)) word_t;     /* little-endian, as the card */
 static const char MARK[] = "Sentinel: formatting this card was not finished.";
 
 static uint32_t get32(const uint8_t *p)
 {
-    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
 }
 
-static void put32(uint8_t *p, uint32_t v)
-{
-    for (int i = 0; i < 4; i++) {
-        p[i] = (uint8_t)(v >> (8 * i));
-    }
-}
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
 
 static bool signed_55aa(const uint8_t *b) { return b[510] == 0x55 && b[511] == 0xAA; }
 
@@ -120,91 +119,87 @@ bool sd_fat32_plan(uint32_t sectors, sd_fat32_t *p)
     return false;
 }
 
-/* The sectors that are not just zeros, as sector numbers on the card. The partition table is the last one. */
-#define PARTS 10
+/* The sectors that are not just zeros: 0 to 5 the boot sector, free space and boot code, and the copy of the three; the two tables; then these. */
+enum { P_ROOT = 8, P_TABLE, P_MARK };
 static uint32_t part_at(const sd_fat32_t *p, int i)
 {
-    static const uint8_t boot[] = {0, 1, 2, 6, 7, 8};       /* boot sector, free space, boot code; and the copy of the three */
+    static const uint8_t boot[] = {0, 1, 2, 6, 7, 8};
     const uint32_t vol = SD_FAT32_ALIGN, fats = vol + p->reserved;
-    return i < 6 ? vol + boot[i] : i < 8 ? fats + (uint32_t)(i - 6) * p->fat : i == 8 ? fats + 2 * p->fat : 0;
+    return i < 6 ? vol + boot[i] : i < P_ROOT ? fats + (uint32_t)(i - 6) * p->fat : i == P_ROOT ? fats + 2 * p->fat : 0;
 }
 
 static void part_make(const sd_fat32_t *p, int i, uint32_t id, uint8_t *b)
 {
-    static const uint8_t sector0[] = {
-        0xEB, 0x58, 0x90, 'M', 'S', 'D', 'O', 'S', '5', '.', '0',
-        0x00, 0x02, 0, 0, 0, 2, 0, 0, 0, 0, 0xF8, 0, 0,     /* 512 bytes, two tables, a fixed disk */
-        63, 0, 255, 0,
-    };
+    word_t *w = (word_t *)b;
     const uint32_t size = p->sectors - SD_FAT32_ALIGN;
     memset(b, 0, SEC);
+    if (i == P_MARK) {
+        memcpy(b, MARK, sizeof(MARK));
+        return;
+    }
+    if (i == P_ROOT) {
+        memcpy(b, LABEL "\x08", 12);
+        return;
+    }
     if (i == 6 || i == 7) {
-        put32(b, 0x0FFFFFF8);
-        put32(b + 4, 0x0FFFFFFF);
-        put32(b + 8, 0x0FFFFFFF);       /* the root folder, one cluster */
+        w[0] = 0x0FFFFFF8;
+        w[1] = w[2] = 0x0FFFFFFF;       /* the root folder, one cluster */
         return;
     }
-    if (i == 8) {
-        memcpy(b, "SENTINEL   \x08", 12);
-        return;
-    }
-    b[510] = 0x55;
-    b[511] = 0xAA;
-    if (i == 9) {
-        put32(b + 440, id);
-        memcpy(b + 446, "\x00\xFE\xFF\xFF\x0C\xFE\xFF\xFF", 8);     /* FAT32 by sector numbers; no cylinders and heads */
+    w[127] = 0xAA550000;
+    if (i == P_TABLE) {
+        static const uint8_t entry[] = {0x00, 0xFE, 0xFF, 0xFF, 0x0C, 0xFE, 0xFF, 0xFF};    /* FAT32 by sector numbers; no cylinders and heads */
+        w[440 / 4] = id;
+        memcpy(b + 446, entry, 8);
         put32(b + 454, SD_FAT32_ALIGN);
         put32(b + 458, size);
     } else if (i % 3 == 0) {
-        memcpy(b, sector0, sizeof(sector0));
-        b[13] = (uint8_t)p->cluster;
-        b[14] = (uint8_t)p->reserved;
-        b[15] = (uint8_t)(p->reserved >> 8);
-        put32(b + 28, SD_FAT32_ALIGN);
-        put32(b + 32, size);
-        put32(b + 36, p->fat);
-        put32(b + 44, 2);
-        b[48] = 1;                      /* free space */
-        b[50] = 6;                      /* the copy */
-        b[64] = 0x80;
-        b[66] = 0x29;
+        memcpy(b, "\xEB\x58\x90MSDOS5.0", 11);
+        w[3] = 2u | p->cluster << 8 | p->reserved << 16;    /* 512 bytes a sector: its low byte is 0, at 11 */
+        w[4] = 2;                       /* tables */
+        w[5] = 0xF800;                  /* a fixed disk */
+        w[6] = 63 | 255 << 16;
+        w[7] = SD_FAT32_ALIGN;
+        w[8] = size;
+        w[9] = p->fat;
+        w[11] = 2;                      /* the root folder's cluster */
+        w[12] = 1 | 6 << 16;            /* free space; the copy of these three sectors */
+        w[16] = 0x290080;
         put32(b + 67, id);
-        memcpy(b + 71, "SENTINEL   FAT32   ", 19);
+        memcpy(b + 71, LABEL "FAT32   ", 19);
     } else if (i % 3 == 1) {
-        put32(b, 0x41615252);
-        put32(b + 484, 0x61417272);
-        put32(b + 488, p->clusters - 1);
-        put32(b + 492, 3);
+        w[0] = 0x41615252;
+        w[121] = 0x61417272;
+        w[122] = p->clusters - 1;
+        w[123] = 3;
     }
 }
 
-static int write_part(const sd_disk_t *d, const sd_fat32_t *p, int i, uint32_t id, uint8_t *buf)
+static int step(const sd_disk_t *d, const sd_fat32_t *p, int i, uint32_t id, uint8_t *buf, bool check)
 {
+    const int err = check ? d->read(d->ctx, part_at(p, i), buf + SEC, 1) : 0;
     part_make(p, i, id, buf);
-    return d->write(d->ctx, part_at(p, i), buf, 1);
+    return err ? err : !check ? d->write(d->ctx, part_at(p, i), buf, 1) : memcmp(buf, buf + SEC, SEC) ? -1 : 0;
 }
 
-static int check_part(const sd_disk_t *d, const sd_fat32_t *p, int i, uint32_t id, uint8_t *buf)
+/* Writes the parts from..to, then reads them back. */
+static int steps(const sd_disk_t *d, const sd_fat32_t *p, int from, int to, uint32_t id, uint8_t *buf)
 {
-    const int err = d->read(d->ctx, part_at(p, i), buf + SEC, 1);
-    part_make(p, i, id, buf);
-    return err ? err : memcmp(buf, buf + SEC, SEC) ? -1 : 0;
+    int err = 0;
+    for (int check = 0; check < 2; check++) {
+        for (int i = from; !err && i <= to; i++) {
+            err = step(d, p, i, id, buf, check);
+        }
+    }
+    return err;
 }
 
 int sd_fat32_format(const sd_disk_t *d, const sd_fat32_t *p, uint32_t id, uint8_t *buf)
 {
-    memset(buf, 0, SEC);
-    memcpy(buf, MARK, sizeof(MARK));
-    int err = d->write(d->ctx, 0, buf, 1);
-    if (!err) {
-        err = d->read(d->ctx, 0, buf + SEC, 1);
-    }
-    if (!err && memcmp(buf, buf + SEC, SEC)) {
-        err = -1;
-    }
+    int err = steps(d, p, P_MARK, P_MARK, id, buf);
     memset(buf, 0, SD_FAT32_BUF * SEC);
     /* From behind the mark to the end of the root folder; and the last sector, where GPT has a copy of itself. */
-    const uint32_t end = part_at(p, 8) + p->cluster;
+    const uint32_t end = part_at(p, P_ROOT) + p->cluster;
     for (uint32_t s = 1, n; !err && s < end; s += n) {
         n = SD_FAT32_BUF - s % SD_FAT32_BUF;
         n = n < end - s ? n : end - s;
@@ -216,14 +211,8 @@ int sd_fat32_format(const sd_disk_t *d, const sd_fat32_t *p, uint32_t id, uint8_
     if (!err) {
         err = d->write(d->ctx, p->sectors - 1, buf, 1);
     }
-    for (int i = 0; !err && i < PARTS - 1; i++) {
-        err = write_part(d, p, i, id, buf);
-    }
-    for (int i = 0; !err && i < PARTS - 1; i++) {
-        err = check_part(d, p, i, id, buf);
-    }
     if (!err) {
-        err = write_part(d, p, PARTS - 1, id, buf);
+        err = steps(d, p, 0, P_ROOT, id, buf);
     }
-    return err ? err : check_part(d, p, PARTS - 1, id, buf);
+    return err ? err : steps(d, p, P_TABLE, P_TABLE, id, buf);
 }

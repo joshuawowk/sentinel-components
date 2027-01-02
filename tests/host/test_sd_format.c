@@ -93,7 +93,7 @@ static int m_write(void *ctx, uint32_t s, const void *buf, uint32_t n)
 }
 
 static sd_card_t C = {m_open, m_close, {m_read, m_write, NULL, NULL}, 3};
-static uint8_t s_buf[SD_FAT32_BUF * 512];
+static _Alignas(4) uint8_t s_buf[SD_FAT32_BUF * 512];
 static sd_fat32_t s_plan;
 
 static void boot(uint8_t *b, const char *fs)

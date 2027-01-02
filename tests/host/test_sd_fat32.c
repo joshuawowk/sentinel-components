@@ -99,7 +99,7 @@ static void progress(void *ctx, uint32_t done, uint32_t total)
 }
 
 static const sd_disk_t D = {rd, wr, progress, NULL};
-static uint8_t s_buf[SD_FAT32_BUF * 512];
+static _Alignas(4) uint8_t s_buf[SD_FAT32_BUF * 512];
 
 static void card(uint32_t sectors)
 {

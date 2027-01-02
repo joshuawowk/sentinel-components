@@ -22,11 +22,12 @@ typedef struct {
 /* Opened and read twice at the lowest speed. Two different answers, or any error, make it BOARD_SD_UNREADABLE. `buf`: one sector. */
 void sd_look(const sd_card_t *c, uint8_t *buf, board_sd_found_t *out);
 
+/* The errors of board_sd_format() (board.h), by number: this builds without ESP-IDF. */
 typedef enum {
-    SD_FORMATTED,
-    SD_FORMAT_CUT,              /* a write failed: the card is unfinished, or as it was if that was the first one */
-    SD_FORMAT_CHANGED,          /* nothing written: not the card that `want` describes, or none */
-    SD_FORMAT_UNREAD,           /* nothing written: it can't be read, or doesn't start */
+    SD_FORMATTED = 0,
+    SD_FORMAT_CUT = -1,              /* a write failed: the card is unfinished, or as it was if that was the first one */
+    SD_FORMAT_CHANGED = 0x105,        /* nothing written: not the card that `want` describes, or none */
+    SD_FORMAT_UNREAD = 0x108,         /* nothing written: it can't be read, or doesn't start */
 } sd_format_t;
 
 /* `want`: from sd_look(), or of a mounted card (BOARD_SD_FAT, its sum is not compared). `buf`: SD_FAT32_BUF sectors. */

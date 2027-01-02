@@ -43,7 +43,7 @@ typedef struct {
 bool sd_fat32_plan(uint32_t sectors, sd_fat32_t *p);
 
 /*
- * Everything on the card is lost from the first write on. `buf`: SD_FAT32_BUF sectors. The first write marks the card as unfinished, and
+ * Everything on the card is lost from the first write on. `buf`: SD_FAT32_BUF sectors, aligned to 4 bytes. The first write marks the card as unfinished, and
  * the partition table comes last, once the rest was read back: cut off anywhere between, sd_fs_look() says SD_FS_UNFINISHED and a second
  * try works. 0, or the error of the read or write that failed (-1: what was read back is not what was written).
  */

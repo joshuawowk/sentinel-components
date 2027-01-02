@@ -323,10 +323,14 @@ static int raw_open(void *ctx, int speed, board_sd_found_t *f, uint32_t *sectors
     raw_t *r = ctx;
     sdmmc_host_t host;
     sdmmc_slot_config_t slot;
+    esp_err_t err = power_pads();
+    if (err != ESP_OK) {
+        return err;
+    }
     sd_mode(&host, &slot);
     host.max_freq_khz = speed < 0 ? SDMMC_FREQ_PROBING : s_tries[speed].khz;    /* 400 kHz: what every card starts with */
     slot.width = speed < 0 ? 1 : (uint8_t)s_tries[speed].width;
-    esp_err_t err = sdmmc_host_init();
+    err = sdmmc_host_init();
     if (err == ESP_OK) {
         err = sdmmc_host_init_slot(host.slot, &slot);
         if (err == ESP_OK) {
@@ -405,7 +409,7 @@ static void look_locked(board_sd_found_t *out)
     raw_t r = {0};
     const sd_card_t c = raw_card(&r);
     uint8_t *buf = board_io_buffer(512);
-    if (!buf || power_pads() != ESP_OK) {
+    if (!buf) {
         out->kind = BOARD_SD_UNREADABLE;
     } else {
         sd_look(&c, buf, out);
@@ -443,10 +447,11 @@ static esp_err_t format_locked(const board_sd_found_t *want, void (*progress)(vo
     unmount_locked();
     raw_t r = {.progress = progress, .user = user};
     const sd_card_t c = raw_card(&r);
-    const sd_format_t f = power_pads() != ESP_OK ? SD_FORMAT_UNREAD : sd_format(&c, want, &plan, (uint32_t)time(NULL) ^ want->serial, buf);
+    _Static_assert(SD_FORMATTED == ESP_OK && SD_FORMAT_CUT == ESP_FAIL && (int)SD_FORMAT_CHANGED == ESP_ERR_NOT_FOUND &&
+                   (int)SD_FORMAT_UNREAD == ESP_ERR_INVALID_RESPONSE, "sd_format.h");
+    const esp_err_t err = (esp_err_t)sd_format(&c, want, &plan, (uint32_t)time(NULL) ^ want->serial, buf);
     free(buf);
-    ESP_LOGI(TAG, "format: %d", f);
-    return f == SD_FORMATTED ? ESP_OK : f == SD_FORMAT_CUT ? ESP_FAIL : f == SD_FORMAT_CHANGED ? ESP_ERR_NOT_FOUND : ESP_ERR_INVALID_RESPONSE;
+    return err;
 }
 
 esp_err_t board_sd_format(const board_sd_found_t *want, void (*progress)(void *user, uint32_t done, uint32_t total), void *user)
