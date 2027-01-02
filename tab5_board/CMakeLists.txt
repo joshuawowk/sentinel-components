@@ -2,7 +2,7 @@ set(clock_src)
 if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
     set(clock_src "crypto_clock.c")
 endif()
-idf_component_register(SRCS "board.c" "display.c" "keyboard.c" "sd.c" "sd_bus.c" "sd_fat32.c" "sd_retry.c" "sd_wake.c" "sd_wraps.c" "bus_quiet.c" "shutdown.c" "touch_io.c" "panel_tables.c" ${clock_src}
+idf_component_register(SRCS "board.c" "display.c" "keyboard.c" "sd.c" "sd_bus.c" "sd_fat32.c" "sd_format.c" "sd_retry.c" "sd_wake.c" "sd_wraps.c" "bus_quiet.c" "shutdown.c" "touch_io.c" "panel_tables.c" ${clock_src}
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "."
                        REQUIRES esp_driver_i2c

@@ -461,6 +461,11 @@ add_test(NAME test_sd_wake COMMAND test_sd_wake)
 # What is on a card, and formatting it as FAT32 (sd_fat32.c).
 add_executable(test_sd_fat32 test_sd_fat32.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_fat32.c)
 add_test(NAME test_sd_fat32 COMMAND test_sd_fat32)
+# The checks between a card that somebody agreed to erase and the first write to it (sd_format.c).
+add_executable(test_sd_format test_sd_format.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_format.c
+               ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_fat32.c)
+target_include_directories(test_sd_format PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include)
+add_test(NAME test_sd_format COMMAND test_sd_format)
 # Block transfers of the card made again, and a failed write that stays failed (sd_retry.h).
 # The second time as before ESP-IDF 6, without waiting for memory.
 foreach(ms 2000 0)
