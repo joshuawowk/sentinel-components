@@ -58,12 +58,21 @@ static void IRAM_ATTR usb_c_route_console(void)
     USB_SERIAL_JTAG.conf0.usb_pad_enable = 1;
 }
 
+/* The values after a power-on. Without the pull-up the computer never sees the console, and neither esp_restart() nor a crash puts it back. */
+static void IRAM_ATTR usb_c_pulls_default(void)
+{
+    USB_SERIAL_JTAG.conf0.dp_pulldown = 0;
+    USB_SERIAL_JTAG.conf0.dm_pulldown = 0;
+    USB_SERIAL_JTAG.conf0.dm_pullup = 0;
+    USB_SERIAL_JTAG.conf0.dp_pullup = 1;
+    USB_SERIAL_JTAG.conf0.pad_pull_override = 0;
+}
+
 static void IRAM_ATTR usb_c_let_go(void)
 {
     if (s_usb_device != USB_DEVICE_MAGIC) {
         return;
     }
-    uint32_t up = USB_SERIAL_JTAG.conf0.dp_pullup;  /* 1, and needed also without the override: left at 0, the computer never sees the console */
     USB_SERIAL_JTAG.conf0.dp_pullup = 0;
     USB_SERIAL_JTAG.conf0.dm_pullup = 0;
     USB_SERIAL_JTAG.conf0.dp_pulldown = 1;
@@ -71,10 +80,7 @@ static void IRAM_ATTR usb_c_let_go(void)
     USB_SERIAL_JTAG.conf0.pad_pull_override = 1;
     usb_c_route_console();
     esp_rom_delay_us(USB_C_GONE_US);
-    USB_SERIAL_JTAG.conf0.dp_pulldown = 0;
-    USB_SERIAL_JTAG.conf0.dm_pulldown = 0;
-    USB_SERIAL_JTAG.conf0.dp_pullup = up;
-    USB_SERIAL_JTAG.conf0.pad_pull_override = 0;
+    usb_c_pulls_default();
     s_usb_device = 0;
 }
 
@@ -111,6 +117,7 @@ __attribute__((constructor(101))) static void sapp_early_usb_reset(void)
 {
     sapp_usb_hw_reset();
     usb_c_let_go();
+    usb_c_pulls_default();      /* whatever the last run did to them: every start of an app has its console */
 }
 
 const sapp_info_t *sapp_info(void)
