@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "linux/videodev2.h"
+#include "esp_video_ioctl.h"
 #include "t.h"
 static int fake_ioctl(int fd, unsigned long rq, ...);
 #define ioctl fake_ioctl
@@ -23,6 +24,7 @@ static int fake_open(void) { return 7; }
 static int fake_close(int fd) { (void)fd; return s_closes++, 0; }
 #include "../../tab5_camera/tab5_camera.c"
 
+static int s_dq_ms;                     /* the time limit for DQBUF */
 static int s_on, s_off, s_jobs, s_waited, s_cut;
 static int s_off_fails;                 /* so many STREAMOFFs fail (the sensor does not answer) */
 void fake_brg_enable(bool en) { s_cut += !en; }
@@ -42,6 +44,9 @@ static int fake_ioctl(int fd, unsigned long rq, ...)
     if (rq == VIDIOC_G_FMT) {
         ((struct v4l2_format *)p)->fmt.pix.width = 64;
         ((struct v4l2_format *)p)->fmt.pix.height = 10;
+    }
+    if (rq == VIDIOC_S_DQBUF_TIMEOUT) {
+        s_dq_ms = (int)(((struct timeval *)p)->tv_sec * 1000 + ((struct timeval *)p)->tv_usec / 1000);
     }
     s_on += rq == VIDIOC_STREAMON;
     s_off += rq == VIDIOC_STREAMOFF;
@@ -157,9 +162,36 @@ static void test_cut_frame(void)
     CHECK(!tail_written(0));
 }
 
+/* Closing: the capture task ends first, and only then the stream stops and the buffers go. */
+static void task_ends(void)
+{
+    CHECK(s_off == 0 && s_unmaps == 0 && s_closes == 0 && !s_run);
+    if (s_waited >= 30) {
+        s_task = NULL;
+    }
+}
+
+static void test_close(void)
+{
+    s_dq_ms = 0;
+    fresh(true);
+    CHECK(s_dq_ms > 0 && s_dq_ms < 500);        /* closing waits 500 ms for the task */
+    s_task = &s_bin;
+    s_in_delay = task_ends;
+    camera_close();
+    CHECK(s_waited == 30 && s_off == 1 && s_unmaps == CAM_NBUF && s_closes == 1 && !camera_is_open());
+    /* A task that hangs all the same: closed after half a second */
+    fresh(true);
+    s_task = &s_bin;
+    camera_close();
+    CHECK(s_waited == 500 && s_off == 1 && s_closes == 1);
+    s_task = NULL;
+}
+
 int main(void)
 {
     test_cut_frame();
+    test_close();
     /* Streaming: the stream ends at once, the buffers stay for a task that still reads one. */
     fresh(true);
     camera_exit_stop();

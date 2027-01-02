@@ -17,4 +17,7 @@ minutes with no reset.
 It resets within seconds. After the next start `last` says where the interrupt was. With `fix 1 1` (the default) the
 same load runs to its end, and `stat` counts the frames handled `late`.
 
+`cycle 20` opens and closes the camera 20 times and prints the free memory and the number of tasks each time. Until v0.42.0 every
+closing left a task behind.
+
 Each `nvs`, `cfg`, `hold`, `erase` and `full` operation wears the app's own NVS area. Keep the counts low.
