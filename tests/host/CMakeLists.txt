@@ -458,6 +458,9 @@ foreach(v 5 6)
 endforeach()
 add_executable(test_sd_wake test_sd_wake.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_wake.c)
 add_test(NAME test_sd_wake COMMAND test_sd_wake)
+# What is on a card, and formatting it as FAT32 (sd_fat32.c).
+add_executable(test_sd_fat32 test_sd_fat32.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_fat32.c)
+add_test(NAME test_sd_fat32 COMMAND test_sd_fat32)
 # Block transfers of the card made again, and a failed write that stays failed (sd_retry.h).
 # The second time as before ESP-IDF 6, without waiting for memory.
 foreach(ms 2000 0)
