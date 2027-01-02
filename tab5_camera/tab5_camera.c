@@ -26,12 +26,14 @@
 #include "linux/videodev2.h"
 #include "esp_video_init.h"
 #include "esp_video_device.h"
+#include "esp_video_ioctl.h"
 #include "board.h"
 #include "tab5_camera.h"
 
 static const char *TAG = "camera";
 
 #define CAM_NBUF        3
+#define CAM_DQ_MS       200         /* the capture task looks up this often when no frame comes */
 #define CAM_SCCB_ADDR   0x36        /* SC202CS */
 #define CAM_ANSWER_US   1000000     /* how long the sensor may take to answer after its reset */
 /* The CSI's DMA channel (DW-GDMA) gets its interrupt by joining the one all DW-GDMA channels
@@ -285,6 +287,12 @@ static esp_err_t open_impl(camera_pixfmt_t fmt)
     s_fd = open(ESP_VIDEO_MIPI_CSI_DEVICE_NAME, O_RDONLY);
     ESP_GOTO_ON_FALSE(s_fd >= 0, ESP_ERR_NOT_FOUND, fail, TAG, "open %s: no camera device", ESP_VIDEO_MIPI_CSI_DEVICE_NAME);
 
+    /* Without a limit the capture task slept on in DQBUF when the stream had ended, on a semaphore that closing deletes. */
+    struct timeval wait = {.tv_usec = CAM_DQ_MS * 1000};
+    if (ioctl(s_fd, VIDIOC_S_DQBUF_TIMEOUT, &wait) != 0) {
+        ESP_LOGW(TAG, "no time limit for frames (errno %d)", errno);
+    }
+
     struct v4l2_capability cap = {0};
     if (ioctl(s_fd, VIDIOC_QUERYCAP, &cap) == 0) {
         strlcpy(s_sensor, (const char *)cap.card, sizeof(s_sensor));
@@ -382,10 +390,14 @@ static void close_impl(void)
         return;
     }
     s_run = false;
-    stream_off();
+    /* The capture task first, while frames still come: it ends with the next one, or after CAM_DQ_MS. */
     for (int i = 0; i < 50 && s_task; i++) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
+    if (s_task) {
+        ESP_LOGE(TAG, "the capture task does not end");
+    }
+    stream_off();
     int idx;
     while (s_ready && xQueueReceive(s_ready, &idx, 0) == pdTRUE) {
     }
