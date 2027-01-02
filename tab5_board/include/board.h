@@ -233,8 +233,9 @@ void *board_sd_lend(void);
 /* A card that is not mounted is started and read twice at the lowest speed, which takes about a second. Not from the UI task. */
 void board_sd_look(board_sd_found_t *out);
 /*
- * Erase the card that `want` describes. Close every file first. A mounted card is unmounted; then the card is looked at again, and unless it
- * is the same card with the same content, nothing is written. `progress` is called from the same task.
+ * Erase the card that `want` describes. Close every file first. A card that is mounted is unmounted, or the
+ * caller did that right after another board_sd_look(). Then the card is looked at again, and unless it is the same card with the same content,
+ * nothing is written. `progress` is called from the same task.
  * ESP_OK: formatted, not mounted yet. ESP_FAIL: a write failed; the card is BOARD_SD_UNFINISHED, or as it was if not even the
  * first one worked.
  * With every other error nothing was written: ESP_ERR_NOT_FOUND the card was changed or taken out, ESP_ERR_INVALID_RESPONSE it can't be read,

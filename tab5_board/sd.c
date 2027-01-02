@@ -433,7 +433,7 @@ static esp_err_t format_locked(const board_sd_found_t *want, void (*progress)(vo
     if (want->bytes / 512 > INT32_MAX || !sd_fat32_plan((uint32_t)(want->bytes / 512), &plan)) {
         return ESP_ERR_INVALID_SIZE;
     }
-    if ((want->kind == BOARD_SD_FAT) != (s_card != NULL) || (s_card && !still_there())) {
+    if (s_card && (want->kind != BOARD_SD_FAT || !still_there())) {
         return ESP_ERR_NOT_FOUND;
     }
     uint8_t *buf = board_io_buffer(SD_FAT32_BUF * 512);
