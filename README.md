@@ -910,7 +910,7 @@ the format's name, the text and the corners.
 
 - Options (Kconfig): `CONFIG_SAPP_SCAN_QR_ONLY` leaves the other readers out, `CONFIG_SAPP_SCAN_TEXT_MAX` is the longest text
   (default 512 bytes; 2960 for the fullest QR code), `CONFIG_SAPP_SCAN_WIPE` overwrites what the decoder frees, by replacing C++'s
-  `new` and `delete` in the whole app.
+  `new` and `delete` in the whole app. `scan_opts_t.give_up` is a function that can end the reading of QR codes early.
 - `tests/host/scan/test_qr_pictures.c` reads QR codes that are turned, tilted, blurred, dark, inverted, small, or two at a time;
   `fuzz_qr.c` reads broken ones.
 
@@ -920,13 +920,14 @@ the format's name, the text and the corners.
 callback gets the texts on the UI task; when it returns true or the object is deleted, the scan is over. Made for codes that are secrets:
 
 - **The end never holds up the screen.** The object lets go of the picture at once; a lock screen is drawn first (`lv_refr_now()`), and the
-  buffers are overwritten right after it, in about 50 ms. Behind that the camera closes, and the decoder ends: up to 3 s, as a picture that is being read can't be given up. As its picture is overwritten, it finds nothing as a rule; what it still finds is thrown away. A
-  scan started meanwhile waits for it. Before writing to the flash, `qrscan_camera_off(ms)` waits for the camera.
+  buffers are overwritten right after it, in about 50 ms. Behind that the camera closes and the decoder ends, also in the middle of a
+  picture; what it still finds is thrown away. A scan started meanwhile waits for it. Before writing to the flash, `qrscan_camera_off(ms)` waits for the camera.
 - **Overwritten:** the camera's frames (`camera_set_private()`), preview, grey picture, texts, the decoder's stack, and its heap with
   `CONFIG_SAPP_SCAN_WIPE`. Not the panel's frame buffers and LVGL's draw buffers: the next refreshes write over them.
 - **Screenshots** (the console's `shot`, `sapp_mirror`'s page) show a grey rectangle there: `gfx_private_area(obj)`, for any object.
 - It reads three pictures at half size, then one at full size. On a Tab5 a code is found in 0.2 s (one account) to 1 s (an export of
-  ten accounts); a picture without a code takes 0.6 s at half size and 2.5 s at full size.
+  ten accounts); a picture without a code takes 0.6 s at half size and 2.5 s at full size. After 4 s it is given up: a sheet full of the squares in
+  a QR code's corners would keep the decoder much longer.
 - `CONFIG_SAPP_QRSCAN_TEST` is for test builds: the console command `qrscan` puts made-up codes in place of the camera's picture.
   A release must not have it; its image then contains "TEST BUILD: the console can put pictures".
 

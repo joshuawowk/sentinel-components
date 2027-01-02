@@ -5,10 +5,11 @@
  *  - The camera runs only while the object lives, and until the app has what it wants. When qrscan_create()'s object is
  *    deleted, when the callback returns true and after qrscan_stop(), the picture is gone from LVGL at once, which takes no time. An
  *    app in a hurry (a lock screen) draws now: lv_refr_now(). The preview, the grey picture and the texts are overwritten in the
- *    next round of the UI task, and behind that the camera closes (its frames are overwritten) and the decoder ends,
- *    which takes up to 3 s when it is in the middle of a picture. What it still finds is thrown away. Its memory (with
+ *    next round of the UI task, and behind that the camera closes (its frames are overwritten) and the decoder ends, also in the
+ *    middle of a picture. What it still finds is thrown away. Its memory (with
  *    CONFIG_SAPP_SCAN_WIPE) and stack are overwritten when it has ended.
  *  - Screenshots (the console's `shot`, sapp_mirror's page) show a grey rectangle in place of the picture.
+ *  - A picture is read for 4 s at most, whatever somebody draws to keep the decoder busy.
  *  - Nothing of a code goes into the log. What the app makes of the text is the app's.
  *  - Not covered: the panel's frame buffers and LVGL's draw buffers, which the next refreshes write over.
  *
@@ -16,7 +17,7 @@
  *   CONFIG_SAPP_SCAN_QR_ONLY=y     about 200 KB less image, if it reads no other codes
  *   CONFIG_SAPP_SCAN_TEXT_MAX=2960 the fullest QR code whole
  *   CONFIG_SAPP_SCAN_WIPE=y        for secrets
- * One scan at a time. Every call on the UI task or with gfx_lock held, except qrscan_exit(). Since v0.43.0.
+ * One scan at a time. Every call on the UI task or with gfx_lock held, except qrscan_exit(). Since v0.44.0.
  */
 #pragma once
 #include <stdbool.h>
@@ -50,7 +51,7 @@ bool qrscan_camera_off(uint32_t ms);
 bool qrscan_running(void);
 /*
  * In the app's exit function (sapp_on_exit()), from any task: overwrites what a running scan holds and leaves its memory and tasks
- * alone, as the restart comes next. sapp_core has stopped the camera before, which overwrote the frames.
+ * alone, as the restart comes next. Takes gfx_lock. No scan can be started afterwards. sapp_core has stopped the camera before, which overwrote the frames.
  */
 void qrscan_exit(void);
 

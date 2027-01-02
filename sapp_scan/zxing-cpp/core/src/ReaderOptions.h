@@ -158,6 +158,10 @@ public:
 
 #undef ZX_PROPERTY
 
+	/// Sentinel change: asked between two steps of reading QR codes; once it says true, what was found so far is returned.
+	ReaderOptions& setGiveUp(bool (*fn)(void*), void* arg) &;
+	bool giveUp() const;
+
 /// @cond DEPRECATED
 
 	// Silence deprecated-declarations warnings, only happening here for deprecated inline functions

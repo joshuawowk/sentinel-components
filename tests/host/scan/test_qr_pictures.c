@@ -125,6 +125,42 @@ static void test_preview(void)
     CHECK(!memcmp(out, B, sizeof(B)));
 }
 
+/* A picture made to keep the decoder busy ends when the caller wants it to, and a caller that never does gets what it got before */
+static int asked, asks_allowed;
+static bool give_up(void *arg) { CHECK(arg == &asked); return asked++ >= asks_allowed; }
+static void test_give_up(void)
+{
+    static uint8_t g[1280 * 720];
+    static scan_result_t r[4];
+    scan_opts_t o = {.formats = SCAN_QR, .try_invert = true, .max_codes = 4, .give_up = give_up, .give_up_arg = &asked};
+    for (int y = 0; y < 720; y++) {
+        for (int x = 0; x < 1280; x++) {
+            int u = x / 3 % 8, v = y / 3 % 8;
+            bool ring = u < 7 && v < 7 && (u == 0 || u == 6 || v == 0 || v == 6), dot = u >= 2 && u <= 4 && v >= 2 && v <= 4;
+            g[y * 1280 + x] = ring || dot ? 40 : 220;
+        }
+    }
+    asks_allowed = 1 << 30;
+    asked = 0;
+    CHECK(scan_grey(g, 1280, 720, 0, &o, r, 4) == 0);
+    int all = asked;
+    CHECK(all > 1000);
+    static const int AT[] = {0, 10, 300, 1000};         /* looking for the corners; trying them */
+    for (size_t i = 0; i < sizeof(AT) / sizeof(AT[0]); i++) {
+        asks_allowed = AT[i];
+        asked = 0;
+        CHECK(scan_grey(g, 1280, 720, 0, &o, r, 4) == 0);
+        CHECK(asked > AT[i] && asked < AT[i] + 20);     /* each loop it is in asks once more */
+    }
+    const test_code_t *c = q_code("one");
+    static uint8_t m[177 * 177];
+    q_modules(c, m);
+    memset(g, 140, sizeof(g));
+    q_draw(g, 1280, 720, m, c->n, &(look_t){.x = 640, .y = 360, .px = 8, .ink = 30, .paper = 220});
+    asks_allowed = 1 << 30;
+    CHECK(scan_grey(g, 1280, 720, 0, &o, r, 4) == 1 && !strcmp(r[0].text, c->text));
+}
+
 int main(void)
 {
     if (SCAN_TEXT_MAX > 2953) {             /* test_qr_short: only the cutting */
@@ -133,5 +169,6 @@ int main(void)
     }
     test_limits();
     test_preview();
+    test_give_up();
     return DONE();
 }

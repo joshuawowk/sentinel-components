@@ -48,6 +48,8 @@ typedef struct {
     bool try_harder;            /* slower, finds more (blurred, small, rotated) */
     bool try_invert;            /* also light-on-dark codes */
     int max_codes;              /* stop after this many (0 = up to `max` of the call) */
+    bool (*give_up)(void *);    /* QR codes only: asked between two steps (some 10 ms apart); true ends the call with what was found. May be */
+    void *give_up_arg;          /* NULL. A picture full of the squares in a QR code's corners keeps the decoder for a minute without it */
 } scan_opts_t;
 
 /*

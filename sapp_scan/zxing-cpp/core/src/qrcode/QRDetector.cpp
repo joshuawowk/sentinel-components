@@ -20,6 +20,7 @@
 #include "QRFormatInformation.h"
 #include "QRVersion.h"
 #include "Quadrilateral.h"
+#include "ReaderOptions.h"
 #include "RegressionLine.h"
 
 #include <algorithm>
@@ -50,7 +51,7 @@ PatternView FindPattern(const PatternView& view)
 	});
 }
 
-std::vector<ConcentricPattern> FindFinderPatterns(const BitMatrix& image, bool tryHarder)
+std::vector<ConcentricPattern> FindFinderPatterns(const BitMatrix& image, bool tryHarder, const ReaderOptions* stop)
 {
 	constexpr int MIN_SKIP         = 3;           // 1 pixel/module times 3 modules/center
 	constexpr int MAX_MODULES_FAST = 20 * 4 + 17; // support up to version 20 for mobile clients
@@ -69,6 +70,8 @@ std::vector<ConcentricPattern> FindFinderPatterns(const BitMatrix& image, bool t
 	PatternRow row;
 
 	for (int y = skip - 1; y < height; y += skip) {
+		if (stop && stop->giveUp()) // Sentinel change
+			break;
 		GetPatternRow(image, y, row, false);
 		PatternView next = row;
 

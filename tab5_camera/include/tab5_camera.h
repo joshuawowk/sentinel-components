@@ -60,7 +60,7 @@ void camera_put(camera_frame_t *f);
 void camera_close(void);
 /*
  * The pictures show secrets (a code that holds a password): from now on camera_close() overwrites the frames before it gives
- * them back, and camera_exit_stop() overwrites them too. Call it before camera_open(). Since v0.43.0.
+ * them back, and camera_exit_stop() overwrites them too. Call it before camera_open(). Since v0.44.0.
  */
 void camera_set_private(bool on);
 /*

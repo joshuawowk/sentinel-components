@@ -53,6 +53,9 @@ struct ReaderOptions::Data
 	uint8_t maxNumberOfSymbols    = 0xff;
 	uint16_t downscaleThreshold   = 500;
 	BarcodeFormats formats        = {};
+
+	bool (*giveUp)(void*) = nullptr; // Sentinel change
+	void* giveUpArg       = nullptr;
 };
 
 ReaderOptions::ReaderOptions() : d(std::make_unique<Data>()) {}
@@ -70,6 +73,10 @@ ReaderOptions& ReaderOptions::operator=(const ReaderOptions& other)
 // move
 ReaderOptions::ReaderOptions(ReaderOptions&&) noexcept = default;
 ReaderOptions& ReaderOptions::operator=(ReaderOptions&&) noexcept = default;
+
+// Sentinel change
+ReaderOptions& ReaderOptions::setGiveUp(bool (*fn)(void*), void* arg) & { return (void)(d->giveUp = fn), (void)(d->giveUpArg = arg), *this; }
+bool ReaderOptions::giveUp() const { return d->giveUp && d->giveUp(d->giveUpArg); }
 
 const BarcodeFormats& ReaderOptions::formats() const noexcept { return d->formats; }
 ReaderOptions& ReaderOptions::formats(BarcodeFormats&& v) & { return (void)(d->formats = std::move(v)), *this; }
@@ -305,7 +312,7 @@ Barcodes ReadBarcodes(const ImageView& _iv, const ReaderOptions& opts)
 						--maxSymbols;
 					}
 				}
-				if (maxSymbols <= 0)
+				if (maxSymbols <= 0 || opts.giveUp()) // Sentinel change: giveUp()
 					return res;
 			}
 		}

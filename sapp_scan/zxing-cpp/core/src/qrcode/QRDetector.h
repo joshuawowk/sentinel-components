@@ -13,6 +13,8 @@
 
 #include <vector>
 
+namespace ZXing { class ReaderOptions; } // Sentinel change
+
 namespace ZXing {
 
 class DetectorResult;
@@ -28,7 +30,7 @@ struct FinderPatternSet
 using FinderPatterns = std::vector<ConcentricPattern>;
 using FinderPatternSets = std::vector<FinderPatternSet>;
 
-FinderPatterns FindFinderPatterns(const BitMatrix& image, bool tryHarder);
+FinderPatterns FindFinderPatterns(const BitMatrix& image, bool tryHarder, const ReaderOptions* stop = nullptr /* Sentinel change */);
 FinderPatternSets GenerateFinderPatternSets(FinderPatterns& patterns);
 
 using DetectorResults = std::generator<DetectorResult>;

@@ -75,7 +75,7 @@ extern "C" {
 #endif
 
 /* A one-time code or a clock in large digits, 48 px. With CONFIG_SAPP_GFX_DIGITS_48 from a font that has only 0-9 and the
- * space (5 KB) in place of LVGL's whole one (97 KB, CONFIG_LV_FONT_MONTSERRAT_48, then not needed). Since v0.43.0. */
+ * space (5 KB) in place of LVGL's whole one (97 KB, CONFIG_LV_FONT_MONTSERRAT_48, then not needed). Since v0.44.0. */
 #if CONFIG_SAPP_GFX_DIGITS_48
 extern const lv_font_t gfx_font_digits_48;
 #define GFX_F_CODE (&gfx_font_digits_48)

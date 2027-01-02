@@ -8,6 +8,7 @@ typedef struct {
     uint32_t read_ms, read_max_ms;              /* the last picture, the longest */
     uint32_t stop_ms;                           /* how long the UI task was busy with the last end */
     uint32_t end_ms;                            /* until the tasks had ended and everything was free */
+    uint32_t given_up;                          /* pictures not read to the end: too long, or the scan was over */
     uint32_t discarded;                         /* codes found after the end, and thrown away */
     volatile int64_t reading_since;             /* esp_timer time at which the picture being read was begun, 0: none */
     uint32_t shown;                             /* preview pictures */

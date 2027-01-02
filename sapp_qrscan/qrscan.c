@@ -11,10 +11,12 @@
  * Neither task ever takes gfx_lock. The buffers pass from one to the other with three flags, each set by one side and cleared by
  * the other.
  *
- * The end. A picture that is being read can't be given up, and takes up to 3 s. Nobody waits for that: end() takes the picture off
- * the screen and tells both tasks to stop; what the decoder still finds, it overwrites itself. A timer overwrites the buffers with the
- * next round of the UI task, so that what covers the picture (a lock screen) is drawn before that. It then looks for the tasks' end, deletes them, overwrites their stacks and everything once more, and frees it. A scan that is
- * started meanwhile begins after that.
+ * The end. Nobody waits for the tasks: end() takes the picture off the screen and tells both to stop. The decoder asks between two
+ * steps whether it should (enough()); what it still finds, it overwrites itself. A timer overwrites the buffers with the next round of
+ * the UI task, so that what covers the picture (a lock screen) is drawn before that. It then looks for the tasks' end, deletes them,
+ * overwrites their stacks and everything once more, and frees it. The camera's task first: until it has ended it may still wake the
+ * decoder, which has to exist then. A scan that is started meanwhile begins after that.
+ * Everything that touches a scan_t from outside the two tasks holds gfx_lock, qrscan_exit() too: the timer frees it.
  * Both tasks get a stack of ours, as it is overwritten afterwards; the decoder's is in PSRAM (it never writes flash).
  */
 #include <stdatomic.h>
@@ -42,6 +44,9 @@ static const char *TAG = "qrscan";
 #define RES_BYTES (sizeof(scan_result_t) * QRSCAN_CODES)
 #define CAM_STACK 8192
 #define DEC_STACK (40 * 1024)   /* zxing-cpp's detector and its exceptions go deep */
+#ifndef READ_MS
+#define READ_MS 4000            /* for one picture. An ordinary one takes 2.5 s at most; one made for it would take a minute and more */
+#endif
 #define STUCK_MS 15000          /* a task that has not ended by then never will */
 
 typedef struct {
@@ -62,7 +67,7 @@ typedef struct {
     atomic_bool stop;
     bool cam_over, dec_over;    /* their semaphores were taken */
     bool wiped;                 /* once, at the end */
-    int64_t stop_at;
+    int64_t stop_at, read_at;
     atomic_bool failed;         /* the camera did not start */
     StackType_t *cam_stack, *dec_stack;
     StaticTask_t *cam_tcb, *dec_tcb;
@@ -74,6 +79,7 @@ typedef struct {
 static scan_t *s_scan;          /* the one on the screen */
 static scan_t *s_old;           /* the one before, whose tasks have not ended yet */
 static lv_timer_t *s_reaper;
+static bool s_left;             /* qrscan_exit() was here */
 static uint32_t s_gen;          /* counts them: a callback that replaced its own object is noticed */
 qrscan_stats_t qrscan_stats;
 
@@ -175,16 +181,25 @@ static void cam_task(void *arg)
     vTaskSuspend(NULL);         /* deleted by end_task() */
 }
 
+/* scan_opts_t.give_up */
+static bool enough(void *arg)
+{
+    scan_t *s = arg;
+    return s->stop || esp_timer_get_time() - s->read_at > READ_MS * 1000;
+}
+
 static void dec_task(void *arg)
 {
     scan_t *s = arg;
-    const scan_opts_t o = {.formats = SCAN_QR, .try_harder = false, .try_invert = true, .max_codes = QRSCAN_CODES};
+    const scan_opts_t o = {.formats = SCAN_QR, .try_harder = false, .try_invert = true, .max_codes = QRSCAN_CODES,
+                           .give_up = enough, .give_up_arg = s};
     while (!s->stop) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         if (s->stop || !s->busy) {
             continue;
         }
         int64_t t = esp_timer_get_time();
+        s->read_at = t;
         qrscan_stats.reading_since = t;
         int n = scan_grey(s->grey, CAM_W / s->grey_div, CAM_H / s->grey_div, 0, &o, s->res, QRSCAN_CODES);
         qrscan_stats.read_ms = (uint32_t)((esp_timer_get_time() - t) / 1000);
@@ -192,6 +207,7 @@ static void dec_task(void *arg)
             qrscan_stats.read_max_ms = qrscan_stats.read_ms;
         }
         qrscan_stats.reads++;
+        qrscan_stats.given_up += enough(s);
         qrscan_stats.reading_since = 0;
         note_memory();
         if (s->stop) {          /* too late: nobody may have it any more */
@@ -236,8 +252,8 @@ static void reap(lv_timer_t *timer)
         s->wiped = true;        /* the tasks may still use them: then they see zeroes. Once more below */
         wipe_buffers(s);
     }
-    bool cam = gone(&s->cam, s->cam_end, &s->cam_over), dec = gone(&s->dec, s->dec_end, &s->dec_over);
-    if (!cam || !dec) {
+    /* The decoder only when the camera's task is gone: cam_task() notifies it */
+    if (!gone(&s->cam, s->cam_end, &s->cam_over) || !gone(&s->dec, s->dec_end, &s->dec_over)) {
         if (esp_timer_get_time() - s->stop_at > STUCK_MS * 1000) {
             ESP_LOGE(TAG, "a task did not end");        /* its memory stays its own, and no other scan starts */
             s->stop_at = INT64_MAX;
@@ -303,6 +319,9 @@ static void start(scan_t *s)
 static void on_timer(lv_timer_t *t)
 {
     scan_t *s = lv_timer_get_user_data(t);
+    if (s->stop) {
+        return;                 /* the app is leaving */
+    }
     if (!s->cam && !s->failed) {
         if (!s_old) {
             start(s);
@@ -342,7 +361,7 @@ static void on_timer(lv_timer_t *t)
 
 lv_obj_t *qrscan_create(lv_obj_t *parent, qrscan_cb_t cb, void *arg)
 {
-    if (s_scan) {
+    if (s_scan || s_left) {
         return NULL;
     }
     scan_t *s = heap_caps_calloc(1, sizeof(*s), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -425,8 +444,9 @@ static void leave(scan_t *s)
     bool idle = !s->dec || s->dec_over;
     if (!idle) {
         xTaskNotifyGive(s->dec);
-        wipe_buffers(s);                    /* at once: the decoder may take longer than there is time */
+        wipe_buffers(s);
         idle = xSemaphoreTake(s->dec_end, pdMS_TO_TICKS(1000)) == pdTRUE;
+        s->dec_over = idle;                 /* for reap(), which still runs until the restart */
     }
     wipe_buffers(s);
     /* The task still runs for a moment after it has said that it is at its end: its stack may go once it sleeps, not before */
@@ -440,6 +460,12 @@ static void leave(scan_t *s)
 
 void qrscan_exit(void)
 {
+    /* Not for ever: a UI task that waits for this exit itself (sapp_core's first_to_leave()) keeps the lock. It frees nothing then. */
+    bool held = gfx_lock_timeout(2000);
+    s_left = true;
     leave(s_scan);
     leave(s_old);
+    if (held) {
+        gfx_unlock();
+    }
 }
