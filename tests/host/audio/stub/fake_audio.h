@@ -51,6 +51,7 @@ esp_err_t i2s_new_channel(const i2s_chan_config_t *c, i2s_chan_handle_t *tx, i2s
 #define i2s_channel_init_std_mode(c, cfg) ((void)(cfg), ESP_OK)
 #define i2s_channel_init_tdm_mode(c, cfg) ((void)(cfg), ESP_OK)
 esp_err_t i2s_channel_enable(i2s_chan_handle_t c);
+esp_err_t i2s_del_channel(i2s_chan_handle_t c);
 esp_err_t i2s_channel_disable(i2s_chan_handle_t c);
 esp_err_t i2s_channel_read(i2s_chan_handle_t c, void *b, size_t n, size_t *done, uint32_t ms);
 esp_err_t i2s_channel_write(i2s_chan_handle_t c, const void *b, size_t n, size_t *done, uint32_t ms);
@@ -68,6 +69,11 @@ enum { ES8388_CODEC_DEFAULT_ADDR = 0x20, ES7210_CODEC_DEFAULT_ADDR = 0x80, ESP_C
        ESP_CODEC_DEV_TYPE_IN, ES7210_SEL_MIC1 = 1, ES7210_SEL_MIC2 = 2, ES7210_SEL_MIC3 = 4, ES7210_SEL_MIC4 = 8,
        ESP_CODEC_DEV_OK = 0 };
 extern const int fake_if;
+extern int fake_deleted;                /* codec interfaces deleted */
+#define audio_codec_delete_codec_if(p) ((void)(p), fake_deleted++)
+#define audio_codec_delete_ctrl_if(p) ((void)(p), fake_deleted++)
+#define audio_codec_delete_gpio_if(p) ((void)(p), fake_deleted++)
+#define audio_codec_delete_data_if(p) ((void)(p), fake_deleted++)
 #define audio_codec_new_i2s_data(c) ((void)(c), &fake_if)
 #define audio_codec_new_i2c_ctrl(c) ((void)(c), &fake_if)
 #define audio_codec_new_gpio() (&fake_if)
@@ -76,6 +82,7 @@ extern const int fake_if;
 esp_codec_dev_handle_t esp_codec_dev_new(const esp_codec_dev_cfg_t *c);
 int esp_codec_dev_open(esp_codec_dev_handle_t d, const esp_codec_dev_sample_info_t *i);
 int esp_codec_dev_close(esp_codec_dev_handle_t d);
+void esp_codec_dev_delete(esp_codec_dev_handle_t d);
 static inline int esp_codec_dev_set_out_mute(esp_codec_dev_handle_t d, bool m) { return d && m ? 0 : 0; }
 static inline int esp_codec_dev_set_out_vol(esp_codec_dev_handle_t d, int v) { return d && v ? 0 : 0; }
 static inline int esp_codec_dev_set_in_gain(esp_codec_dev_handle_t d, float g) { return d && g > 0 ? 0 : 0; }
