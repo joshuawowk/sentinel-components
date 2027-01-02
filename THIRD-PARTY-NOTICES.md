@@ -49,6 +49,7 @@ precedence over the summary here.
 | UBSAN runtime | BSD-2-Clause | Linaro Limited, Jiří Zárevúcky |
 | SEGGER SystemView target library | BSD-1-Clause | SEGGER Microcontroller GmbH |
 | LVGL graphics library | MIT | LVGL Kft |
+| Montserrat (LVGL's built-in fonts, `sapp_gfx/font_digits_48.c`) | OFL-1.1 | The Montserrat Project Authors |
 | ESP-Hosted (esp_hosted) | Apache-2.0 | Espressif |
 | esp_wifi_remote, wifi_remote_over_eppp, eppp_link, esp_serial_slave_link | Apache-2.0 | Espressif |
 | TinyUSB | MIT | Ha Thach (tinyusb.org) |

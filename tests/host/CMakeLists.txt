@@ -339,6 +339,22 @@ add_executable(test_scan scan/test_scan.c ${SCAN}/scan.cpp)
 target_include_directories(test_scan PRIVATE ${SCAN}/include ${CMAKE_CURRENT_LIST_DIR}/scan/stub)
 target_link_libraries(test_scan PRIVATE ZXing)
 add_test(NAME test_scan COMMAND test_scan)
+# QR codes as a camera sees them, and broken ones (sapp_qrscan reads with these settings); texts cut at 512 bytes too.
+foreach(t test_qr_pictures fuzz_qr)
+    add_executable(${t} scan/${t}.c ${SCAN}/scan.cpp)
+    target_compile_definitions(${t} PRIVATE CONFIG_SAPP_SCAN_TEXT_MAX=2960)
+endforeach()
+add_executable(test_qr_short scan/test_qr_pictures.c ${SCAN}/scan.cpp)
+foreach(t test_qr_pictures fuzz_qr test_qr_short)
+    target_sources(${t} PRIVATE ${SCAN}/../sapp_qrscan/qr_pix.c)
+    target_include_directories(${t} PRIVATE ${SCAN}/include ${CMAKE_CURRENT_LIST_DIR}/scan/stub)
+    target_link_libraries(${t} PRIVATE ZXing m)
+    target_compile_options(${t} PRIVATE -O1 -Wno-unused-function)
+endforeach()
+add_test(NAME test_qr_pictures COMMAND test_qr_pictures)
+add_test(NAME test_qr_short COMMAND test_qr_short)
+add_test(NAME fuzz_qr COMMAND fuzz_qr 400)
+
 # The same with the app's `new` and `delete` of CONFIG_SAPP_SCAN_WIPE, and what they leave behind.
 add_executable(test_scan_wipe scan/test_scan.c scan/wipe_check.cpp ${SCAN}/scan.cpp ${SCAN}/wipe.cpp)
 target_include_directories(test_scan_wipe PRIVATE ${SCAN}/include ${CMAKE_CURRENT_LIST_DIR}/scan/stub)
@@ -414,6 +430,20 @@ target_compile_definitions(test_theme PRIVATE
     WEB_MIRROR_HTML="${CMAKE_CURRENT_LIST_DIR}/../../sapp_mirror/page.html")
 target_link_libraries(test_theme PRIVATE lvgl_host m)
 add_test(NAME test_theme COMMAND test_theme WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# sapp_gfx's private places in screenshots, and the 48 px font of digits beside LVGL's whole one.
+add_executable(test_private test_private.c ${GFX}/private.c)
+target_include_directories(test_private PRIVATE ${GFX} ${GFX}/include ${CMAKE_CURRENT_LIST_DIR}/stubs)
+target_link_libraries(test_private PRIVATE lvgl_host m)
+add_test(NAME test_private COMMAND test_private)
+get_target_property(lvgl_src lvgl_host SOURCES)
+list(FILTER lvgl_src INCLUDE REGEX "/lv_font_montserrat_48\\.c$")
+add_executable(test_digits test_digits.c ${GFX}/font_digits_48.c)
+if(NOT lvgl_src)
+    message(FATAL_ERROR "no lv_font_montserrat_48.c in lvgl_host")
+endif()
+target_link_libraries(test_digits PRIVATE lvgl_host m)
+add_test(NAME test_digits COMMAND test_digits)
 
 # sapp_gfx's keyboard focus group (kbd.c, included to reach sync_group()) over LVGL and theme.c, with the
 # board, the console and FreeRTOS queues stubbed (kbd/stub, and fakes in the test). return_btn.c too:

@@ -3,9 +3,10 @@
  * to the app. Put it into a dialog of the app's own. Made for codes that are secrets (Vault's accounts):
  *
  *  - The camera runs only while the object lives, and until the app has what it wants. When qrscan_create()'s object is
- *    deleted, when the callback returns true and after qrscan_stop(), the camera is off and the frames, the grey picture, the
- *    preview, the decoder's memory (with CONFIG_SAPP_SCAN_WIPE) and stack and the texts are overwritten by the time the call
- *    returns. It waits for a picture that is being read, on the UI task: 0.7 s as a rule, up to 3 s.
+ *    deleted, when the callback returns true and after qrscan_stop(), the picture is off the screen and the preview, the grey
+ *    picture and the texts are overwritten at once. Behind that the camera closes (its frames are overwritten) and the decoder ends,
+ *    which takes up to 3 s when it is in the middle of a picture. What it still finds is thrown away. Its memory (with
+ *    CONFIG_SAPP_SCAN_WIPE) and stack are overwritten when it has ended.
  *  - Screenshots (the console's `shot`, sapp_mirror's page) show a grey rectangle in place of the picture.
  *  - Nothing of a code goes into the log. What the app makes of the text is the app's.
  *  - Not covered: the panel's frame buffers and LVGL's draw buffers, which the next refreshes write over.
@@ -40,8 +41,11 @@ typedef bool (*qrscan_cb_t)(const scan_result_t *codes, int n, void *arg);
 /* The object, with the camera starting. NULL: a scan runs already, or no memory. When the camera can't be started, the object
  * says so in place of the picture. */
 lv_obj_t *qrscan_create(lv_obj_t *parent, qrscan_cb_t cb, void *arg);
-/* Camera off, everything overwritten; the object stays, black. Nothing to do when no scan runs. */
+/* The end as above; the object stays, black. Doesn't wait. Nothing to do when no scan runs. */
 void qrscan_stop(void);
+/* Before something is written to the flash: waits up to `ms` for the camera to be closed after the end of a scan (about 0.1 s). True
+ * when it is, or was not on. False at once while a scan runs. */
+bool qrscan_camera_off(uint32_t ms);
 bool qrscan_running(void);
 /*
  * In the app's exit function (sapp_on_exit()), from any task: overwrites what a running scan holds and leaves its memory and tasks

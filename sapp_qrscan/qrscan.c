@@ -8,8 +8,13 @@
  *    code), both at half size. zxing-cpp's try_harder took half as long again on the same room.
  *  - The timer shows the preview and calls the app with what was read.
  *
- * Neither task ever takes gfx_lock: so the UI task can wait for both to end, in an event of LVGL. The buffers pass from one to the
- * other with three flags, each set by one side and cleared by the other.
+ * Neither task ever takes gfx_lock. The buffers pass from one to the other with three flags, each set by one side and cleared by
+ * the other.
+ *
+ * The end. A picture that is being read can't be given up, and takes up to 3 s. Nobody waits for that: end() takes the picture off
+ * the screen, overwrites the buffers at once and tells both tasks to stop; what the decoder still finds, it overwrites itself. A
+ * timer then looks for the tasks' end, deletes them, overwrites their stacks and everything once more, and frees it. A scan that is
+ * started meanwhile begins after that.
  * Both tasks get a stack of ours, as it is overwritten afterwards; the decoder's is in PSRAM (it never writes flash).
  */
 #include <stdatomic.h>
@@ -37,7 +42,7 @@ static const char *TAG = "qrscan";
 #define RES_BYTES (sizeof(scan_result_t) * QRSCAN_CODES)
 #define CAM_STACK 8192
 #define DEC_STACK (40 * 1024)   /* zxing-cpp's detector and its exceptions go deep */
-#define END_MS 8000             /* a task that has not ended by then is stuck: its memory is left to it */
+#define STUCK_MS 15000          /* a task that has not ended by then never will */
 
 typedef struct {
     lv_obj_t *view, *img, *note;
@@ -55,8 +60,9 @@ typedef struct {
     atomic_bool busy;           /* grey and res are in use: set by qr_cam, cleared by qr_read or the timer */
     atomic_bool have;           /* res has n codes: set by qr_read, cleared by the timer */
     atomic_bool stop;
+    bool cam_over, dec_over;    /* their semaphores were taken */
+    int64_t stop_at;
     atomic_bool failed;         /* the camera did not start */
-    bool running;
     StackType_t *cam_stack, *dec_stack;
     StaticTask_t *cam_tcb, *dec_tcb;
     TaskHandle_t cam, dec;
@@ -64,9 +70,13 @@ typedef struct {
     StaticSemaphore_t cam_end_buf, dec_end_buf;
 } scan_t;
 
-static scan_t *s_scan;          /* the one scan */
+static scan_t *s_scan;          /* the one on the screen */
+static scan_t *s_old;           /* the one before, whose tasks have not ended yet */
+static lv_timer_t *s_reaper;
 static uint32_t s_gen;          /* counts them: a callback that replaced its own object is noticed */
 qrscan_stats_t qrscan_stats;
+
+static void on_deleted(lv_event_t *e);
 
 /* ---- memory ---- */
 
@@ -174,13 +184,20 @@ static void dec_task(void *arg)
             continue;
         }
         int64_t t = esp_timer_get_time();
+        qrscan_stats.reading_since = t;
         int n = scan_grey(s->grey, CAM_W / s->grey_div, CAM_H / s->grey_div, 0, &o, s->res, QRSCAN_CODES);
         qrscan_stats.read_ms = (uint32_t)((esp_timer_get_time() - t) / 1000);
         if (qrscan_stats.read_ms > qrscan_stats.read_max_ms) {
             qrscan_stats.read_max_ms = qrscan_stats.read_ms;
         }
         qrscan_stats.reads++;
+        qrscan_stats.reading_since = 0;
         note_memory();
+        if (s->stop) {          /* too late: nobody may have it any more */
+            qrscan_stats.discarded += n > 0;
+            wipe(s->res, RES_BYTES);
+            break;
+        }
         if (n > 0) {
             qrscan_stats.found++;
             s->n = n;
@@ -194,74 +211,100 @@ static void dec_task(void *arg)
     vTaskSuspend(NULL);
 }
 
-/* ---- stopping ---- */
+/* ---- the end ---- */
 
-/* Waits until the task has put itself to sleep for good and deletes it. Only then is its stack nobody's. */
-static bool end_task(TaskHandle_t t, SemaphoreHandle_t end)
+/* Has the task put itself to sleep for good? Then it is deleted: only now its stack is nobody's. */
+static bool gone(TaskHandle_t *t, SemaphoreHandle_t end, bool *over)
 {
-    if (!t) {
+    if (!*t) {
         return true;
     }
-    if (xSemaphoreTake(end, pdMS_TO_TICKS(END_MS)) != pdTRUE) {
+    *over = *over || xSemaphoreTake(end, 0) == pdTRUE;
+    if (!*over || eTaskGetState(*t) != eSuspended) {
         return false;
     }
-    while (eTaskGetState(t) != eSuspended) {
-        vTaskDelay(1);
-    }
-    vTaskDelete(t);             /* ends zxing-cpp's thread-local vectors too */
+    vTaskDelete(*t);            /* ends zxing-cpp's thread-local vectors too */
+    *t = NULL;
     return true;
 }
 
-/* False: a task is stuck, and s must not be freed. */
-static bool stop(scan_t *s)
+static void reap(lv_timer_t *timer)
 {
-    if (!s->running) {
-        return true;
+    scan_t *s = s_old;
+    bool cam = gone(&s->cam, s->cam_end, &s->cam_over), dec = gone(&s->dec, s->dec_end, &s->dec_over);
+    if (!cam || !dec) {
+        if (esp_timer_get_time() - s->stop_at > STUCK_MS * 1000) {
+            ESP_LOGE(TAG, "a task did not end");        /* its memory stays its own, and no other scan starts */
+            s->stop_at = INT64_MAX;
+        }
+        return;
     }
+    wipe_buffers(s);
+    wipe(s->cam_stack, CAM_STACK);
+    wipe(s->dec_stack, DEC_STACK);
+    camera_set_private(false);
+    qrscan_stats.end_ms = (uint32_t)((esp_timer_get_time() - s->stop_at) / 1000);
+    free_all(s);
+    s_old = NULL;
+    lv_timer_delete(timer);
+    s_reaper = NULL;
+}
+
+/* Off the screen and out of reach when this returns. The object may go on living, black, without s. */
+static void end(scan_t *s)
+{
     int64_t t = esp_timer_get_time();
-    s->running = false;
+    lv_timer_delete(s->timer);
+    lv_image_set_src(s->img, NULL);
+    lv_obj_add_flag(s->img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s->note, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_event_cb_with_user_data(s->view, on_deleted, s);
     s->stop = true;
+    s->stop_at = t;
+    s_scan = NULL;
+    s_gen++;
     if (s->dec) {
         xTaskNotifyGive(s->dec);
     }
-    if (s->timer) {
-        lv_timer_delete(s->timer);
-        s->timer = NULL;
-    }
-    bool ok = end_task(s->cam, s->cam_end);
-    ok = end_task(s->dec, s->dec_end) && ok;
-    if (s->img) {
-        lv_image_set_src(s->img, NULL);
-        lv_obj_add_flag(s->img, LV_OBJ_FLAG_HIDDEN);
-    }
-    wipe_buffers(s);
-    if (ok) {
-        wipe(s->cam_stack, CAM_STACK);
-        wipe(s->dec_stack, DEC_STACK);
+    wipe_buffers(s);            /* the tasks may still use them: then they see zeroes. reap() does it again */
+    if (!s->dec && !s->cam) {
+        free_all(s);            /* never started */
     } else {
-        ESP_LOGE(TAG, "a task did not end");
+        s_old = s;
+        s_reaper = lv_timer_create(reap, 30, NULL);
     }
-    camera_set_private(false);
     qrscan_stats.stop_ms = (uint32_t)((esp_timer_get_time() - t) / 1000);
-    return ok;
 }
 
 static void on_deleted(lv_event_t *e)
 {
-    scan_t *s = lv_event_get_user_data(e);
-    if (stop(s)) {
-        if (s_scan == s) {
-            s_scan = NULL;
-        }
-        free_all(s);
-    }                           /* else s_scan stays, and no other scan starts */
+    end(lv_event_get_user_data(e));
 }
 
 /* ---- the UI task ---- */
 
+static void start(scan_t *s)
+{
+    camera_set_private(true);
+    s->cam_end = xSemaphoreCreateBinaryStatic(&s->cam_end_buf);
+    s->dec_end = xSemaphoreCreateBinaryStatic(&s->dec_end_buf);
+    /* On the other core than LVGL. The reader below the camera, so that the preview comes first. */
+    s->dec = xTaskCreateStaticPinnedToCore(dec_task, "qr_read", DEC_STACK, s, 2, s->dec_stack, s->dec_tcb, 1);
+    s->cam = s->dec ? xTaskCreateStaticPinnedToCore(cam_task, "qr_cam", CAM_STACK, s, 3, s->cam_stack, s->cam_tcb, 1) : NULL;
+    if (!s->cam) {
+        s->failed = true;
+    }
+}
+
 static void on_timer(lv_timer_t *t)
 {
     scan_t *s = lv_timer_get_user_data(t);
+    if (!s->cam && !s->failed) {
+        if (!s_old) {
+            start(s);
+        }
+        return;
+    }
     if (s->failed) {
         lv_label_set_text(s->note, "The camera doesn't start.");
         lv_obj_remove_flag(s->note, LV_OBJ_FLAG_HIDDEN);
@@ -280,11 +323,11 @@ static void on_timer(lv_timer_t *t)
     if (s->have) {
         uint32_t gen = s_gen;
         bool done = s->cb(s->res, s->n, s->arg);
-        if (gen != s_gen || s_scan != s) {
-            return;             /* the callback deleted the object, and s with it */
+        if (gen != s_gen) {
+            return;             /* the callback deleted the object or stopped the scan: s is not ours any more */
         }
         if (done) {
-            stop(s);
+            end(s);
             return;
         }
         wipe(s->res, RES_BYTES);
@@ -341,16 +384,9 @@ lv_obj_t *qrscan_create(lv_obj_t *parent, qrscan_cb_t cb, void *arg)
 
     s_scan = s;
     s_gen++;
-    s->running = true;
-    camera_set_private(true);
-    s->cam_end = xSemaphoreCreateBinaryStatic(&s->cam_end_buf);
-    s->dec_end = xSemaphoreCreateBinaryStatic(&s->dec_end_buf);
-    /* On the other core than LVGL. The reader below the camera, so that the preview comes first. */
-    s->dec = xTaskCreateStaticPinnedToCore(dec_task, "qr_read", DEC_STACK, s, 2, s->dec_stack, s->dec_tcb, 1);
-    s->cam = s->dec ? xTaskCreateStaticPinnedToCore(cam_task, "qr_cam", CAM_STACK, s, 3, s->cam_stack, s->cam_tcb, 1) : NULL;
     s->timer = lv_timer_create(on_timer, 30, s);
-    if (!s->cam) {
-        s->failed = true;
+    if (!s_old) {
+        start(s);
     }
     return s->view;
 }
@@ -358,26 +394,44 @@ lv_obj_t *qrscan_create(lv_obj_t *parent, qrscan_cb_t cb, void *arg)
 void qrscan_stop(void)
 {
     if (s_scan) {
-        stop(s_scan);
+        end(s_scan);
     }
 }
 
-bool qrscan_running(void) { return s_scan && s_scan->running; }
+bool qrscan_running(void) { return s_scan != NULL; }
 
-void qrscan_exit(void)
+bool qrscan_camera_off(uint32_t ms)
 {
-    scan_t *s = s_scan;
-    if (!s || !s->running) {
+    if (s_scan) {
+        return !s_scan->cam;
+    }
+    scan_t *s = s_old;
+    if (s && s->cam && !s->cam_over) {
+        s->cam_over = xSemaphoreTake(s->cam_end, pdMS_TO_TICKS(ms)) == pdTRUE;
+    }
+    return !s || !s->cam || s->cam_over;
+}
+
+static void leave(scan_t *s)
+{
+    if (!s) {
         return;
     }
     s->stop = true;
-    bool idle = true;
-    if (s->dec) {
+    bool idle = !s->dec || s->dec_over;
+    if (!idle) {
         xTaskNotifyGive(s->dec);
-        idle = xSemaphoreTake(s->dec_end, pdMS_TO_TICKS(700)) == pdTRUE;
+        wipe_buffers(s);                    /* at once: the decoder may take longer than there is time */
+        idle = xSemaphoreTake(s->dec_end, pdMS_TO_TICKS(1000)) == pdTRUE;
     }
     wipe_buffers(s);
     if (idle) {
         wipe(s->dec_stack, DEC_STACK);      /* the task sleeps, and the restart comes before anybody wakes it */
     }
+}
+
+void qrscan_exit(void)
+{
+    leave(s_scan);
+    leave(s_old);
 }
