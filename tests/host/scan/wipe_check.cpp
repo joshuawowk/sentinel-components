@@ -27,11 +27,11 @@ static struct check_t {
     check_t()
     {
         for (size_t n : {1, 3, 7, 16, 61, 1000}) {
-            char *p = new char[n];
+            char *p = static_cast<char *>(::operator new(n));       /* not new char[n]: ASan has its own new[] */
             memset(p, 'x', n);
             s_block = p;
             s_len = n;
-            delete[] p;
+            ::operator delete(p);
         }
         for (size_t a : {16, 64, 256}) {
             void *p = ::operator new(77, std::align_val_t(a));
