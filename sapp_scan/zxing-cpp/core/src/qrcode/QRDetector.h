@@ -31,7 +31,7 @@ using FinderPatterns = std::vector<ConcentricPattern>;
 using FinderPatternSets = std::vector<FinderPatternSet>;
 
 FinderPatterns FindFinderPatterns(const BitMatrix& image, bool tryHarder, const ReaderOptions* stop = nullptr /* Sentinel change */);
-FinderPatternSets GenerateFinderPatternSets(FinderPatterns& patterns);
+FinderPatternSets GenerateFinderPatternSets(FinderPatterns& patterns, const ReaderOptions* stop = nullptr /* Sentinel change */);
 
 using DetectorResults = std::generator<DetectorResult>;
 

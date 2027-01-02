@@ -107,7 +107,7 @@ std::vector<ConcentricPattern> FindFinderPatterns(const BitMatrix& image, bool t
  * @param patterns list of ConcentricPattern objects, i.e. found finder pattern squares
  * @return list of plausible finder pattern sets, sorted by decreasing plausibility
  */
-FinderPatternSets GenerateFinderPatternSets(FinderPatterns& patterns)
+FinderPatternSets GenerateFinderPatternSets(FinderPatterns& patterns, const ReaderOptions* stop)
 {
 	std::sort(patterns.begin(), patterns.end(), [](const auto& a, const auto& b) { return a.size > b.size; });
 
@@ -168,6 +168,8 @@ FinderPatternSets GenerateFinderPatternSets(FinderPatterns& patterns)
 	int nbPatterns = Size(patterns);
 	bool useFilters = nbPatterns > 5; // for a small number of patterns, we apply no/less filters (like size ratio, leg ratio, angle)
 	for (int i = 0; i < nbPatterns - 2; i++) {
+		if (stop && stop->giveUp()) // Sentinel change
+			break;
 		const auto* c0 = &patterns[i];
 		double maxDistToC = c0->size / 7.0 * maxModuleCount;
 		auto cBin = bin(*c0);

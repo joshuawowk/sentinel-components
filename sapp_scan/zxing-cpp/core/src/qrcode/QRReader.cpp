@@ -78,7 +78,7 @@ BarcodesData Reader::read(const BinaryBitmap& image, int maxSymbols) const
 	};
 
 	if (_opts.hasFormat(BarcodeFormat::QRCodeModel1 | BarcodeFormat::QRCodeModel2)) {
-		auto allFPSets = GenerateFinderPatternSets(allFPs);
+		auto allFPSets = GenerateFinderPatternSets(allFPs, &_opts); // Sentinel change: &_opts
 		for (const auto& fpSet : allFPSets) {
 			if (_opts.giveUp()) // Sentinel change, also twice below
 				return res;
