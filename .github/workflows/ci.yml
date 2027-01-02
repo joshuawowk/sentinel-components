@@ -144,6 +144,22 @@ jobs:
           configure has-it > has-it.txt 2>&1 || { tail -30 has-it.txt; exit 1; }
           grep "nvs_page does nothing" has-it.txt
 
+  # tab5_board/sd_fat32.c formats a card. Others judge it: ESP-IDF's own FatFs, built for a computer, and fsck.fat; and a power cut after
+  # every write.
+  sd-format:
+    name: A formatted card in FatFs and fsck.fat (ESP-IDF ${{ matrix.idf }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        idf: [v5.4.1, v6.1.1]
+    container: espressif/idf:${{ matrix.idf }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update -qq && apt-get install -y -qq dosfstools util-linux
+      - run: tests/sd_fatfs/run.sh
+
   wraps:
     name: An app without the board's card still links (ESP-IDF ${{ matrix.idf }})
     runs-on: ubuntu-latest

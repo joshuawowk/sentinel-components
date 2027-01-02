@@ -224,6 +224,27 @@ uint64_t board_sd_size_bytes(void);
 void *board_sd_lend(void);
 
 /*
+ * Formatting a card as FAT32, cards over 32 GB too: a partition table, 32 KB clusters, both aligned to the card's erase
+ * blocks, label SENTINEL. It erases the card, so it takes two calls: show the user what board_sd_look() found and ask, then
+ * hand exactly that to board_sd_format().
+ */
+#include "board_sd_found.h"
+
+/* A card that is not mounted is started and read twice at the lowest speed, which takes about a second. Not from the UI task. Of a mounted
+ * one a few sectors are read: after writing files it is still the same. */
+void board_sd_look(board_sd_found_t *out);
+/*
+ * Erase the card that `want` describes. Close every file first. A card that is mounted is unmounted, or the
+ * caller did that right after another board_sd_look(). Then the card is looked at again, and unless it is the same card with the same content,
+ * nothing is written. `progress` is called from the same task.
+ * ESP_OK: formatted, not mounted yet. ESP_FAIL: a write failed; the card is BOARD_SD_UNFINISHED, or as it was if not even the
+ * first one worked.
+ * With every other error nothing was written: ESP_ERR_NOT_FOUND the card was changed or taken out, ESP_ERR_INVALID_RESPONSE it can't be read,
+ * ESP_ERR_INVALID_STATE not one to be formatted, ESP_ERR_INVALID_SIZE too small (under 40 MB) or over 1 TB, ESP_ERR_NO_MEM.
+ */
+esp_err_t board_sd_format(const board_sd_found_t *want, void (*progress)(void *user, uint32_t done, uint32_t total), void *user);
+
+/*
  * Buffer for bulk card I/O. The SD drivers only do multi-sector transfers into
  * DMA-capable memory; anything else (PSRAM in particular) is silently moved one
  * 512-byte sector at a time, which is roughly ten times slower. Internal RAM first; PSRAM

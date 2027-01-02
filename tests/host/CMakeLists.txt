@@ -458,6 +458,24 @@ foreach(v 5 6)
 endforeach()
 add_executable(test_sd_wake test_sd_wake.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_wake.c)
 add_test(NAME test_sd_wake COMMAND test_sd_wake)
+# What is on a card, and formatting it as FAT32 (sd_fat32.c).
+add_executable(test_sd_fat32 test_sd_fat32.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_fat32.c)
+target_include_directories(test_sd_fat32 PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include)
+add_test(NAME test_sd_fat32 COMMAND test_sd_fat32)
+# The checks between a card that somebody agreed to erase and the first write to it (sd_format.c).
+add_executable(test_sd_format test_sd_format.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_format.c
+               ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_fat32.c)
+target_include_directories(test_sd_format PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include)
+add_test(NAME test_sd_format COMMAND test_sd_format)
+# The card itself (sd.c, included) over stand-ins for ESP-IDF: each header that it asks for is sd/stub/idf.h.
+set(SD_STUB ${CMAKE_CURRENT_BINARY_DIR}/sd_stub)
+foreach(h freertos/FreeRTOS freertos/semphr freertos/task driver/gpio driver/sdmmc_host driver/sdspi_host driver/spi_common driver/spi_master
+        driver/i2c_master esp_err esp_heap_caps esp_log esp_vfs_fat esp_rom_sys diskio_impl diskio_sdmmc sd_pwr_ctrl_by_on_chip_ldo sdmmc_cmd)
+    file(WRITE ${SD_STUB}/${h}.h "#include \"${CMAKE_CURRENT_LIST_DIR}/sd/stub/idf.h\"\n")
+endforeach()
+add_executable(test_sd test_sd.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_format.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/sd_fat32.c)
+target_include_directories(test_sd PRIVATE ${SD_STUB} ${CMAKE_CURRENT_LIST_DIR}/../../tab5_board/include)
+add_test(NAME test_sd COMMAND test_sd)
 # Block transfers of the card made again, and a failed write that stays failed (sd_retry.h).
 # The second time as before ESP-IDF 6, without waiting for memory.
 foreach(ms 2000 0)
