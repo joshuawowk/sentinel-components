@@ -178,7 +178,7 @@ static esp_err_t power_pads(void)
 }
 
 /* The card in SD mode: host and pins. The caller sets the speed and the width. */
-static void sd_mode(sdmmc_host_t *host, sdmmc_slot_config_t *slot)
+static __attribute__((noinline)) void sd_mode(sdmmc_host_t *host, sdmmc_slot_config_t *slot)
 {
     *host = (sdmmc_host_t)SDMMC_HOST_DEFAULT();
     host->slot = SDMMC_HOST_SLOT_0;
@@ -302,11 +302,12 @@ void *board_sd_lend(void)
 
 /* ------------------------------------------------------- formatting (sd_format.c) */
 
-typedef struct {
+/* The card while it is open here, without a file system. Under s_sd_lock. */
+static struct {
     sdmmc_card_t card;
     void (*progress)(void *user, uint32_t done, uint32_t total);
     void *user;
-} raw_t;
+} s_raw;
 
 static void describe(const sdmmc_card_t *card, board_sd_found_t *f)
 {
@@ -320,7 +321,7 @@ static void describe(const sdmmc_card_t *card, board_sd_found_t *f)
 
 static int raw_open(void *ctx, int speed, board_sd_found_t *f)
 {
-    raw_t *r = ctx;
+    (void)ctx;
     sdmmc_host_t host;
     sdmmc_slot_config_t slot;
     esp_err_t err = power_pads();
@@ -334,8 +335,8 @@ static int raw_open(void *ctx, int speed, board_sd_found_t *f)
     if (err == ESP_OK) {
         err = sdmmc_host_init_slot(host.slot, &slot);
         if (err == ESP_OK) {
-            memset(&r->card, 0, sizeof(r->card));
-            err = sdmmc_card_init(&host, &r->card);
+            memset(&s_raw.card, 0, sizeof(s_raw.card));
+            err = sdmmc_card_init(&host, &s_raw.card);
         }
         if (err != ESP_OK) {
             sdmmc_host_deinit_slot(host.slot);
@@ -344,7 +345,7 @@ static int raw_open(void *ctx, int speed, board_sd_found_t *f)
     if (err != ESP_OK) {
         return err == ESP_ERR_TIMEOUT ? SD_OPEN_SILENT : err;
     }
-    describe(&r->card, f);
+    describe(&s_raw.card, f);
     return 0;
 }
 
@@ -356,32 +357,31 @@ static void raw_close(void *ctx)
 
 static int raw_read(void *ctx, uint32_t sector, void *buf, uint32_t n)
 {
+    (void)ctx;
 #ifdef BOARD_SD_FAULTS
     esp_err_t err;
     if (sd_fault_read && sd_fault_read(sector, &err)) {
         return err;
     }
 #endif
-    return sdmmc_read_sectors(&((raw_t *)ctx)->card, buf, sector, n);
+    return sdmmc_read_sectors(&s_raw.card, buf, sector, n);
 }
 
 static int raw_write(void *ctx, uint32_t sector, const void *buf, uint32_t n)
 {
-    return sdmmc_write_sectors(&((raw_t *)ctx)->card, buf, sector, n);
+    (void)ctx;
+    return sdmmc_write_sectors(&s_raw.card, buf, sector, n);
 }
 
 static void raw_progress(void *ctx, uint32_t done, uint32_t total)
 {
-    const raw_t *r = ctx;
-    if (r->progress) {
-        r->progress(r->user, done, total);
+    (void)ctx;
+    if (s_raw.progress) {
+        s_raw.progress(s_raw.user, done, total);
     }
 }
 
-static sd_card_t raw_card(raw_t *r)
-{
-    return (sd_card_t){raw_open, raw_close, {raw_read, raw_write, raw_progress, r}, TRIES};
-}
+static const sd_card_t s_ops = {raw_open, raw_close, {raw_read, raw_write, raw_progress, NULL}, TRIES};
 
 /* A card put in since the mount has not got the address that this asks for, and one that was out has lost it: no answer. */
 static bool still_there(void)
@@ -404,13 +404,11 @@ static void look_locked(board_sd_found_t *out)
         }
         return;
     }
-    raw_t r = {0};
-    const sd_card_t c = raw_card(&r);
     uint8_t *buf = board_io_buffer(512);
     if (!buf) {
         out->kind = BOARD_SD_UNREADABLE;
     } else {
-        sd_look(&c, buf, out);
+        sd_look(&s_ops, buf, out);
     }
     free(buf);
     if (out->kind == BOARD_SD_FAT) {
@@ -443,11 +441,11 @@ static esp_err_t format_locked(const board_sd_found_t *want, void (*progress)(vo
         return ESP_ERR_NO_MEM;
     }
     unmount_locked();
-    raw_t r = {.progress = progress, .user = user};
-    const sd_card_t c = raw_card(&r);
+    s_raw.progress = progress;
+    s_raw.user = user;
     _Static_assert(SD_FORMATTED == ESP_OK && SD_FORMAT_CUT == ESP_FAIL && (int)SD_FORMAT_CHANGED == ESP_ERR_NOT_FOUND &&
                    (int)SD_FORMAT_UNREAD == ESP_ERR_INVALID_RESPONSE, "sd_format.h");
-    const esp_err_t err = (esp_err_t)sd_format(&c, want, &plan, (uint32_t)time(NULL) ^ want->serial, buf);
+    const esp_err_t err = (esp_err_t)sd_format(&s_ops, want, &plan, (uint32_t)time(NULL) ^ want->serial, buf);
     free(buf);
     return err;
 }
