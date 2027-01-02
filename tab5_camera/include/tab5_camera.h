@@ -59,6 +59,11 @@ void camera_put(camera_frame_t *f);
 /* Stop streaming; frames still held are taken back. */
 void camera_close(void);
 /*
+ * The pictures show secrets (a code that holds a password): from now on camera_close() overwrites the frames before it gives
+ * them back, and camera_exit_stop() overwrites them too. Call it before camera_open(). Since v0.43.0.
+ */
+void camera_set_private(bool on);
+/*
  * The app is leaving: stop streaming for good, waiting up to 1.5 s. The frames stay where they are, so
  * a task may still be reading one. From here on camera_is_open() is false and camera_open() fails with
  * ESP_ERR_INVALID_STATE. A sensor that does not answer does not keep the stream going. sapp_core calls it before

@@ -1,0 +1,28 @@
+menu "Barcode and QR reading (sapp_scan)"
+
+config SAPP_SCAN_QR_ONLY
+    bool "QR codes only"
+    default n
+    help
+        Builds only zxing-cpp's QR reader (QR Code, Micro QR, rMQR). The other readers (Data Matrix, PDF417,
+        Aztec, 1D codes) are left out of the image, and scan_grey() and scan_yuyv() find none of them
+        whatever formats they are asked for.
+
+config SAPP_SCAN_TEXT_MAX
+    int "Longest text of a code, in bytes with its NUL"
+    range 64 8192
+    default 512
+    help
+        SCAN_TEXT_MAX, and so the size of a scan_result_t. The fullest QR code holds 2953 bytes, 4296
+        letters and digits or 7089 digits. Longer texts are cut, with `truncated` set.
+
+config SAPP_SCAN_WIPE
+    bool "Overwrite the decoder's memory when it is freed"
+    default n
+    help
+        For an app whose codes are secrets. zxing-cpp keeps copies of a code's bits and text in C++ strings and
+        vectors. With this every C++ `delete` in the app, in any library, overwrites the block with zeroes
+        before it goes back to the heap. The decode task's stack is not covered: give the task a stack of your
+        own and overwrite that (sapp_qrscan does).
+
+endmenu

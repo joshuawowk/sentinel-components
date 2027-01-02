@@ -1,0 +1,11 @@
+menu "QR codes from the camera (sapp_qrscan)"
+
+config SAPP_QRSCAN_TEST
+    bool "Test build: pictures from the SD card in place of the camera's"
+    default n
+    help
+        Adds the console command `qrscan`: numbers about the last scan, and `qrscan pic FILE`, which puts a
+        picture from the SD card over each camera frame, so that everything behind the camera can be tested
+        with nobody in front of it. For test builds only: the console can then choose what the app scans.
+
+endmenu
