@@ -12,8 +12,8 @@
  * the other.
  *
  * The end. A picture that is being read can't be given up, and takes up to 3 s. Nobody waits for that: end() takes the picture off
- * the screen, overwrites the buffers at once and tells both tasks to stop; what the decoder still finds, it overwrites itself. A
- * timer then looks for the tasks' end, deletes them, overwrites their stacks and everything once more, and frees it. A scan that is
+ * the screen and tells both tasks to stop; what the decoder still finds, it overwrites itself. A timer overwrites the buffers with the
+ * next round of the UI task, so that what covers the picture (a lock screen) is drawn before that. It then looks for the tasks' end, deletes them, overwrites their stacks and everything once more, and frees it. A scan that is
  * started meanwhile begins after that.
  * Both tasks get a stack of ours, as it is overwritten afterwards; the decoder's is in PSRAM (it never writes flash).
  */
@@ -61,6 +61,7 @@ typedef struct {
     atomic_bool have;           /* res has n codes: set by qr_read, cleared by the timer */
     atomic_bool stop;
     bool cam_over, dec_over;    /* their semaphores were taken */
+    bool wiped;                 /* once, at the end */
     int64_t stop_at;
     atomic_bool failed;         /* the camera did not start */
     StackType_t *cam_stack, *dec_stack;
@@ -231,6 +232,10 @@ static bool gone(TaskHandle_t *t, SemaphoreHandle_t end, bool *over)
 static void reap(lv_timer_t *timer)
 {
     scan_t *s = s_old;
+    if (!s->wiped) {
+        s->wiped = true;        /* the tasks may still use them: then they see zeroes. Once more below */
+        wipe_buffers(s);
+    }
     bool cam = gone(&s->cam, s->cam_end, &s->cam_over), dec = gone(&s->dec, s->dec_end, &s->dec_over);
     if (!cam || !dec) {
         if (esp_timer_get_time() - s->stop_at > STUCK_MS * 1000) {
@@ -266,12 +271,11 @@ static void end(scan_t *s)
     if (s->dec) {
         xTaskNotifyGive(s->dec);
     }
-    wipe_buffers(s);            /* the tasks may still use them: then they see zeroes. reap() does it again */
     if (!s->dec && !s->cam) {
-        free_all(s);            /* never started */
+        free_all(s);            /* never started: the buffers are as they were made, zero */
     } else {
         s_old = s;
-        s_reaper = lv_timer_create(reap, 30, NULL);
+        s_reaper = lv_timer_create(reap, 10, NULL);
     }
     qrscan_stats.stop_ms = (uint32_t)((esp_timer_get_time() - t) / 1000);
 }

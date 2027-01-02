@@ -3,8 +3,9 @@
  * to the app. Put it into a dialog of the app's own. Made for codes that are secrets (Vault's accounts):
  *
  *  - The camera runs only while the object lives, and until the app has what it wants. When qrscan_create()'s object is
- *    deleted, when the callback returns true and after qrscan_stop(), the picture is off the screen and the preview, the grey
- *    picture and the texts are overwritten at once. Behind that the camera closes (its frames are overwritten) and the decoder ends,
+ *    deleted, when the callback returns true and after qrscan_stop(), the picture is gone from LVGL at once, which takes no time. An
+ *    app in a hurry (a lock screen) draws now: lv_refr_now(). The preview, the grey picture and the texts are overwritten in the
+ *    next round of the UI task, and behind that the camera closes (its frames are overwritten) and the decoder ends,
  *    which takes up to 3 s when it is in the middle of a picture. What it still finds is thrown away. Its memory (with
  *    CONFIG_SAPP_SCAN_WIPE) and stack are overwritten when it has ended.
  *  - Screenshots (the console's `shot`, sapp_mirror's page) show a grey rectangle in place of the picture.

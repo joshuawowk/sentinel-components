@@ -17,7 +17,7 @@
 
 /* In the image of a test build and of no other: an app's release check looks for it */
 static const char MARK[] = "TEST BUILD: the console can put pictures in place of the camera's";
-static uint16_t *volatile s_pic;        /* what goes over the camera's frames; one buffer, drawn again: a frame may show a mix */
+static uint16_t *volatile s_pic;        /* what goes over the camera's frames; one buffer, drawn again for the next */
 static uint16_t *s_buf;
 
 void qrscan_test_frame(camera_frame_t *f)
@@ -88,6 +88,8 @@ static void cmd(int argc, char **argv)
     if (argc >= 3 && (!strcmp(sub, "code") || !strcmp(sub, "pic"))) {
         s_buf = s_buf ? s_buf : heap_caps_malloc((size_t)W * H * 2, MALLOC_CAP_SPIRAM);
         bool ok = false;
+        s_pic = NULL;                       /* not while it is drawn: of two codes the scan would see one alone */
+        vTaskDelay(pdMS_TO_TICKS(50));
         if (s_buf && !strcmp(sub, "code")) {
             int px = argc >= 4 ? atoi(argv[3]) : 8;
             ok = code(argv[2], px, argc >= 5 ? -320 : 0) && (argc < 5 || code(argv[4], px, 320));

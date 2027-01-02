@@ -919,8 +919,8 @@ the format's name, the text and the corners.
 `qrscan_create(parent, callback, arg)` makes an object of 640 x 360 with the camera's picture, for a dialog of the app's own. The
 callback gets the texts on the UI task; when it returns true or the object is deleted, the scan is over. Made for codes that are secrets:
 
-- **The end never holds up the screen.** Picture and texts are gone from the screen and the buffers at once (about 50 ms). Behind that the camera
-  closes, and the decoder ends: up to 3 s, as a picture that is being read can't be given up. As its picture is overwritten, it finds nothing as a rule; what it still finds is thrown away. A
+- **The end never holds up the screen.** The object lets go of the picture at once; a lock screen is drawn first (`lv_refr_now()`), and the
+  buffers are overwritten right after it, in about 50 ms. Behind that the camera closes, and the decoder ends: up to 3 s, as a picture that is being read can't be given up. As its picture is overwritten, it finds nothing as a rule; what it still finds is thrown away. A
   scan started meanwhile waits for it. Before writing to the flash, `qrscan_camera_off(ms)` waits for the camera.
 - **Overwritten:** the camera's frames (`camera_set_private()`), preview, grey picture, texts, the decoder's stack, and its heap with
   `CONFIG_SAPP_SCAN_WIPE`. Not the panel's frame buffers and LVGL's draw buffers: the next refreshes write over them.
