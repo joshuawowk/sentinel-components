@@ -12,6 +12,9 @@ static uint32_t s_now;
 static int s_delays, s_io, s_closed, s_open_calls;
 static bool s_amp;
 static void (*s_other)(void);           /* the other task, whenever it gets to run */
+static size_t s_frames, s_loud_end;     /* frames written, and the frame after the last one that was not silence */
+static bool s_loud_right, s_loud_amp_off;
+static void (*s_on_write)(void);
 static uint32_t s_under_way;            /* the time at which the read under way gives its lock back; 0: none */
 static SemaphoreHandle_t s_busy_lock;
 
@@ -74,6 +77,17 @@ esp_err_t i2s_channel_read(i2s_chan_handle_t c, void *b, size_t n, size_t *done,
 }
 esp_err_t i2s_channel_write(i2s_chan_handle_t c, const void *b, size_t n, size_t *done, uint32_t ms)
 {
+    const int16_t *lr = b;
+    for (size_t i = 0; i < n / 4; i++, s_frames++) {
+        if (lr[2 * i] || lr[2 * i + 1]) {
+            s_loud_end = s_frames + 1;
+            s_loud_right |= lr[2 * i + 1] != 0;
+            s_loud_amp_off |= !s_amp;
+        }
+    }
+    if (s_on_write) {
+        s_on_write();
+    }
     return i2s_channel_read(c, (void *)b, n, done, ms);
 }
 static bool s_no_codec;
@@ -118,8 +132,45 @@ static void reads(void)
     s_got += audio_write(s_buf, 64, 20);
 }
 
+static void stops_mid_tone(void)
+{
+    if (s_loud_end) {
+        s_on_write = NULL;
+        audio_stop();
+    }
+}
+
+static void tones(void)
+{
+    CHECK(audio_init(48000) == ESP_OK);
+    CHECK(audio_tone(10, 100) == ESP_ERR_INVALID_ARG && audio_tone(24000, 100) == ESP_ERR_INVALID_ARG);
+    CHECK(audio_tone(1000, 0) == ESP_ERR_INVALID_ARG && audio_tone(1000, AUDIO_TONE_MAX_MS + 1) == ESP_ERR_INVALID_ARG);
+
+    /* The amplifier is on for every sample that is not silence and off afterwards; the DMA ring has no more of the
+     * tone by then; the right channel stays silent. */
+    s_frames = s_loud_end = 0;
+    CHECK(!s_amp && audio_tone(1000, 100) == ESP_OK);
+    CHECK(!s_amp && !audio_speaker_on() && !s_loud_amp_off && !s_loud_right);
+    CHECK(s_loud_end > 0 && s_frames - s_loud_end >= (AUD_DMA_DESC + 1) * AUD_DMA_FRAMES);
+    CHECK(s_frames == 48000 * TONE_LEAD_MS / 1000 + 4800 + (AUD_DMA_DESC + 1) * AUD_DMA_FRAMES);
+    CHECK(!s_tone_lock->held && !s_tx_lock->held);
+
+    /* A speaker the app had on stays on. */
+    audio_speaker(true);
+    CHECK(audio_tone(1000, 10) == ESP_OK && s_amp && audio_speaker_on());
+    audio_speaker(false);
+
+    /* audio_stop() in the middle of a tone: it ends, and the amplifier stays off. */
+    s_frames = s_loud_end = 0;
+    s_on_write = stops_mid_tone;
+    CHECK(audio_tone(1000, 1000) == ESP_ERR_INVALID_STATE && !s_amp && !audio_ready() && s_frames < 48000);
+    CHECK(!s_tone_lock->held && !s_tx_lock->held);
+    CHECK(audio_tone(1000, 100) == ESP_ERR_INVALID_STATE && !s_amp);
+}
+
 int main(void)
 {
+    CHECK(audio_tone(1000, 100) == ESP_ERR_INVALID_STATE && !s_amp);
     CHECK(audio_read(s_buf, 64, 20) == 0 && s_delays == 1);         /* before audio_init(): a pause, no channel */
     /* The restart's handler is there before the channels, also when the start fails after them. */
     s_no_codec = true;
@@ -186,5 +237,7 @@ int main(void)
     s_at_restart();
     opened = s_open_calls;
     CHECK(!audio_ready() && audio_init(48000) == ESP_ERR_INVALID_STATE && s_open_calls == opened && !s_tx->on && !s_tx_lock->held);
+    s_leaving = false;
+    tones();
     return DONE();
 }

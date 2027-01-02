@@ -99,10 +99,16 @@ target_include_directories(test_camera_exit PRIVATE ${CMAKE_CURRENT_LIST_DIR}/ca
 target_compile_options(test_camera_exit PRIVATE -Wno-unused-parameter)     # capture_task(arg)
 add_test(NAME test_camera_exit COMMAND test_camera_exit)
 # tab5_audio's way out (tab5_audio.c, included) while other tasks read and write.
-add_executable(test_audio_stop test_audio_stop.c)
+add_executable(test_audio_stop test_audio_stop.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_audio/tone.c)
+target_link_libraries(test_audio_stop PRIVATE m)
 target_include_directories(test_audio_stop PRIVATE ${CMAKE_CURRENT_LIST_DIR}/audio/stub ${CMAKE_CURRENT_LIST_DIR}/../../tab5_audio/include)
 target_compile_options(test_audio_stop PRIVATE -Wno-unused-parameter)
 add_test(NAME test_audio_stop COMMAND test_audio_stop)
+# The samples of audio_tone().
+add_executable(test_audio_tone test_audio_tone.c ${CMAKE_CURRENT_LIST_DIR}/../../tab5_audio/tone.c)
+target_include_directories(test_audio_tone PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../tab5_audio)
+target_link_libraries(test_audio_tone PRIVATE m)
+add_test(NAME test_audio_tone COMMAND test_audio_tone)
 add_executable(test_cam_ccm test_cam_ccm.c)
 target_link_libraries(test_cam_ccm PRIVATE m)
 add_test(NAME test_cam_ccm COMMAND test_cam_ccm)

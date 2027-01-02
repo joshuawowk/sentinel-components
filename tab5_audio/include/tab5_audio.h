@@ -47,6 +47,16 @@ esp_err_t audio_set_rate(uint32_t sample_rate);
 
 /* Write interleaved stereo frames. Returns the frames written; fewer when the timeout ran out. */
 size_t audio_write(const int16_t *lr, size_t frames, uint32_t timeout_ms);
+/* A sine tone of `ms` milliseconds (1..AUDIO_TONE_MAX_MS) at `hz` (AUDIO_TONE_MIN_HZ to below half the sample rate)
+ * at the volume set with audio_set_volume(), in the LEFT channel (what the speaker plays). It fades in and out, so it
+ * does not click. The speaker amplifier is on only while it plays: off again afterwards, unless the app had it on
+ * before. Returns when the tone has left the DMA, about 110 ms more than `ms` at 48 kHz, so call it from a task that
+ * may wait; a second call waits for the first. Do not call audio_write() from another task meanwhile, the two would
+ * be mixed in pieces. ESP_ERR_INVALID_STATE before audio_init() or when audio_stop() cuts it short, ESP_ERR_TIMEOUT
+ * when the DMA takes no more samples. */
+#define AUDIO_TONE_MIN_HZ   20
+#define AUDIO_TONE_MAX_MS   5000
+esp_err_t audio_tone(uint32_t hz, uint32_t ms);
 /* 0..100; 0 mutes the codec output. */
 esp_err_t audio_set_volume(int percent);
 int audio_volume(void);
