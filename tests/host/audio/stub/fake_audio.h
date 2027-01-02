@@ -10,6 +10,7 @@ typedef int esp_err_t;
 #define ESP_ERR_INVALID_ARG 0x102
 #define ESP_ERR_INVALID_STATE 0x103
 #define ESP_ERR_NOT_FOUND 0x105
+#define ESP_ERR_TIMEOUT 0x107
 #define ESP_LOGE(t, ...) ((void)(t), (void)snprintf(NULL, 0, __VA_ARGS__))
 #define ESP_LOGW ESP_LOGE
 #define ESP_LOGI ESP_LOGE

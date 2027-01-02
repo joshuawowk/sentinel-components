@@ -18,6 +18,7 @@
 #include "esp_codec_dev_defaults.h"
 #include "board.h"
 #include "tab5_audio.h"
+#include "tone.h"
 
 static const char *TAG = "audio";
 
@@ -27,6 +28,12 @@ static const char *TAG = "audio";
 #define AUD_WS          29
 #define AUD_DOUT        26
 #define AUD_DIN         28
+#define AUD_DMA_DESC    6       /* DMA buffers per direction */
+#define AUD_DMA_FRAMES  480     /* frames per buffer */
+
+#define TONE_LEAD_MS    40      /* silence before a tone, while the speaker amplifier comes up */
+#define TONE_CHUNK      240     /* frames per audio_write() (960 bytes of the caller's stack) */
+#define TONE_WRITE_MS   200
 
 static i2s_chan_handle_t s_tx, s_rx;
 static const audio_codec_data_if_t *s_data_if;
@@ -34,6 +41,7 @@ static esp_codec_dev_handle_t s_out, s_in;
 /* One lock per direction, so that a write waiting for room in the DMA queue never holds up the
  * capture side; a rate change takes both. */
 static SemaphoreHandle_t s_tx_lock, s_rx_lock;
+static SemaphoreHandle_t s_tone_lock;       /* one audio_tone() at a time */
 static uint32_t s_rate;
 static int s_volume;
 static float s_gain = 24.0f;
@@ -53,8 +61,8 @@ static esp_err_t i2s_start(uint32_t rate)
 {
     i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(AUD_I2S_PORT, I2S_ROLE_MASTER);
     cc.auto_clear = true;       /* an underrun plays silence, not the last buffer again */
-    cc.dma_desc_num = 6;
-    cc.dma_frame_num = 480;
+    cc.dma_desc_num = AUD_DMA_DESC;
+    cc.dma_frame_num = AUD_DMA_FRAMES;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&cc, &s_tx, &s_rx), TAG, "i2s channels");
 
     i2s_std_config_t sc = {
@@ -215,6 +223,7 @@ esp_err_t audio_init(uint32_t sample_rate)
     if (!s_tx_lock) {
         s_tx_lock = xSemaphoreCreateMutex();
         s_rx_lock = xSemaphoreCreateMutex();
+        s_tone_lock = xSemaphoreCreateMutex();
     }
     xSemaphoreTake(s_tx_lock, portMAX_DELAY);
     xSemaphoreTake(s_rx_lock, portMAX_DELAY);
@@ -276,6 +285,39 @@ size_t audio_write(const int16_t *lr, size_t frames, uint32_t timeout_ms)
     }
     xSemaphoreGive(s_tx_lock);
     return done / (2 * sizeof(int16_t));
+}
+
+esp_err_t audio_tone(uint32_t hz, uint32_t ms)
+{
+    ESP_RETURN_ON_FALSE(s_ready, ESP_ERR_INVALID_STATE, TAG, "audio_init() first");
+    uint32_t rate = s_rate;
+    ESP_RETURN_ON_FALSE(hz >= AUDIO_TONE_MIN_HZ && hz < rate / 2 && ms >= 1 && ms <= AUDIO_TONE_MAX_MS,
+                        ESP_ERR_INVALID_ARG, TAG, "tone");
+    xSemaphoreTake(s_tone_lock, portMAX_DELAY);
+    size_t lead = rate * TONE_LEAD_MS / 1000;
+    size_t len = (size_t)((uint64_t)rate * ms / 1000);
+    /* i2s_channel_write() returns with up to the whole DMA ring still to play: one buffer more of silence than the
+     * ring holds, and the last of the tone has left before the amplifier goes off. */
+    size_t tail = (AUD_DMA_DESC + 1) * AUD_DMA_FRAMES;
+    size_t total = lead + len + tail;
+    bool was_on = s_speaker;
+    esp_err_t err = was_on ? ESP_OK : audio_speaker(true);
+    if (!s_ready) {                 /* audio_stop() came between: it has switched the amplifier off, or is about to */
+        err = ESP_ERR_INVALID_STATE;
+    }
+    int16_t buf[TONE_CHUNK * 2];
+    for (size_t pos = 0, n; err == ESP_OK && pos < total; pos += n) {
+        n = total - pos < TONE_CHUNK ? total - pos : TONE_CHUNK;
+        tone_fill(buf, n, (int64_t)pos - (int64_t)lead, len, hz, rate);
+        if (audio_write(buf, n, TONE_WRITE_MS) != n) {
+            err = s_ready ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_STATE;
+        }
+    }
+    if (!was_on) {                  /* only ever off here: after audio_stop() nothing switches it on */
+        audio_speaker(false);
+    }
+    xSemaphoreGive(s_tone_lock);
+    return err;
 }
 
 esp_err_t audio_set_volume(int percent)

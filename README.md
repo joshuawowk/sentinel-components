@@ -834,6 +834,10 @@ Reads and writes go to the I2S channels directly, with timeouts, and never wait 
 
 - It starts muted with the speaker amplifier off: an app sets `audio_set_volume()` and
   `audio_speaker(true)` itself. `audio_speaker(false)` leaves sound on the headphone jack only.
+- `audio_tone(hz, ms)` plays a short sine tone (an alert, a key click) in the left channel, at the volume set. It
+  fades in and out, and switches the speaker amplifier on only while it plays. It blocks for the tone plus about
+  110 ms. Host tests: `tests/host/test_audio_tone.c` (the samples) and `test_audio_stop.c` (the amplifier and a stop
+  in the middle).
 - `audio_headphones()` reads the jack's detect line (IO expander E1.P7); `audio_hp_detect_raw()`
   gives the level as read.
 - I2S DMA keeps running through the CPU-only reset of `esp_restart()` on the P4, and the ES8388
